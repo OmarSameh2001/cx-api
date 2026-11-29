@@ -14,6 +14,7 @@ from .dto import (
     RespondentForm,
     SubmissionDetail,
     EndingRead,
+    GradingUpdate,
     SubmissionDraftUpdate,
     SubmissionEdit,
     SubmissionFinalize,
@@ -142,6 +143,15 @@ def edit_submission(
         db, submission_id=submission_id, answers=payload.answers, principal=principal
     )
     return service.serialize_read(submission, principal=principal)
+
+
+def grade_submission(
+    db: Session, submission_id: int, payload: GradingUpdate, principal: Principal
+) -> SubmissionDetail:
+    submission = service.grade_by_hand(
+        db, submission_id=submission_id, payload=payload, principal=principal
+    )
+    return get_submission_detail(db, submission.id, principal)
 
 
 def reveal_submission(

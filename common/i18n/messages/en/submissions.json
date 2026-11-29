@@ -21,5 +21,12 @@
   "already_responded": "You have already answered this form",
   "prefill_invalid": "This link is invalid or has expired",
   "not_editable": "This response can't be changed",
-  "edit_window_over": "The time to change this response is over"
+  "edit_window_over": "The time to change this response is over",
+  "grade_denied": "Only the form's reviewers can grade its responses",
+  "grade_own": "You can't grade your own response",
+  "not_finalized": "Only a submitted response can be graded",
+  "not_scored": "This form isn't scored",
+  "legacy_score": "This response keeps a score from older scoring rules, so it can't be graded again",
+  "grade_unknown_question": "Question {id} isn't graded on this form",
+  "grade_points_too_high": "Question {id} is worth at most {max} points"
 }

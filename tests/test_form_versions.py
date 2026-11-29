@@ -48,7 +48,8 @@ def versions(monkeypatch):
 @pytest.fixture
 def live(monkeypatch, versions):
     """An active questionnaire published as version 1 (in `versions`)."""
-    form = make_form(type="questionnaire", published=False, max_attempts=None)
+    # scored (E2.4), so attempts are graded
+    form = make_form(type="questionnaire", published=False, max_attempts=None, scoring={"enabled": True})
     forms_service._publish(_NoDb(), form, 1)
     monkeypatch.setattr(forms_repo, "get_form", lambda db, fid: form if fid == form.id else None)
     monkeypatch.setattr(forms_repo, "get_form_by_token", lambda db, t: form if t == "tok" else None)

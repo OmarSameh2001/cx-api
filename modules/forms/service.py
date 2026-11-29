@@ -29,7 +29,12 @@ from .dto import (
     DiffItem,
     PrefillLinkCreate,
     PrefillLinkRead,
+    FormRegradeRead,
     stored_settings,
+    stored_scoring,
+    validate_question_scoring,
+    is_scored,
+    CHOICE_TYPES,
     DiffPart,
 )
 from .model import SNAPSHOT_FIELD_ATTRS, Form, FormVersion, PublishedForm, VersionField, new_field_key
@@ -308,6 +313,7 @@ def snapshot_of(form: Form) -> dict:
     return {
         "type": form.type,
         "sections": copy.deepcopy(form.sections),
+        "scoring": copy.deepcopy(form.scoring) or None,
         "fields": [
             {attr: copy.deepcopy(getattr(f, attr)) for attr in SNAPSHOT_FIELD_ATTRS}
             for f in sorted(form.fields, key=lambda f: (f.order, f.id or 0))
@@ -339,8 +345,12 @@ def _comparable(snapshot: dict) -> dict:
     return {
         "type": snapshot.get("type"),
         "sections": sorted(sections, key=lambda s: s["id"]),
+        "scoring": snapshot.get("scoring") or None,
         "fields": sorted(
-            ({k: v for k, v in f.items() if k not in ("id", "branching")} for f in snapshot.get("fields") or []),
+            (
+                {**{k: v for k, v in f.items() if k not in ("id", "branching")}, "scoring": f.get("scoring") or None}
+                for f in snapshot.get("fields") or []
+            ),
             key=lambda f: f.get("key") or "",
         ),
     }
@@ -385,24 +395,33 @@ def find_published_field(db: Session, form: Form, field_id: int):
     return next((f for f in form.fields if f.id == field_id), None)
 
 
-_ANSWER_KEY_ATTRS = ("right_answer", "score_weight")
+_ANSWER_KEY_ATTRS = ("right_answer", "score_weight", "scoring")
+
+
+def _key_value(field: dict, attr: str) -> Any:
+    # versions from before E2.4 have no "scoring": the same as none set
+    value = field.get(attr)
+    return (value or None) if attr == "scoring" else value
 
 
 def _answer_key_changes(old: Optional[dict], new: dict) -> tuple[dict, dict]:
-    """What a publish changes in how answers are scored: correct answers and
-    weights of questions that were already in the previous version (matched
-    by key), and section weights. ({change-log entries}, {key: question})."""
+    """What a publish changes in how answers are scored: correct answers,
+    weights and points of questions that were already in the previous
+    version (matched by key), section weights, and the form's scoring
+    config. ({change-log entries}, {key: question})."""
     if not old:
         return {}, {}
     changes: dict[str, Any] = {}
     labels: dict[str, str] = {}
+    if (old.get("scoring") or None) != (new.get("scoring") or None):
+        changes["scoring"] = [audit.value(old.get("scoring")), audit.value(new.get("scoring"))]
     before = {f.get("key"): f for f in old.get("fields") or []}
     for f in new.get("fields") or []:
         prev = before.get(f.get("key"))
         if prev is None:
             continue
         for attr in _ANSWER_KEY_ATTRS:
-            if prev.get(attr) != f.get(attr):
+            if _key_value(prev, attr) != _key_value(f, attr):
                 changes[f"{f['key']}.{attr}"] = [audit.value(prev.get(attr)), audit.value(f.get(attr))]
                 labels[f["key"]] = audit.value(f.get("question") or "")
     s_before = {s["id"]: s for s in old.get("sections") or []}
@@ -533,8 +552,12 @@ def diff_version(
     top of it."""
     form, version = get_version(db, form_id=form_id, number=number, employee=employee)
     if against == "draft":
-        questions, sections = _diff(version.snapshot, snapshot_of(form))
-        return FormVersionDiff(from_number=number, to="draft", questions=questions, sections=sections)
+        draft = snapshot_of(form)
+        questions, sections = _diff(version.snapshot, draft)
+        return FormVersionDiff(
+            from_number=number, to="draft", questions=questions, sections=sections,
+            scoring_changed=_scoring_changed(version.snapshot, draft),
+        )
     if against is not None:
         if not against.isdigit():
             raise AppError(422, "forms.bad_compare_target")
@@ -545,8 +568,13 @@ def diff_version(
         base = repository.get_version(db, form.id, number - 1) if number > 1 else None
     questions, sections = _diff(base.snapshot if base else None, version.snapshot)
     return FormVersionDiff(
-        from_number=base.number if base else None, to=number, questions=questions, sections=sections
+        from_number=base.number if base else None, to=number, questions=questions, sections=sections,
+        scoring_changed=_scoring_changed(base.snapshot if base else None, version.snapshot),
     )
+
+
+def _scoring_changed(old: Optional[dict], new: Optional[dict]) -> bool:
+    return ((old or {}).get("scoring") or None) != ((new or {}).get("scoring") or None)
 
 
 def restore_version(db: Session, *, form_id: int, number: int, employee: EmployeePrincipal) -> Form:
@@ -562,9 +590,82 @@ def restore_version(db: Session, *, form_id: int, number: int, employee: Employe
         {k: v for k, v in f.items() if k in SNAPSHOT_FIELD_ATTRS}
         for f in snapshot.get("fields") or []
     ]
+    for f in fields:
+        # a version from before E2.4 has no points: the restored question has none
+        f.setdefault("scoring", None)
     # saved by restore_draft's commit, or rolled back with it
     audit.record(db, "form.version_restored", entity=form, data={"version": number})
-    return repository.restore_draft(db, form, sections=snapshot.get("sections"), fields=fields)
+    return repository.restore_draft(
+        db, form, sections=snapshot.get("sections"), fields=fields, scoring=snapshot.get("scoring"),
+    )
+
+
+# --- regrading (E2.4, T2.4.7) ---------------------------------------------------
+
+
+def _with_current_key(old: dict, current: dict) -> tuple[dict, dict[str, str]]:
+    """An older version's snapshot given the current version's answer key:
+    correct answers, weights and points of the questions both have (matched
+    by key, of the same type and, for choices, with the same options), the
+    weights of the sections both have, and the form's scoring config. Returns
+    it with {key: question} of the questions it changed."""
+    snapshot = copy.deepcopy(old)
+    now = {f.get("key"): f for f in current.get("fields") or [] if f.get("key")}
+    changed: dict[str, str] = {}
+    for f in snapshot.get("fields") or []:
+        key = f.get("key")
+        live = now.get(key)
+        if live is None or live.get("type") != f.get("type"):
+            continue
+        if f.get("type") in CHOICE_TYPES and live.get("options") != f.get("options"):
+            # different choices: the current correct answer may not be one of them
+            continue
+        for attr in _ANSWER_KEY_ATTRS:
+            if _key_value(f, attr) != _key_value(live, attr):
+                f[attr] = copy.deepcopy(live.get(attr))
+                changed[key] = f.get("question")
+    weights = {s["id"]: s.get("score_weight", 1.0) for s in current.get("sections") or []}
+    for s in snapshot.get("sections") or []:
+        if s["id"] in weights:
+            s["score_weight"] = weights[s["id"]]
+    snapshot["scoring"] = copy.deepcopy(current.get("scoring")) or None
+    return snapshot, changed
+
+
+def regrade_form(db: Session, *, form_id: int, employee: EmployeePrincipal) -> FormRegradeRead:
+    """Fixes the answer key of every older version to the current one's and
+    regrades every finished response in the worker (T2.4.7). Fix the key in
+    the draft and publish it first. Scores kept from older rules (E1.6) stay
+    as they are."""
+    form = get_form(db, form_id, organisation_id=employee.organisation_id)
+    if not access.can_manage_form(employee, form):
+        raise AppError(403, "forms.regrade_denied")
+    current = form.current_version
+    if current is None:
+        raise AppError(409, "forms.regrade_unpublished")
+    snapshot = current.snapshot or {}
+    if not is_scored(snapshot.get("type") or form.type, snapshot.get("scoring")):
+        raise AppError(409, "forms.regrade_not_scored")
+
+    updated: list[int] = []
+    questions: dict[str, str] = {}
+    for version in repository.list_versions(db, form.id):
+        if version.id == current.id:
+            continue
+        fixed, changed = _with_current_key(version.snapshot or {}, snapshot)
+        if fixed != (version.snapshot or {}):
+            repository.set_version_snapshot(db, version, fixed)
+            updated.append(version.number)
+            questions.update(changed)
+    audit.record(db, "form.regraded", entity=form, data={
+        "version": current.number, "versions_fixed": sorted(updated), "questions": questions,
+    })
+    db.commit()
+    # after the commit, so the job reads the fixed versions
+    from common.worker.dispatch import dispatch
+
+    dispatch("results.rebuild", form_id=form.id, update_score=True, keep_legacy=True)
+    return FormRegradeRead(version=current.number, versions_fixed=sorted(updated), questions=sorted(questions))
 
 
 # --- pictures (E2.1) -------------------------------------------------------------
@@ -608,13 +709,13 @@ def _remap_media(value: Any, copies: dict[int, int]) -> Any:
 
 def _field_rows(fields: list[FormFieldCreate]) -> list[dict]:
     """Field payloads as repository rows. An existing field sent without
-    `config` or `visible_if` keeps its own, so a client that doesn't know
-    about them can't wipe them."""
+    `config`, `visible_if` or `scoring` keeps its own, so a client that
+    doesn't know about them can't wipe them."""
     rows = []
     for f in fields:
         row = f.model_dump()
         if f.id is not None:
-            for kept in ("config", "visible_if"):
+            for kept in ("config", "visible_if", "scoring"):
                 if kept not in f.model_fields_set:
                     row.pop(kept)
         rows.append(row)
@@ -647,6 +748,7 @@ def create_form(db: Session, *, payload: FormCreate, employee: EmployeePrincipal
     _ensure_units_in_organisation(db, payload.assigned_to_units, employee.organisation_id)
     data = payload.model_dump(exclude={"fields", *LEGACY_SETTING_KEYS})
     data["settings"] = stored_settings(payload.settings)
+    data["scoring"] = stored_scoring(payload.scoring, data.get("sections"))
     _ensure_settings_people(db, data["settings"], employee.organisation_id)
     data["organisation_id"] = employee.organisation_id
     if _should_have_public_token(payload):
@@ -680,6 +782,7 @@ _COPIED_FORM_ATTRS = (
     "assigned_to_units",
     "settings",
     "sections",
+    "scoring",
 )
 _COPIED_FIELD_ATTRS = (
     "question",
@@ -694,6 +797,7 @@ _COPIED_FIELD_ATTRS = (
     "branching",
     "visible_if",
     "config",
+    "scoring",
     # rules name questions by key: the copy keeps them
     "key",
 )
@@ -763,6 +867,20 @@ def revoke_public_token(
     return repository.set_public_token(db, form, None)
 
 
+def _check_kept_config_scoring(form: Form, rows: list[dict]) -> None:
+    """An existing question sent with points but without its config keeps
+    the config it has (_field_rows): its points are checked against that."""
+    stored = {f.id: f for f in form.fields}
+    for row in rows:
+        field = stored.get(row.get("id"))
+        if field is None or "config" in row or not row.get("scoring"):
+            continue
+        try:
+            row["scoring"] = validate_question_scoring(row.get("type", field.type), field.config, row["scoring"])
+        except ValueError as exc:
+            raise AppError(422, "forms.invalid_scoring", error=str(exc)) from None
+
+
 def update_form(
     db: Session, *, form_id: int, payload: FormUpdate, employee: EmployeePrincipal
 ) -> Form:
@@ -805,6 +923,10 @@ def update_form(
         if fields is not None
         else [{"section_id": f.section_id, "branching": f.branching} for f in form.fields],
     )
+    if "scoring" in data:
+        data["scoring"] = stored_scoring(payload.scoring, sections)
+    if fields is not None:
+        _check_kept_config_scoring(form, fields)
     settings = data["settings"] if "settings" in data else form.settings
     if fields is not None:
         converted = _apply_logic(form_type, sections, fields, existing=form.fields, settings=settings)

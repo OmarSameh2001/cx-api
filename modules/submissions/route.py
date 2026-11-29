@@ -10,6 +10,7 @@ from modules.auth.route import current_principal
 
 from . import controller
 from .dto import (
+    GradingUpdate,
     RespondentForm,
     SubmissionDetail,
     SubmissionDraftUpdate,
@@ -123,6 +124,18 @@ def edit_submission(
 ):
     """Changes a submitted response, within the form's edit window (T2.2.11)."""
     return controller.edit_submission(db, submission_id, payload, principal)
+
+
+@router.put("/{submission_id}/grading", response_model=SubmissionDetail)
+def grade_submission(
+    submission_id: int,
+    payload: GradingUpdate,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(current_principal),
+):
+    """Replaces the graders' points, comments and score override (T2.4.6).
+    The form's reviewers only (its creator, or submissions:read), like reveal."""
+    return controller.grade_submission(db, submission_id, payload, principal)
 
 
 @router.post("/{submission_id}/reveal", response_model=SubmissionRead)

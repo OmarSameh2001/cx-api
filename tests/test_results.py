@@ -44,6 +44,8 @@ def attempt(exam, monkeypatch):
 
 def survey(**overrides) -> Form:
     """A questionnaire with one question of every type, no sections."""
+    # scored (E2.4): a questionnaire is graded only with its switch on
+    overrides.setdefault("scoring", {"enabled": True})
     form = make_form(published=False, type="questionnaire", sections=None, time_limit_minutes=None,
                      max_attempts=None, **overrides)
     kinds = [
@@ -158,6 +160,9 @@ def test_public_submissions_get_rows_without_unit_or_duration(client, db, exam, 
     from modules.customers import repository as customers_repo
 
     exam.type = "questionnaire"
+    # scored (E2.4): a questionnaire is graded only with its switch on
+    exam.scoring = {"enabled": True}
+    republish(exam)
     monkeypatch.setattr(customers_repo, "get_by_email", lambda db, **kw: None)
     monkeypatch.setattr(subs_repo, "count_finalized_attempts", lambda db, **kw: 0)
     res = client.post("/public/forms/tok/submit", json={

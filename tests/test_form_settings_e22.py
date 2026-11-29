@@ -35,7 +35,8 @@ def with_settings(form, **settings):
 def questionnaire(**settings):
     """A published questionnaire in org 10 (public token "tok"), sections 1
     and 2, question 101 (single choice A/B, required, worth 1) and 102 (text)."""
-    form = make_form(type="questionnaire", max_attempts=None, time_limit_minutes=None)
+    # scored (E2.4), so responses are graded
+    form = make_form(type="questionnaire", max_attempts=None, time_limit_minutes=None, scoring={"enabled": True})
     return with_settings(form, **settings)
 
 

@@ -44,6 +44,9 @@ class Form(Base):
     assigned_to_units: Mapped[Optional[list[int]]] = mapped_column(ARRAY(Integer))
     public_token: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True)
     sections: Mapped[Optional[list[dict]]] = mapped_column(JSONB, nullable=True)
+    # the draft's scoring config (E2.4), validated by FormScoring (dto); null
+    # reads as the defaults. Versioned with the structure, unlike settings.
+    scoring: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     # The published version respondents get. `fields` and `sections` above
     # are the draft: editing them changes nothing until the next publish.
     current_version_id: Mapped[Optional[int]] = mapped_column(
@@ -131,6 +134,9 @@ class FormField(Base):
     visible_if: Mapped[Optional[Any]] = mapped_column(JSONB, nullable=True)
     # per-type settings, validated by QUESTION_CONFIG_SCHEMAS (dto) on write
     config: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # the question's points (E2.4), validated by QuestionScoring (dto); kept
+    # out of config because respondents are served config
+    scoring: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     form: Mapped["Form"] = relationship(back_populates="fields")
 
@@ -152,9 +158,11 @@ class FormVersion(Base):
         ForeignKey("forms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     number: Mapped[int] = mapped_column(Integer, nullable=False)
-    # {"type", "sections", "fields": [{id, key, question, type, options,
-    # right_answer, order, help_text, is_required, score_weight, section_id,
-    # branching, visible_if, config}]}, built by forms.service.snapshot_of
+    # {"type", "sections", "scoring", "fields": [{id, key, question, type,
+    # options, right_answer, order, help_text, is_required, score_weight,
+    # section_id, branching, visible_if, config, scoring}]}, built by
+    # forms.service.snapshot_of. A regrade (T2.4.7) may fix the answer key
+    # (right_answer, score_weight, scoring) of an older version in place.
     snapshot: Mapped[dict] = mapped_column(JSONB, nullable=False)
     published_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -168,7 +176,7 @@ class FormVersion(Base):
 
 SNAPSHOT_FIELD_ATTRS = (
     "id", "key", "question", "type", "options", "right_answer", "order", "help_text",
-    "is_required", "score_weight", "section_id", "branching", "visible_if", "config",
+    "is_required", "score_weight", "section_id", "branching", "visible_if", "config", "scoring",
 )
 
 
@@ -189,6 +197,7 @@ class VersionField:
     branching: Optional[dict] = None
     visible_if: Any = None
     config: Optional[dict] = None
+    scoring: Optional[dict] = None
 
     @classmethod
     def from_snapshot(cls, data: dict) -> "VersionField":
@@ -206,6 +215,8 @@ class PublishedForm:
         self.version = version
         snapshot = version.snapshot or {}
         self.sections: Optional[list[dict]] = snapshot.get("sections")
+        # versions published before E2.4 have none: the defaults
+        self.scoring: Optional[dict] = snapshot.get("scoring")
         self.fields: list[VersionField] = sorted(
             (VersionField.from_snapshot(f) for f in snapshot.get("fields") or []),
             key=lambda f: (f.order, f.id),

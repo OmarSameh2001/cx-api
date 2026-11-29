@@ -11,6 +11,7 @@ from .dto import (
     FormCreate,
     FormFieldRead,
     FormRead,
+    FormRegradeRead,
     FormSummary,
     FormUpdate,
     FormVersionDiff,
@@ -66,8 +67,9 @@ def _read(db: Session, form: Form) -> FormRead:
 
 
 def _without_answers(fields: list[FormFieldRead]) -> list[FormFieldRead]:
-    # a forms:read viewer sees the questions, never the correct answers
-    return [f.model_copy(update={"right_answer": None}) for f in fields]
+    # a forms:read viewer sees the questions, never the correct answers (nor
+    # which end of a scale earns the points)
+    return [f.model_copy(update={"right_answer": None, "scoring": None}) for f in fields]
 
 
 def get_form(db: Session, form_id: int, employee: EmployeePrincipal) -> FormRead:
@@ -176,7 +178,7 @@ def get_version(db: Session, form_id: int, number: int, employee: EmployeePrinci
     return FormVersionRead(
         id=version.id, number=version.number, published_at=version.published_at,
         published_by=version.published_by, type=snapshot.get("type", form.type),
-        sections=snapshot.get("sections"), fields=fields,
+        sections=snapshot.get("sections"), scoring=snapshot.get("scoring"), fields=fields,
         media=service.media_for(db, PublishedForm(form, version), with_theme=False),
     )
 
@@ -189,6 +191,10 @@ def diff_version(
 
 def restore_version(db: Session, form_id: int, number: int, employee: EmployeePrincipal) -> FormRead:
     return _read(db, service.restore_version(db, form_id=form_id, number=number, employee=employee))
+
+
+def regrade_form(db: Session, form_id: int, employee: EmployeePrincipal) -> FormRegradeRead:
+    return service.regrade_form(db, form_id=form_id, employee=employee)
 
 
 def create_prefill_link(

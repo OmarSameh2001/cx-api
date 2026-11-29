@@ -20,7 +20,8 @@ DETAILS = {"email": "ann@acme.io", "first_name": "Ann", "last_name": "Lee"}
 
 @pytest.fixture
 def public_form(monkeypatch):
-    form = make_form(type="questionnaire", max_attempts=2)
+    # scored (E2.4), so it is graded as before
+    form = make_form(type="questionnaire", max_attempts=2, scoring={"enabled": True})
     monkeypatch.setattr(forms_repo, "get_form_by_token", lambda db, t: form if t == "tok" else None)
     monkeypatch.setattr(subs_repo, "count_finalized_attempts", lambda db, **kw: 0)
     return form

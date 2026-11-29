@@ -388,6 +388,8 @@ def test_duplicating_keeps_keys_and_rules(client, monkeypatch):
 def logic_form(**overrides) -> Form:
     """A public questionnaire: 101 (A/B, required) and, when 101 is B, a
     required graded follow-up 103, in section 1; 102 (text) in section 2."""
+    # scored (E2.4), so answers are graded
+    overrides.setdefault("scoring", {"enabled": True})
     form = make_form(type="questionnaire", published=False, max_attempts=None, **overrides)
     form.fields.append(FormField(
         id=103, key="k103", question="Why B?", type="single_choice", options=["X", "Y"],

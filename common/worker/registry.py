@@ -96,11 +96,16 @@ def purge_notifications() -> dict:
     return counts
 
 
-def rebuild_results(form_id: Optional[int] = None, update_score: bool = False) -> dict:
+def rebuild_results(
+    form_id: Optional[int] = None, update_score: bool = False, keep_legacy: bool = False,
+) -> dict:
     """Regrades finished submissions and rewrites their answer rows (E1.6).
-    Dispatch-only: after a scoring change, or `scripts.py results:backfill`."""
+    Dispatch-only: after a form's answer key is fixed (T2.4.7), or
+    `scripts.py results:backfill`."""
     with SessionLocal() as db:
-        counts = submissions_service.rebuild_results(db, form_id=form_id, update_score=update_score)
+        counts = submissions_service.rebuild_results(
+            db, form_id=form_id, update_score=update_score, keep_legacy=keep_legacy,
+        )
     logger.info("results rebuilt: {}", counts)
     return counts
 

@@ -42,6 +42,13 @@ SubmitterType = Literal["employee", "customer"]
 FormType = Literal["questionnaire", "exam"]
 
 AUTO_GRADABLE_TYPES = {"single_choice", "multi_choice", "boolean", "dropdown"}
+# answers that earn points by where they sit on the question's scale (E2.4)
+POINT_TYPES = {"scale", "rating", "nps", "likert"}
+# graded by a person (E2.4): no answer key to compare with. A short answer
+# without a reference answer is graded by hand too.
+MANUAL_TYPES = {"long_text", "file"}
+# every question type a weight can count for
+GRADABLE_TYPES = AUTO_GRADABLE_TYPES | POINT_TYPES | MANUAL_TYPES | {"text"}
 BRANCHABLE_TYPES = {"single_choice", "boolean", "dropdown"}
 # questions answered by picking one or more of `options`
 CHOICE_TYPES = {"single_choice", "multi_choice", "dropdown", "image_choice"}
@@ -370,6 +377,184 @@ def media_ids_in_theme(theme: Any) -> set[int]:
     return {i for i in map(_media_id, refs) if i is not None}
 
 
+# --- scoring (E2.4) -------------------------------------------------------------
+# A question's weight (score_weight) is the most it can earn. What share of
+# it an answer earns comes from the answer key (choices, yes/no, a short
+# answer's reference), from the answer's points (POINT_TYPES), or from a
+# grader (MANUAL_TYPES). The form's FormScoring says whether a questionnaire
+# is scored at all, how gaps count, and how the total is graded. Both are
+# frozen into each version, and never served to respondents.
+
+MAX_GRADE_BANDS = 20
+NPS_POINTS = 11
+
+
+def answer_points(field_type: Any, config: Any) -> Optional[int]:
+    """How many answers a points question has, low to high: a scale's points,
+    a rating's levels, NPS 0-10, a Likert grid's columns."""
+    parsed = read_config(field_type, config)
+    if field_type == "nps":
+        return NPS_POINTS
+    if parsed is None:
+        return None
+    if field_type == "scale":
+        return parsed.max - parsed.min + 1
+    if field_type == "rating":
+        return parsed.levels
+    if field_type == "likert":
+        return len(parsed.columns)
+    return None
+
+
+def default_points(field_type: Any, config: Any) -> Optional[list[float]]:
+    """Points per answer when none are set: the answer's own value (a scale
+    point, the stars given, the NPS score), or a Likert column's position
+    counted from 1. The low end earns the least."""
+    count = answer_points(field_type, config)
+    if count is None:
+        return None
+    start = 0 if field_type == "nps" else 1
+    if field_type == "scale":
+        start = read_config(field_type, config).min
+    return [float(start + i) for i in range(count)]
+
+
+class QuestionScoring(BaseModel):
+    """Points for a scale, rating, NPS or Likert question. An answer earns
+    the question's weight times its points over the most points."""
+    model_config = ConfigDict(extra="forbid")
+    # points per answer from the low end up; None: the default points
+    points: Optional[list[Annotated[float, Field(ge=0, le=1000)]]] = Field(
+        default=None, min_length=2, max_length=MAX_GRID_COLUMNS + 1,
+    )
+    # the low end earns the most (a negatively worded question)
+    reverse: bool = False
+    # Likert statements scored the other way round, by row label
+    reverse_rows: list[GridLabel] = Field(default_factory=list, max_length=MAX_GRID_ROWS)
+
+    @field_validator("points")
+    @classmethod
+    def _some_points(cls, v):
+        if v is not None and max(v) <= 0:
+            raise ValueError("at least one answer must earn points")
+        return v
+
+    @field_validator("reverse_rows")
+    @classmethod
+    def _distinct_rows(cls, v):
+        return _distinct(v, "reverse_rows")
+
+
+def validate_question_scoring(
+    field_type: str, config: Any, scoring: Optional[dict], *, check_config: bool = True,
+) -> Optional[dict]:
+    """A question's scoring as stored: checked against its type and config,
+    defaults dropped, None when empty."""
+    if not scoring:
+        return None
+    if field_type not in POINT_TYPES:
+        raise ValueError("scoring (points per answer) is only for scale, rating, NPS and Likert questions")
+    try:
+        parsed = QuestionScoring.model_validate(scoring)
+    except ValidationError as exc:
+        raise ValueError(f"invalid scoring: {_error_text(exc)}") from None
+    if parsed.reverse_rows and field_type != "likert":
+        raise ValueError("reverse_rows is only for Likert questions")
+    if not check_config:
+        return parsed.model_dump(exclude_defaults=True) or None
+    count = answer_points(field_type, config)
+    if parsed.points is not None and count is not None and len(parsed.points) != count:
+        raise ValueError(f"points needs one value per answer ({count})")
+    if parsed.reverse_rows:
+        parsed_config = read_config(field_type, config)
+        rows = set(parsed_config.rows) if parsed_config is not None else set()
+        unknown = [r for r in parsed.reverse_rows if r not in rows]
+        if unknown:
+            raise ValueError(f"reverse_rows names rows the question doesn't have: {unknown}")
+    return parsed.model_dump(exclude_defaults=True) or None
+
+
+def read_question_scoring(scoring: Any) -> QuestionScoring:
+    """A stored question scoring, or the defaults when it no longer fits."""
+    try:
+        return QuestionScoring.model_validate(scoring or {})
+    except ValidationError:
+        return QuestionScoring()
+
+
+# how a question that earned nothing counts: as 0 points out of its weight
+# ("zero"), or not at all, so it doesn't lower the score ("exclude")
+GapRule = Literal["zero", "exclude"]
+
+
+class GradeBand(BaseModel):
+    """A grade from `min_score` (0-100) up to the next band."""
+    model_config = ConfigDict(extra="forbid")
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    min_score: float = Field(ge=0, le=100)
+
+
+class SectionPassMark(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    section_id: int
+    min_score: float = Field(ge=0, le=100)
+
+
+class FormScoring(BaseModel):
+    """How a form is scored (E2.4), stored in forms.scoring and frozen into
+    each version. A new key needs a default here and no migration."""
+    model_config = ConfigDict(extra="forbid")
+    # the "scored" switch: questionnaires are scored only when it's on;
+    # exams always are
+    enabled: bool = False
+    # pass at this total (0-100), and at each section's own mark; None: no pass/fail
+    pass_mark: Optional[float] = Field(default=None, ge=0, le=100)
+    section_pass_marks: list[SectionPassMark] = Field(default_factory=list, max_length=50)
+    bands: list[GradeBand] = Field(default_factory=list, max_length=MAX_GRADE_BANDS)
+    # a question the respondent was shown but left blank
+    unanswered: GapRule = "zero"
+    # a question hidden by a rule, or on a section the path skipped
+    hidden: GapRule = "exclude"
+    # a scale answered "not applicable"
+    not_applicable: GapRule = "exclude"
+    # round the scores to this many decimals; None: not rounded
+    decimals: Optional[int] = Field(default=None, ge=0, le=4)
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        if len({b.min_score for b in self.bands}) != len(self.bands):
+            raise ValueError("grade bands must start at different scores")
+        if len({b.label.lower() for b in self.bands}) != len(self.bands):
+            raise ValueError("grade band labels must be different")
+        if len({m.section_id for m in self.section_pass_marks}) != len(self.section_pass_marks):
+            raise ValueError("a section can have only one pass mark")
+        self.bands = sorted(self.bands, key=lambda b: b.min_score)
+        return self
+
+
+def stored_scoring(scoring: Optional[FormScoring], sections: Optional[list[dict]]) -> Optional[dict]:
+    """The scoring config as stored: pass marks only for sections the form
+    has, defaults dropped, None when it's all defaults."""
+    if scoring is None:
+        return None
+    ids = {s.get("id") for s in sections or []}
+    marks = [m for m in scoring.section_pass_marks if m.section_id in ids]
+    data = scoring.model_copy(update={"section_pass_marks": marks}).model_dump(exclude_defaults=True)
+    return data or None
+
+
+def read_scoring(scoring: Any) -> FormScoring:
+    """A stored scoring config, or the defaults when it no longer fits."""
+    try:
+        return FormScoring.model_validate(scoring or {})
+    except ValidationError:
+        return FormScoring()
+
+
+def is_scored(form_type: Any, scoring: Any) -> bool:
+    return form_type == "exam" or read_scoring(scoring).enabled
+
+
 MAX_ENDINGS = 20
 MAX_HIDDEN_FIELDS = 20
 MAX_NOTIFY_RECIPIENTS = 50
@@ -588,11 +773,13 @@ class FormFieldBase(BaseModel):
     visible_if: Optional[Any] = None
     # per-type settings; see QUESTION_CONFIG_SCHEMAS
     config: Optional[dict[str, Any]] = None
+    # points per answer for scale, rating, NPS and Likert (QuestionScoring)
+    scoring: Optional[dict[str, Any]] = None
 
 
 class FormFieldCreate(FormFieldBase):
     # on update: existing field id to edit in place; omit for a new field.
-    # An existing field sent without `config` keeps the config it has.
+    # An existing field sent without `config` (or `scoring`) keeps the one it has.
     id: Optional[int] = None
     # a new question's key, so rules saved with it can name it; an existing
     # question keeps its own
@@ -681,6 +868,8 @@ class FormFieldCreate(FormFieldBase):
             # a config that is needed (grid rows, a block's picture) can't be left out
             # (an existing field sent without one keeps what it has: see _field_rows)
             self.config = validate_question_config(self.type, None)
+        if self.score_weight < 0:
+            raise ValueError("score_weight can't be negative")
         if self.type in DISPLAY_TYPES:
             # nothing to answer: whatever came with the block is dropped
             self.options = None
@@ -688,8 +877,16 @@ class FormFieldCreate(FormFieldBase):
             self.is_required = False
             self.score_weight = 0.0
             self.branching = None
+            self.scoring = None
         elif self.type in GRID_TYPES:
             self.options = None
+        if self.scoring is not None:
+            # an existing field sent without its config keeps the stored one,
+            # which this payload can't check the points against
+            known = self.id is None or "config" in self.model_fields_set
+            self.scoring = validate_question_scoring(
+                self.type, self.config, self.scoring, check_config=known,
+            )
         images = (self.config or {}).get("option_images")
         if images is not None and len(images) > len(self.options or []):
             raise ValueError("option_images can't have more entries than options")
@@ -731,6 +928,8 @@ class FormBase(BaseModel):
 
 class FormCreate(FormBase):
     settings: FormSettings = Field(default_factory=FormSettings)
+    # how the form is scored (E2.4); None: the defaults (a questionnaire isn't)
+    scoring: Optional[FormScoring] = None
     fields: list[FormFieldCreate] = Field(min_length=1)
     sections: Optional[list[FormSectionPayload]] = None
     # Deprecated: legacy input, folded into `settings`. Also served as copies
@@ -754,9 +953,13 @@ class FormCreate(FormBase):
             if any(f.section_id is not None for f in self.fields):
                 raise ValueError("section_id on fields requires sections to be defined")
         if self.type == "exam":
-            # a text question counts once it has a reference answer to score against
+            # a text question counts once it has a reference answer to score
+            # against; points questions count too, and so does a weighted
+            # question graded by hand (E2.4)
             if not any(
-                f.type in AUTO_GRADABLE_TYPES or (f.type == "text" and f.right_answer)
+                f.type in AUTO_GRADABLE_TYPES or f.type in POINT_TYPES
+                or (f.type == "text" and f.right_answer)
+                or (f.type in GRADABLE_TYPES and f.score_weight > 0)
                 for f in self.fields
             ):
                 raise ValueError("exam forms must contain at least one auto-gradable field")
@@ -777,6 +980,8 @@ class FormUpdate(BaseModel):
     # top-level time_limit_minutes, max_attempts and results_revealed are
     # still accepted and land here
     settings: Optional[FormSettingsPatch] = None
+    # replaces the draft's scoring config; null resets it to the defaults
+    scoring: Optional[FormScoring] = None
     is_active: Optional[bool] = None
     is_archived: Optional[bool] = None
     fields: Optional[list[FormFieldCreate]] = None
@@ -813,6 +1018,14 @@ class FormRead(FormBase):
     model_config = ConfigDict(from_attributes=True)
     id: int
     settings: FormSettingsRead = Field(default_factory=FormSettingsRead)
+    # the draft's scoring config, with its defaults (E2.4)
+    scoring: FormScoring = Field(default_factory=FormScoring)
+
+    @field_validator("scoring", mode="before")
+    @classmethod
+    def _stored_scoring(cls, v):
+        return v if isinstance(v, FormScoring) else read_scoring(v)
+
     # Deprecated copies of settings.*, until the frontend reads `settings`
     time_limit_minutes: Optional[int] = None
     max_attempts: Optional[int] = None
@@ -873,8 +1086,14 @@ class FormVersionSummary(FormVersionRef):
 class FormVersionRead(FormVersionRef):
     type: str
     sections: Optional[list[dict]] = None
+    scoring: FormScoring = Field(default_factory=FormScoring)
     fields: list[FormFieldRead] = []
     media: dict[str, str] = {}
+
+    @field_validator("scoring", mode="before")
+    @classmethod
+    def _stored_scoring(cls, v):
+        return v if isinstance(v, FormScoring) else read_scoring(v)
 
 
 class DiffItem(BaseModel):
@@ -891,6 +1110,16 @@ class DiffPart(BaseModel):
     changed: list[DiffItem] = []
 
 
+class FormRegradeRead(BaseModel):
+    """A regrade started (T2.4.7): the answer key of `version` was given to
+    the older versions in `versions_fixed` (those that differed), with the
+    keys of the questions it changed. The responses are regraded in the
+    worker."""
+    version: int
+    versions_fixed: list[int] = []
+    questions: list[str] = []
+
+
 class FormVersionDiff(BaseModel):
     # None: the empty form before version 1
     from_number: Optional[int]
@@ -898,10 +1127,12 @@ class FormVersionDiff(BaseModel):
     to: Union[int, Literal["draft"]]
     questions: DiffPart
     sections: DiffPart
+    # the form's scoring config (E2.4) differs
+    scoring_changed: bool = False
 
     @property
     def is_empty(self) -> bool:
-        return not any(
+        return not self.scoring_changed and not any(
             getattr(part, kind) for part in (self.questions, self.sections)
             for kind in ("added", "removed", "changed")
         )

@@ -51,6 +51,10 @@ class Submission(Base):
     # "weight"}], "questions": [{"field_id", "key", "score", "max"}]}, scores
     # 0-100 and question points. Set on submit and on regrade.
     scores: Mapped[Optional[dict]] = mapped_column(JSONB)
+    # what graders entered by hand (E2.4): {"questions": {field_id: {"points",
+    # "comment", "by", "at"}}, "override": {"score", "reason", "by", "at"}}.
+    # Input to grading, so a regrade keeps it.
+    grading: Mapped[Optional[dict]] = mapped_column(JSONB)
 
     # Public submissions: the contact details exactly as given this time
     # ({email, first_name, last_name, phone}). The customer record keeps the

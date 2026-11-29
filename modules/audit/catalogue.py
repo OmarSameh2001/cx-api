@@ -85,6 +85,8 @@ ACTIONS: dict[str, Action] = {
     "form.published": Action(S.NOTICE, "Form published"),
     "form.answer_key_changed": Action(S.WARNING, "Answer key changed"),
     "form.version_restored": Action(S.INFO, "Old version restored as draft"),
+    # older versions given the current answer key, and every response regraded (T2.4.7)
+    "form.regraded": Action(S.WARNING, "Responses regraded"),
     "form.public_link_rotated": Action(S.NOTICE, "Public link replaced"),
     "form.public_link_revoked": Action(S.NOTICE, "Public link turned off"),
     "form.results_revealed": Action(S.NOTICE, "Results revealed to respondents"),
@@ -93,6 +95,7 @@ ACTIONS: dict[str, Action] = {
     # --- submissions -----------------------------------------------------------
     "submission.edited": Action(S.INFO, "Response changed after submitting"),
     "submission.score_changed": Action(S.WARNING, "Score changed by a regrade"),
+    "submission.graded": Action(S.INFO, "Response graded by hand"),
     "submission.score_overridden": Action(S.WARNING, "Score overridden by hand"),
     # --- the audit log itself --------------------------------------------------
     "audit.purged": Action(S.INFO, "Old audit entries removed"),

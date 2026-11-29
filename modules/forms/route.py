@@ -14,6 +14,7 @@ from .dto import (
     AssignedFormSummary,
     FormCreate,
     FormRead,
+    FormRegradeRead,
     FormSummary,
     FormUpdate,
     FormVersionDiff,
@@ -236,3 +237,15 @@ def restore_version(
 ):
     """Makes the draft match this version; publish to make it live again."""
     return controller.restore_version(db, form_id, number, employee)
+
+
+@router.post("/{form_id}/regrade", response_model=FormRegradeRead, status_code=status.HTTP_202_ACCEPTED)
+def regrade_form(
+    form_id: int,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Gives every older version the published version's answer key and
+    regrades every finished response in the worker (T2.4.7). Those who may
+    manage the form (its creator, or forms:update), like publishing."""
+    return controller.regrade_form(db, form_id, employee)

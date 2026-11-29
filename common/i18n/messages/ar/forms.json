@@ -68,5 +68,19 @@
   "rule_unknown_reference": "الشرط على \"{where}\" يقرأ ما لا يمكنه قراءته: {ref}",
   "rule_unknown_hidden": "الشرط على \"{where}\" يقرأ الحقل المخفي \"{name}\" وهو غير معرّف في النموذج",
   "rule_reads_later_question": "لا يمكن للشرط على \"{where}\" أن يقرأ إلا الأسئلة التي تسبقه (وليس {key})",
-  "too_many_routes": "لا يمكن أن يحتوي القسم \"{section}\" على أكثر من {max} مسارًا"
+  "too_many_routes": "لا يمكن أن يحتوي القسم \"{section}\" على أكثر من {max} مسارًا",
+  "invalid_scoring": "إعدادات احتساب الدرجات غير صالحة: {error}",
+  "regrade_denied": "غير مسموح لك بإعادة تقييم ردود هذا النموذج",
+  "regrade_unpublished": "انشر النموذج قبل إعادة تقييم ردوده",
+  "regrade_not_scored": "لا يمكن إعادة تقييم الردود إلا في النماذج التي تُحتسب لها درجات",
+  "scoring_wrong_type": "النقاط لكل إجابة متاحة فقط لأسئلة المقياس والتقييم وصافي نقاط الترويج وليكرت",
+  "scoring_reverse_rows_likert_only": "عكس الصفوف متاح فقط لأسئلة ليكرت",
+  "scoring_points_count": "يجب أن تكون هناك قيمة نقاط لكل إجابة ({count})",
+  "scoring_no_points": "يجب أن تمنح إجابة واحدة على الأقل نقاطًا",
+  "invalid_question_scoring": "نقاط غير صالحة: {error}",
+  "scoring_unknown_rows": "الصفوف المعكوسة تذكر صفوفًا ليست في السؤال: {rows}",
+  "grade_bands_same_start": "يجب أن تبدأ فئات التقدير عند درجات مختلفة",
+  "grade_bands_same_label": "يجب أن تكون أسماء فئات التقدير مختلفة",
+  "section_pass_mark_twice": "لا يمكن أن يكون للقسم إلا درجة نجاح واحدة",
+  "negative_weight": "لا يمكن أن يكون وزن الدرجة سالبًا"
 }

@@ -327,12 +327,22 @@ def count_submissions_by_version(db: Session, form_id: int) -> dict[int, int]:
     return {vid: n for vid, n in db.execute(stmt).all() if vid is not None}
 
 
-def restore_draft(db: Session, form: Form, *, sections: Optional[list[dict]], fields: list[dict]) -> Form:
-    """Makes the draft match a version's structure. Questions are matched by
-    key, so a question still in the draft keeps its id; one the draft lost
-    comes back with its old key and a new id."""
+def set_version_snapshot(db: Session, version: FormVersion, snapshot: dict) -> None:
+    """Replaces a published version's snapshot: only a regrade's answer-key
+    fix (T2.4.7) does. No commit."""
+    version.snapshot = snapshot
+
+
+def restore_draft(
+    db: Session, form: Form, *, sections: Optional[list[dict]], fields: list[dict],
+    scoring: Optional[dict] = None,
+) -> Form:
+    """Makes the draft match a version's structure and scoring config.
+    Questions are matched by key, so a question still in the draft keeps its
+    id; one the draft lost comes back with its old key and a new id."""
     try:
         form.sections = sections
+        form.scoring = scoring
         existing = {f.key: f for f in form.fields}
         kept: set[str] = set()
         for f in fields:

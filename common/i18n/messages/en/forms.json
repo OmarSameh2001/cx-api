@@ -68,5 +68,19 @@
   "rule_unknown_reference": "The condition on \"{where}\" reads something it can't: {ref}",
   "rule_unknown_hidden": "The condition on \"{where}\" reads the hidden field \"{name}\", which the form doesn't declare",
   "rule_reads_later_question": "The condition on \"{where}\" can only read questions that come before it (not {key})",
-  "too_many_routes": "Section \"{section}\" can have at most {max} routes"
+  "too_many_routes": "Section \"{section}\" can have at most {max} routes",
+  "invalid_scoring": "Invalid scoring: {error}",
+  "regrade_denied": "Not allowed to regrade this form's responses",
+  "regrade_unpublished": "Publish the form before regrading its responses",
+  "regrade_not_scored": "Only a scored form's responses can be regraded",
+  "scoring_wrong_type": "scoring (points per answer) is only for scale, rating, NPS and Likert questions",
+  "scoring_reverse_rows_likert_only": "reverse_rows is only for Likert questions",
+  "scoring_points_count": "points needs one value per answer ({count})",
+  "scoring_no_points": "at least one answer must earn points",
+  "invalid_question_scoring": "invalid scoring: {error}",
+  "scoring_unknown_rows": "reverse_rows names rows the question doesn't have: {rows}",
+  "grade_bands_same_start": "grade bands must start at different scores",
+  "grade_bands_same_label": "grade band labels must be different",
+  "section_pass_mark_twice": "a section can have only one pass mark",
+  "negative_weight": "score_weight can't be negative"
 }

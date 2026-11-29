@@ -13,7 +13,20 @@ from modules.events import service as events
 from modules.forms import access as form_access
 from modules.forms import behaviour
 from modules.forms import repository as forms_repository
-from modules.forms.dto import DISPLAY_TYPES, EndingScreen, respondent_config
+from modules.forms.dto import (
+    AUTO_GRADABLE_TYPES,
+    DISPLAY_TYPES,
+    MANUAL_TYPES,
+    POINT_TYPES,
+    EndingScreen,
+    FormScoring,
+    default_points,
+    is_scored as forms_is_scored,
+    read_config,
+    read_question_scoring,
+    read_scoring,
+    respondent_config,
+)
 from modules.forms.model import Form, FormField
 from modules.forms import logic
 from modules.forms.logic import Path
@@ -21,8 +34,9 @@ from modules.forms.service import as_answered, published
 from modules.results import service as results_service
 
 from . import repository
-from .answer_rules import is_incomplete, validate_answer_values
+from .answer_rules import NOT_APPLICABLE, as_number, is_incomplete, validate_answer_values
 from .dto import (
+    GradingUpdate,
     SubmissionDetail,
     SubmissionDetailField,
     SubmissionRead,
@@ -31,17 +45,42 @@ from .model import Submission
 
 
 GRACE = timedelta(seconds=30)
-# the scoring hook: types _correctness_fraction can mark. Scale, rating,
-# NPS and Likert points are E2.4 (T2.4.2).
-AUTO_GRADABLE = {"single_choice", "multi_choice", "boolean", "text", "dropdown"}
+# finished submissions: the only ones that are graded
+FINALIZED = ("submitted", "late")
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _has_gradable(form: Form) -> bool:
-    return any(f.type in AUTO_GRADABLE for f in form.fields)
+def is_scored(form) -> bool:
+    """Exams always are; a questionnaire when its "scored" switch is on (T2.4.1)."""
+    return forms_is_scored(form.type, getattr(form, "scoring", None))
+
+
+def grade_kind(field) -> Optional[str]:
+    """How a question earns its weight: "key" (compared with the answer
+    key), "points" (where the answer sits on its scale, T2.4.2), "manual"
+    (by a grader, T2.4.6), or None when it isn't graded: no weight, or a
+    type nothing can mark."""
+    if field.type in DISPLAY_TYPES or not field.score_weight:
+        return None
+    if field.type in AUTO_GRADABLE_TYPES:
+        return "key"
+    if field.type == "text":
+        # scored against its reference answer, or by hand without one
+        return "key" if field.right_answer else "manual"
+    if field.type in POINT_TYPES:
+        return "points"
+    if field.type in MANUAL_TYPES:
+        return "manual"
+    return None
+
+
+def _score_is_final(submission: Submission) -> bool:
+    """The form is scored and no answer is waiting for a grader."""
+    scores = submission.scores or {}
+    return bool(scores.get("scored")) and not scores.get("pending")
 
 
 def emit_submission_event(
@@ -68,10 +107,11 @@ def emit_submission_event(
 
 
 def emit_finalized_events(db: Session, submission: Submission, form: Form) -> None:
-    """submitted or late, plus graded when the form has auto-graded questions."""
+    """submitted or late, plus graded when the form is scored and its score
+    is final (answers graded by hand send graded once a grader finishes)."""
     emit_submission_event(db, f"submission.{submission.status}", submission,
                           organisation_id=form.organisation_id)
-    if _has_gradable(form):
+    if _score_is_final(submission):
         emit_submission_event(db, "submission.graded", submission,
                               organisation_id=form.organisation_id)
 
@@ -216,14 +256,29 @@ def _validate_required(
 
 @dataclass
 class Grade:
-    """A submission's score and how it was reached (E1.6)."""
-    total: float  # 0–100
-    # sections on the path that have graded questions: {"id", "score" 0–100, "weight"}
+    """A submission's score and how it was reached (E1.6, E2.4)."""
+    total: float  # 0-100: the final score, the grader's override when there is one
+    # sections that count: {"id", "score" 0-100, "weight", "passed" when it has a pass mark}
     sections: list[dict[str, Any]] = dataclass_field(default_factory=list)
-    # graded questions that count (weight above 0, on the path): field id -> (earned, possible)
+    # graded questions that count: field id -> (earned, possible)
     questions: dict[int, tuple[float, float]] = dataclass_field(default_factory=dict)
+    # False: a questionnaire with scoring off (its total is 0 and means nothing)
+    scored: bool = True
+    # the score worked out from the answers, before any override
+    computed: Optional[float] = None
+    overridden: bool = False
+    # the grade band reached and pass/fail (T2.4.4); None while answers
+    # await a grader, or when the form has no bands or pass mark
+    band: Optional[str] = None
+    passed: Optional[bool] = None
+    # answered questions a grader hasn't marked yet: left out of the score
+    pending: list[int] = dataclass_field(default_factory=list)
+    # questions whose points a grader entered
+    manual: list[int] = dataclass_field(default_factory=list)
 
     def as_json(self, form: Form) -> dict[str, Any]:
+        if not self.scored:
+            return {"total": self.total, "sections": [], "questions": [], "scored": False}
         keys = {f.id: f.key for f in form.fields}
         return {
             "total": self.total,
@@ -232,62 +287,204 @@ class Grade:
                 {"field_id": fid, "key": keys.get(fid), "score": earned, "max": possible}
                 for fid, (earned, possible) in self.questions.items()
             ],
+            "scored": True,
+            "computed": self.computed,
+            "overridden": self.overridden,
+            "band": self.band,
+            "passed": self.passed,
+            "pending": self.pending,
+            "manual": self.manual,
         }
 
 
-def _earned(field: FormField, answers: dict[str, Any], questions: dict) -> float:
-    # questions worth nothing aren't graded: they can't change the score,
-    # and grading a text answer runs the similarity model
-    if not field.score_weight:
+# an answer that counts neither way: a scale's "not applicable"
+_NOT_APPLICABLE = object()
+
+
+def _is_blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip()) or value == [] or value == {}
+
+
+def _points_share(field, answer: Any, rules: FormScoring) -> Any:
+    """The share (0-1) of a scale, rating, NPS or Likert question's weight an
+    answer earns: its points over the most points (T2.4.2). A reversed
+    question (or Likert row) scores from the other end."""
+    defaults = default_points(field.type, field.config)
+    if not defaults:
         return 0.0
-    earned = field.score_weight * _correctness_fraction(field, answers.get(str(field.id)))
-    questions[field.id] = (earned, field.score_weight)
-    return earned
+    scoring = read_question_scoring(field.scoring)
+    # points set for a different number of answers no longer fit: the defaults
+    points = scoring.points if scoring.points and len(scoring.points) == len(defaults) else defaults
+    top = max(points)
+    if top <= 0:
+        return 0.0
+
+    def share(index: int, reverse: bool) -> float:
+        return points[len(points) - 1 - index if reverse else index] / top
+
+    if field.type == "likert":
+        config = read_config(field.type, field.config)
+        if config is None or not isinstance(answer, dict):
+            return 0.0
+        reversed_rows = set(scoring.reverse_rows)
+        shares = []
+        for row in config.rows:
+            column = answer.get(row)
+            if isinstance(column, str) and column in config.columns:
+                shares.append(share(config.columns.index(column), scoring.reverse != (row in reversed_rows)))
+            elif rules.unanswered == "zero":
+                # a statement left blank counts like a question left blank
+                shares.append(0.0)
+        return sum(shares) / len(shares) if shares else 0.0
+    if field.type == "scale" and answer == NOT_APPLICABLE:
+        return _NOT_APPLICABLE
+    number = as_number(answer)
+    if number is None or number != int(number):
+        return 0.0
+    if field.type == "scale":
+        config = read_config(field.type, field.config)
+        low = config.min if config is not None else 1
+    else:
+        low = 0 if field.type == "nps" else 1
+    index = int(number) - low
+    if not 0 <= index < len(points):
+        return 0.0
+    return share(index, scoring.reverse)
+
+
+def _entered_points(entry: Any, weight: float) -> Optional[float]:
+    """A grader's points for a question (submissions.grading), kept within its weight."""
+    if not isinstance(entry, dict):
+        return None
+    points = entry.get("points")
+    if isinstance(points, bool) or not isinstance(points, (int, float)):
+        return None
+    return min(max(float(points), 0.0), weight)
+
+
+def _override_score(grading: Optional[dict[str, Any]]) -> Optional[float]:
+    override = (grading or {}).get("override")
+    score = override.get("score") if isinstance(override, dict) else None
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    return min(max(float(score), 0.0), 100.0)
+
+
+def _rounded(value: float, decimals: Optional[int]) -> float:
+    return round(value, decimals) if decimals is not None else value
+
+
+def _band(rules: FormScoring, score: float) -> Optional[str]:
+    reached = [b.label for b in rules.bands if score >= b.min_score - 1e-9]
+    return reached[-1] if reached else None
+
+
+def _passed(rules: FormScoring, score: float, sections: list[dict], *, overridden: bool) -> Optional[bool]:
+    """Pass at the total's mark and at each section's own (T2.4.4). An
+    override is the grader's verdict on the total, so section marks don't
+    apply to it. None: the form sets no pass mark."""
+    counted = [] if overridden else [s for s in sections if "passed" in s]
+    if rules.pass_mark is None and not counted:
+        return None
+    ok = rules.pass_mark is None or score >= rules.pass_mark - 1e-9
+    return ok and all(s["passed"] for s in counted)
 
 
 def grade(
     form: Form, answers: dict[str, Any], visited: Optional[set[int]] = None,
-    shown: Optional[set[int]] = None,
+    shown: Optional[set[int]] = None, grading: Optional[dict[str, Any]] = None,
 ) -> Grade:
     """The score over the sections `visited` and the questions `shown`
-    (None: all). A hidden question counts as a skipped one (E2.3); other
-    rules for them are T2.4.5."""
-    questions: dict[int, tuple[float, float]] = {}
-    gradable = [
-        f for f in form.fields if f.type in AUTO_GRADABLE and (shown is None or f.id in shown)
-    ]
-    if not form.sections:
-        total_possible = sum(f.score_weight for f in gradable)
-        if not total_possible:
-            return Grade(total=0.0)
-        earned = sum(_earned(f, answers, questions) for f in gradable)
-        return Grade(total=(earned / total_possible) * 100, questions=questions)
+    (None: all), by the form's scoring config (the version answered).
 
-    # Section-weighted scoring — returns 0–100, over the sections on the path
-    gradable_by_section: dict[int, list[FormField]] = {}
-    for f in gradable:
-        gradable_by_section.setdefault(f.section_id, []).append(f)
-    # only sections with something to grade share the weight, so a section
-    # without graded questions can't cap the score below 100
-    sections = [
-        s
-        for s in form.sections
-        if (visited is None or s["id"] in visited)
-        and sum(f.score_weight for f in gradable_by_section.get(s["id"], [])) > 0
-    ]
-    total_sw = sum(s.get("score_weight", 1.0) for s in sections)
-    if not total_sw:
-        return Grade(total=0.0)
-    score = 0.0
+    Each graded question earns a share of its weight (grade_kind). The
+    config says how gaps count (T2.4.5): a question shown but left blank, one
+    hidden by a rule or on a skipped section, and a "not applicable" answer
+    each count as 0 ("zero") or not at all ("exclude"). `grading` is what
+    graders entered (Submission.grading): points that replace a question's
+    own, and an override of the total."""
+    if not is_scored(form):
+        return Grade(total=0.0, scored=False)
+    rules = read_scoring(getattr(form, "scoring", None))
+    entered = (grading or {}).get("questions") or {}
+    section_ids = {s["id"] for s in form.sections or []}
+
+    questions: dict[int, tuple[float, float]] = {}
+    pending: list[int] = []
+    manual: list[int] = []
+    for f in form.fields:
+        kind = grade_kind(f)
+        # with sections, a question outside them is in none to count toward
+        if kind is None or (section_ids and f.section_id not in section_ids):
+            continue
+        weight = f.score_weight
+        on_path = (shown is None or f.id in shown) and (
+            visited is None or not section_ids or f.section_id in visited
+        )
+        if not on_path:
+            if rules.hidden == "zero":
+                questions[f.id] = (0.0, weight)
+            continue
+        points = _entered_points(entered.get(str(f.id)), weight)
+        if points is not None:
+            questions[f.id] = (points, weight)
+            manual.append(f.id)
+            continue
+        answer = answers.get(str(f.id))
+        if _is_blank(answer):
+            if rules.unanswered == "zero":
+                questions[f.id] = (0.0, weight)
+            continue
+        if kind == "manual":
+            pending.append(f.id)
+            continue
+        # questions worth nothing never get here: grading a text answer runs
+        # the similarity model
+        share = _correctness_fraction(f, answer) if kind == "key" else _points_share(f, answer, rules)
+        if share is _NOT_APPLICABLE:
+            if rules.not_applicable == "zero":
+                questions[f.id] = (0.0, weight)
+            continue
+        questions[f.id] = (weight * share, weight)
+
     breakdown: list[dict[str, Any]] = []
-    for section in sections:
-        fields = gradable_by_section[section["id"]]
-        total_fw = sum(f.score_weight for f in fields)
-        earned = sum(_earned(f, answers, questions) for f in fields)
-        weight = section.get("score_weight", 1.0)
-        score += (weight / total_sw) * (earned / total_fw) * 100
-        breakdown.append({"id": section["id"], "score": (earned / total_fw) * 100, "weight": weight})
-    return Grade(total=score, sections=breakdown, questions=questions)
+    if not section_ids:
+        possible = sum(p for _, p in questions.values())
+        computed = sum(e for e, _ in questions.values()) / possible * 100 if possible else 0.0
+    else:
+        # only sections with something to grade share the weight, so a
+        # section without graded questions can't cap the score below 100
+        by_section: dict[int, list[tuple[float, float]]] = {}
+        for f in form.fields:
+            if f.id in questions:
+                by_section.setdefault(f.section_id, []).append(questions[f.id])
+        sections = [s for s in form.sections if sum(p for _, p in by_section.get(s["id"], [])) > 0]
+        total_sw = sum(s.get("score_weight", 1.0) for s in sections)
+        marks = {m.section_id: m.min_score for m in rules.section_pass_marks}
+        computed = 0.0
+        for section in sections:
+            rows = by_section[section["id"]]
+            score = sum(e for e, _ in rows) / sum(p for _, p in rows) * 100
+            weight = section.get("score_weight", 1.0)
+            if total_sw:
+                computed += (weight / total_sw) * score
+            entry = {"id": section["id"], "score": _rounded(score, rules.decimals), "weight": weight}
+            if section["id"] in marks:
+                entry["passed"] = entry["score"] >= marks[section["id"]] - 1e-9
+            breakdown.append(entry)
+    computed = _rounded(computed, rules.decimals)
+
+    override = _override_score(grading)
+    overridden = override is not None
+    total = _rounded(override, rules.decimals) if overridden else computed
+    # a band or a verdict on a score still missing answers would mislead
+    final = overridden or not pending
+    return Grade(
+        total=total, sections=breakdown, questions=questions, computed=computed, overridden=overridden,
+        band=_band(rules, total) if final else None,
+        passed=_passed(rules, total, breakdown, overridden=overridden) if final else None,
+        pending=pending, manual=manual,
+    )
 
 
 def _score(
@@ -296,8 +493,10 @@ def _score(
     return grade(form, answers, visited).total
 
 
-def grade_path(form: Form, answers: dict[str, Any], path: Path) -> Grade:
-    return grade(form, answers, path.visited, path.shown)
+def grade_path(
+    form: Form, answers: dict[str, Any], path: Path, grading: Optional[dict[str, Any]] = None,
+) -> Grade:
+    return grade(form, answers, path.visited, path.shown, grading)
 
 
 def _unit_of(principal: Optional[Principal]) -> Optional[int]:
@@ -315,17 +514,32 @@ def record_results(
     results_service.add_values(db, submission, form, result.questions, unit_id=unit_id)
 
 
-def regrade_submission(db: Session, submission: Submission, *, update_score: bool) -> str:
-    """Grades a finished submission again from its stored answers, against
-    the version it answered, and rewrites its answer rows. No commit.
+def is_legacy_score(submission: Submission) -> bool:
+    """A score kept from older rules: a regrade without update_score found
+    it differs and left it without a breakdown (E1.6). It stays as it is."""
+    return submission.score is not None and submission.scores is None
+
+
+def regrade_submission(
+    db: Session, submission: Submission, *, update_score: bool, keep_legacy: bool = False,
+) -> str:
+    """Grades a finished submission again from its stored answers and what
+    graders entered, against the version it answered, and rewrites its
+    answer rows. No commit.
 
     With update_score=False the stored score is kept: when the grade comes
     out different (older submissions were scored by older rules) the
-    breakdown is left unset rather than contradict the score. Returns
-    "same", "changed" (score updated) or "differs" (kept)."""
+    breakdown is left unset rather than contradict the score. keep_legacy
+    does the same for scores already kept that way, so a regrade of a form
+    (T2.4.7) leaves them alone. Returns "same", "changed" (score updated) or
+    "differs" (kept)."""
+    if keep_legacy and is_legacy_score(submission):
+        update_score = False
     form = as_answered(submission)
     answers = submission.answers or {}
-    result = grade_path(form, answers, path_of(form, answers, submission.hidden_fields))
+    result = grade_path(
+        form, answers, path_of(form, answers, submission.hidden_fields), submission.grading,
+    )
     results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
     same = submission.score is not None and abs(submission.score - result.total) < 1e-9
     if not same and update_score:
@@ -344,7 +558,8 @@ def regrade_submission(db: Session, submission: Submission, *, update_score: boo
 
 
 def rebuild_results(
-    db: Session, *, form_id: Optional[int] = None, update_score: bool = False, batch_size: int = 200
+    db: Session, *, form_id: Optional[int] = None, update_score: bool = False,
+    keep_legacy: bool = False, batch_size: int = 200,
 ) -> dict[str, int]:
     """Regrades every finished submission (of one form, or all), committing
     each batch. Safe to run again: each run rewrites the same rows."""
@@ -355,7 +570,8 @@ def rebuild_results(
         if not batch:
             return counts
         for submission in batch:
-            counts[regrade_submission(db, submission, update_score=update_score)] += 1
+            outcome = regrade_submission(db, submission, update_score=update_score, keep_legacy=keep_legacy)
+            counts[outcome] += 1
         after = batch[-1].id
         db.commit()
 
@@ -824,6 +1040,7 @@ def serialize_detail(
         skipped = logic.not_shown_ids(form, path)
 
     fields: list[SubmissionDetailField] = []
+    form_scored = form is not None and is_scored(form)
     if form is not None:
         for f in form.fields:
             data = SubmissionDetailField(
@@ -833,6 +1050,7 @@ def serialize_detail(
                 is_required=f.is_required,
                 score_weight=f.score_weight,
                 skipped=str(f.id) in skipped,
+                grading=grade_kind(f) if form_scored else None,
             )
             if revealed:
                 data.question = f.question
@@ -858,6 +1076,10 @@ def serialize_detail(
         hidden_fields=submission.hidden_fields if is_reviewer else None,
         answers=answers,
         scores=submission.scores if revealed else None,
+        # graders' points and comments, revealed with the score (T2.4.6)
+        grading=grading_view(submission, reviewer=is_reviewer) if revealed else None,
+        can_grade=bool(is_reviewer and not owner and form_scored and submission.status in FINALIZED
+                       and not is_legacy_score(submission)),
         fields=fields,
     )
 
@@ -909,9 +1131,10 @@ def apply_edit(db: Session, submission: Submission, answers: dict[str, Any], *, 
     attach_answer_files(db, submission, used, form)
 
     before = submission.score
+    submission.grading = _grading_after_edit(submission.grading, submission.answers or {}, final_answers)
     submission.answers = final_answers
     submission.edited_at = _now()
-    result = grade_path(form, final_answers, path)
+    result = grade_path(form, final_answers, path, submission.grading)
     submission.score = result.total
     submission.scores = result.as_json(form)
     results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
@@ -932,3 +1155,136 @@ def edit_submission(
     _ensure_owner(submission, principal)
     apply_edit(db, submission, answers, actor=principal)
     return repository.save(db, submission)
+
+
+# --- grading by hand (E2.4, T2.4.6) ---------------------------------------------
+
+
+def _grading_after_edit(
+    grading: Optional[dict[str, Any]], before: dict[str, Any], after: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """What graders entered still stands for the answers an edit kept. Marks
+    on a changed answer go, and so does an override when anything changed:
+    it was a verdict on the old answers."""
+    if not grading:
+        return grading
+    questions = {
+        k: v for k, v in (grading.get("questions") or {}).items() if before.get(k) == after.get(k)
+    }
+    override = grading.get("override") if before == after else None
+    return _stored_grading(questions, override)
+
+
+def _stored_grading(questions: dict[str, Any], override: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    data = {}
+    if questions:
+        data["questions"] = questions
+    if override:
+        data["override"] = override
+    return data or None
+
+
+def _entry(new: dict[str, Any], old: Optional[dict[str, Any]], by: int, at: str) -> dict[str, Any]:
+    """A grader's entry, keeping who made it and when while it's unchanged."""
+    if old and all(old.get(k) == v for k, v in new.items()):
+        return {**new, "by": old.get("by"), "at": old.get("at")}
+    return {**new, "by": by, "at": at}
+
+
+def grade_by_hand(
+    db: Session, *, submission_id: int, payload: GradingUpdate, principal: Principal,
+) -> Submission:
+    """Replaces what graders entered on a finished submission (T2.4.6):
+    points and a comment per question, and an override of the total with its
+    reason. The submission is graded again with it straight away. Points go
+    up to the question's weight; questions answered by hand count only once
+    they have them."""
+    if not isinstance(principal, EmployeePrincipal):
+        raise AppError(403, "submissions.grade_denied")
+    submission = _load(db, submission_id, principal)
+    if not form_access.can_review(principal, submission.form):
+        raise AppError(403, "submissions.grade_denied")
+    if is_owner(submission, principal):
+        # a reviewer who answered it (an admin taking an exam) can't mark it
+        raise AppError(403, "submissions.grade_own")
+    if submission.status not in FINALIZED:
+        raise AppError(409, "submissions.not_finalized")
+    form = as_answered(submission)
+    if not is_scored(form):
+        raise AppError(409, "submissions.not_scored")
+    if is_legacy_score(submission):
+        # kept from older rules (E1.6): grading would replace it
+        raise AppError(409, "submissions.legacy_score")
+
+    graded = {f.id: f for f in form.fields if grade_kind(f) is not None}
+    previous = submission.grading or {}
+    old_questions = previous.get("questions") or {}
+    at = _now().isoformat()
+    questions: dict[str, Any] = {}
+    for field_id, mark in payload.questions.items():
+        field = graded.get(field_id)
+        if field is None:
+            raise AppError(422, "submissions.grade_unknown_question", id=field_id)
+        if mark.points is not None and mark.points > field.score_weight + 1e-9:
+            raise AppError(422, "submissions.grade_points_too_high", id=field_id, max=f"{field.score_weight:g}")
+        if mark.points is None and not mark.comment:
+            continue
+        new = {"points": mark.points, "comment": mark.comment}
+        questions[str(field_id)] = _entry(new, old_questions.get(str(field_id)), principal.id, at)
+    override = None
+    if payload.override is not None:
+        new = {"score": payload.override.score, "reason": payload.override.reason}
+        override = _entry(new, previous.get("override"), principal.id, at)
+
+    before = submission.score
+    was_final = _score_is_final(submission)
+    old_override = _override_score(previous)
+    submission.grading = _stored_grading(questions, override)
+    answers = submission.answers or {}
+    result = grade_path(form, answers, path_of(form, answers, submission.hidden_fields), submission.grading)
+    submission.score = result.total
+    submission.scores = result.as_json(form)
+    results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
+
+    changed = [
+        k for k in sorted(set(old_questions) | set(questions), key=int)
+        if {a: (old_questions.get(k) or {}).get(a) for a in ("points", "comment")}
+        != {a: (questions.get(k) or {}).get(a) for a in ("points", "comment")}
+    ]
+    record = dict(
+        entity_type="submission", entity_id=submission.id, organisation_id=form.organisation_id,
+    )
+    if changed:
+        # comments are what the respondent will read; they're not personal data
+        audit.record(
+            db, "submission.graded", **record,
+            changes={"score": [before, result.total]} if before != result.total else None,
+            data={"form_id": submission.form_id, "version_id": submission.form_version_id,
+                  "questions": [int(k) for k in changed]},
+        )
+    new_override = override["score"] if override else None
+    if new_override != old_override or (override or {}).get("reason") != (previous.get("override") or {}).get("reason"):
+        audit.record(
+            db, "submission.score_overridden", **record,
+            changes={"override": [old_override, new_override]},
+            data={"form_id": submission.form_id, "reason": override["reason"] if override else None},
+        )
+    if not was_final and _score_is_final(submission):
+        emit_submission_event(db, "submission.graded", submission, organisation_id=form.organisation_id)
+    return repository.save(db, submission)
+
+
+def grading_view(submission: Submission, *, reviewer: bool) -> Optional[dict[str, Any]]:
+    """What graders entered, as a submission's detail shows it. Respondents
+    see the points and comments; who graded and the override's reason stay
+    with the reviewers (and the audit log)."""
+    grading = submission.grading
+    if not grading:
+        return None
+    if reviewer:
+        return grading
+    questions = {
+        k: {"points": v.get("points"), "comment": v.get("comment")}
+        for k, v in (grading.get("questions") or {}).items()
+    }
+    return {"questions": questions} if questions else None

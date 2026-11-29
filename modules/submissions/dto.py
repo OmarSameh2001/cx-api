@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from modules.forms.dto import FormTheme, SectionTarget, respondent_config
 
@@ -23,6 +23,39 @@ class SubmissionStartRequest(BaseModel):
     form_id: int
     # a signed prefilled link's token (T2.2.7); used when a new attempt starts
     prefill: Optional[str] = Field(default=None, max_length=8192)
+
+
+MAX_GRADE_COMMENT = 2000
+MAX_OVERRIDE_REASON = 500
+
+
+class QuestionGrade(BaseModel):
+    """A grader's marks on one question (T2.4.6)."""
+    model_config = ConfigDict(extra="forbid")
+    # up to the question's weight; None: its own score stands (or, graded by
+    # hand, it still awaits one)
+    points: Optional[float] = Field(default=None, ge=0)
+    # shown to the respondent with their results
+    comment: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_GRADE_COMMENT)]] = None
+
+    @field_validator("comment")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return v or None
+
+
+class ScoreOverride(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    score: float = Field(ge=0, le=100)
+    # why: for reviewers and the audit log, never the respondent
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_OVERRIDE_REASON)]
+
+
+class GradingUpdate(BaseModel):
+    """Everything graders entered on a submission; replaces what it had."""
+    model_config = ConfigDict(extra="forbid")
+    questions: dict[int, QuestionGrade] = Field(default_factory=dict, max_length=500)
+    override: Optional[ScoreOverride] = None
 
 
 class SubmissionEdit(BaseModel):
@@ -91,6 +124,9 @@ class SubmissionDetailField(BaseModel):
     # on a section the respondent's branching path skipped (finalized
     # submissions only): the question was never shown, not left unanswered
     skipped: bool = False
+    # how it is graded on a scored form: "key", "points" or "manual" (by a
+    # grader); None when it isn't (E2.4)
+    grading: Optional[Literal["key", "points", "manual"]] = None
 
 
 class SubmissionContact(BaseModel):
@@ -109,6 +145,11 @@ class SubmissionDetail(SubmissionRead):
     # how the score was reached: section scores and points per question
     # (reveal-gated like the score)
     scores: Optional[dict[str, Any]] = None
+    # what graders entered (T2.4.6): {"questions": {field id: {"points",
+    # "comment"}}}, plus who and when and the "override" for reviewers
+    grading: Optional[dict[str, Any]] = None
+    # the caller may grade it by hand (PUT /submissions/{id}/grading)
+    can_grade: bool = False
     fields: list[SubmissionDetailField] = []
     # links to the images the questions use, by file id
     media: dict[str, str] = {}
