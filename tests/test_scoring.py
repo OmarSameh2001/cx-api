@@ -451,6 +451,10 @@ def test_a_reviewer_cant_grade_their_own_response(client, graded):
         res = client.put("/submissions/500/grading", headers=own, json=body)
         assert res.status_code == 403 and res.json()["error"] == "submissions.grade_own", res.text
     assert graded.grading is None
+    # nor is the grading form offered to them
+    detail = client.get("/submissions/500/detail", headers=own)
+    assert detail.status_code == 200 and detail.json()["can_grade"] is False
+    assert client.get("/submissions/500/detail", headers=REVIEWER).json()["can_grade"] is True
 
 
 def test_only_finished_scored_responses_with_current_scores_can_be_graded(client, graded):
