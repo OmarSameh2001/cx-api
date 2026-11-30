@@ -4,14 +4,18 @@ An assignment asks one customer to answer one form. It gives the customer a
 personal signed link (?invite=<token> on the form's public link): answering
 through it ties the response to them without asking for their details. The
 assignment counts as answered once the customer hands in a response, through
-the link or not. Emailing the links is E2.6.2.
+the link or not. The link can be emailed (T2.6.2): the assignment then says
+whether the email was sent, when the link was first opened, and when they
+answered. "Opened" is the personal link's form being loaded, not a tracking
+picture in the email, which mail programs block or load by themselves.
 
 Only questionnaires that take customers, have a public link and aren't
 anonymous can be assigned: an anonymous form must not tie a response to
 anyone.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import quote
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,9 +28,10 @@ from modules.customers import service as customers_service
 from modules.forms import access as form_access
 from modules.forms import behaviour
 from modules.forms import service as forms_service
+from modules.notifications import service as notifications
 
 from . import repository
-from .dto import CustomerAssignmentCreate
+from .dto import MAX_INVITATIONS_PER_CALL, CustomerAssignmentCreate, InvitationsCreate, InvitationsResult
 from .model import FormCustomerAssignment
 
 
@@ -146,8 +151,133 @@ def remove(db: Session, *, form_id: int, assignment_id: int, viewer: EmployeePri
     if assignment is None or assignment.form_id != form.id or assignment.organisation_id != viewer.organisation_id:
         raise AppError(404, "customer_assignments.not_found")
     audit.record(db, "form.customer_assignment_removed", entity=form, data={"assignment_id": assignment.id})
+    _cancel_email(db, assignment)
     repository.delete(db, assignment)
     db.commit()
+
+
+# --- emailing the personal links (T2.6.2) ------------------------------------------
+
+# an unanswered customer is emailed at most once in this long, so a second
+# click (or a second colleague) doesn't email everyone twice
+RESEND_AFTER = timedelta(hours=24)
+INVITATION, INVITATION_DUE = "form.invitation", "form.invitation_due"
+
+
+def _one_line(text: Optional[str]) -> str:
+    # names end up in the subject, which is a single header line
+    return " ".join((text or "").split())
+
+
+def _ensure_taking_responses(form) -> None:
+    if not form.is_active or form.is_archived or form.current_version is None:
+        raise AppError(409, "customer_assignments.form_closed")
+    if behaviour.availability(form) == behaviour.CLOSED:
+        raise AppError(409, "customer_assignments.form_closed")
+
+
+def _invitation_link(form, assignment: FormCustomerAssignment) -> str:
+    token = behaviour.invite_token(form.id, assignment.customer_id, assignment.id)
+    return f"/public/form/{quote(form.public_token, safe='')}?invite={quote(token, safe='')}"
+
+
+def send_invitations(
+    db: Session, *, form_id: int, payload: InvitationsCreate, viewer: EmployeePrincipal
+) -> InvitationsResult:
+    """Queues an email with their personal link to each customer picked, or to
+    everyone who hasn't answered. The worker sends them."""
+    form = _managed_form(db, form_id, viewer)
+    _ensure_assignable(form)
+    _ensure_taking_responses(form)
+    if not notifications.channel_enabled("email"):
+        raise AppError(409, "customer_assignments.email_off")
+
+    now = _now()
+    cutoff = now - RESEND_AFTER
+    scope = dict(organisation_id=viewer.organisation_id, form_id=form.id)
+    more = False
+    if payload.assignment_ids is not None:
+        picked = repository.lock_by_ids(db, assignment_ids=payload.assignment_ids, **scope)
+        if len(picked) != len(payload.assignment_ids):
+            raise AppError(404, "customer_assignments.not_found")
+    else:
+        picked = repository.lock_to_invite(
+            db, emailed_before=cutoff, limit=MAX_INVITATIONS_PER_CALL + 1, **scope,
+        )
+        more = len(picked) > MAX_INVITATIONS_PER_CALL
+        picked = picked[:MAX_INVITATIONS_PER_CALL]
+
+    answered = [a for a in picked if a.answered_at is not None]
+    recent = [
+        a for a in picked
+        if a.answered_at is None and a.email_status != "failed"
+        and a.email_queued_at is not None and a.email_queued_at >= cutoff
+    ]
+    left_out = {a.id for a in answered} | {a.id for a in recent}
+    sending = [a for a in picked if a.id not in left_out]
+
+    organisation = _one_line(form.organisations.name if form.organisations is not None else "")
+    queued = []
+    for a in sending:
+        params = {
+            "form": _one_line(form.name), "organisation": organisation,
+            "name": _one_line(a.customer.first_name),
+            "message": f"{payload.message}\n\n" if payload.message else "",
+        }
+        if a.due_at is not None:
+            params["due"] = a.due_at.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        queued.append(notifications.queue_direct(
+            db, organisation_id=viewer.organisation_id, channel="email", address=a.customer.email,
+            template=INVITATION_DUE if a.due_at is not None else INVITATION, params=params,
+            link=_invitation_link(form, a), locale=payload.locale,
+        ))
+    if queued:
+        db.flush()  # the assignments point at their deliveries
+        for a, delivery in zip(sending, queued):
+            a.email_status = "queued"
+            a.email_queued_at = now
+            a.email_count = (a.email_count or 0) + 1
+            a.email_delivery_id = delivery.id
+        # how many, never who: addresses are personal data
+        audit.record(db, "form.invitations_sent", entity=form, data={"customers": len(queued)})
+    db.commit()
+    return InvitationsResult(
+        queued=len(queued), already_answered=len(answered), recently_emailed=len(recent), more=more,
+    )
+
+
+def record_email_result(db: Session, delivery) -> None:
+    """How an invitation's email went (a notifications result listener). Only
+    the assignment's latest email counts. No commit."""
+    assignment = repository.by_delivery(db, organisation_id=delivery.organisation_id, delivery_id=delivery.id)
+    if assignment is None:
+        return
+    if delivery.status == "sent":
+        assignment.email_status = "sent"
+        assignment.email_sent_at = delivery.sent_at or _now()
+    elif delivery.status == "failed":
+        assignment.email_status = "failed"
+
+
+def _cancel_email(db: Session, assignment: FormCustomerAssignment) -> None:
+    """An email still waiting to be sent isn't: it would ask for an answer
+    already given, or carry a link that no longer works. No commit."""
+    if assignment.email_status == "queued" and assignment.email_delivery_id is not None:
+        if notifications.cancel(db, assignment.email_delivery_id):
+            # as if it was never emailed
+            assignment.email_status = None
+            assignment.email_queued_at = None
+            assignment.email_count = max(0, (assignment.email_count or 0) - 1)
+
+
+def mark_opened(db: Session, *, form_id: int, customer_id: int) -> Optional[FormCustomerAssignment]:
+    """The customer's personal link was opened; the first time is kept.
+    Returns their assignment."""
+    assignment = repository.find(db, form_id=form_id, customer_id=customer_id)
+    if assignment is not None and assignment.opened_at is None:
+        assignment.opened_at = _now()
+        db.commit()
+    return assignment
 
 
 # --- used by public links ---------------------------------------------------------
@@ -181,3 +311,4 @@ def mark_answered(db: Session, *, form_id: int, customer_id: int, submission) ->
     if assignment is not None and assignment.answered_at is None:
         assignment.submission_id = submission.id
         assignment.answered_at = submission.submitted_at or _now()
+        _cancel_email(db, assignment)

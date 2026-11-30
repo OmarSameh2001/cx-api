@@ -5,16 +5,21 @@ from sqlalchemy.orm import Session
 
 from common.decorator.permission import require_permission
 from common.dto import Page
+from common.rate_limit import enforce
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
 from . import controller
-from .dto import CustomerAssignmentCreate, CustomerAssignmentRead, CustomerAssignmentResult
+from .dto import (
+    CustomerAssignmentCreate, CustomerAssignmentRead, CustomerAssignmentResult, InvitationsCreate, InvitationsResult,
+)
 
 # Forms assigned to customers (T2.5.7), inside the caller's organisation only.
 # Changing a form's assignments also needs the right to manage the form.
 router = APIRouter(tags=["customer assignments"])
+
+INVITATION_CALLS_PER_MINUTE = 10
 
 
 @router.get("/forms/{form_id}/customer-assignments", response_model=Page[CustomerAssignmentRead])
@@ -44,6 +49,24 @@ def assign_customers(
     """Each customer gets a personal link: ?invite=<invite_token> on the
     form's public link."""
     return controller.assign(db, form_id, payload, employee)
+
+
+@router.post(
+    "/forms/{form_id}/customer-assignments/invitations", response_model=InvitationsResult,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+@require_permission("customers:read")
+def send_invitations(
+    form_id: int,
+    payload: InvitationsCreate,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Emails assigned customers their personal links (T2.6.2): those named,
+    or everyone who hasn't answered. The worker sends them; each
+    assignment's email_status says how its email went."""
+    enforce(f"invitations:{employee.id}", INVITATION_CALLS_PER_MINUTE, 60)
+    return controller.send_invitations(db, form_id, payload, employee)
 
 
 @router.delete("/forms/{form_id}/customer-assignments/{assignment_id}", status_code=status.HTTP_204_NO_CONTENT)

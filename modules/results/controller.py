@@ -3,7 +3,10 @@ from sqlalchemy.orm import Session
 from modules.auth.dto import EmployeePrincipal
 
 from . import service
-from .dto import ResultsQuery, ResultsResponse, SummaryQuery, SummaryResponse
+from .dto import (
+    ExportQuery, FilterOptions, OverviewQuery, OverviewResponse, ResultsQuery, ResultsResponse, SummaryQuery,
+    SummaryResponse,
+)
 
 
 def query_results(db: Session, payload: ResultsQuery, employee: EmployeePrincipal) -> ResultsResponse:
@@ -12,3 +15,15 @@ def query_results(db: Session, payload: ResultsQuery, employee: EmployeePrincipa
 
 def summary(db: Session, payload: SummaryQuery, employee: EmployeePrincipal) -> SummaryResponse:
     return service.summary(db, employee=employee, payload=payload)
+
+
+def overview(db: Session, payload: OverviewQuery, employee: EmployeePrincipal) -> OverviewResponse:
+    return service.overview(db, employee=employee, payload=payload)
+
+
+def filter_options(db: Session, form_id: int, employee: EmployeePrincipal) -> FilterOptions:
+    return service.filter_options(db, employee=employee, form_id=form_id)
+
+
+def export(db: Session, payload: ExportQuery, employee: EmployeePrincipal, locale: str) -> tuple[bytes, str, str]:
+    return service.export(db, employee=employee, payload=payload, locale=locale)

@@ -770,6 +770,49 @@ class FormSectionPayload(BaseModel):
     routes: Optional[list[SectionRoute]] = Field(default=None, max_length=50)
 
 
+# --- question tags (T2.7.3) ------------------------------------------------------
+
+MAX_TAGS = 10
+MAX_TAG_LENGTH = 32
+# letters and digits of any language, spaces, - and _
+_TAG = re.compile(r"^[^\W_][\w \-]*$")
+# a metric tag puts a question of one of these types in that metric
+METRIC_TAG_TYPES = {
+    # a scale counts only when it runs from 0 to 10
+    "nps": {"nps", "scale"},
+    "csat": {"scale", "rating", "boolean"},
+    "ces": {"scale", "rating"},
+}
+
+
+def clean_tags(tags: Optional[list[str]]) -> Optional[list[str]]:
+    """Tags as stored: trimmed, lower case, each once; None for none."""
+    out: list[str] = []
+    for tag in tags or []:
+        tag = " ".join(str(tag).split()).lower()
+        if not tag:
+            continue
+        if len(tag) > MAX_TAG_LENGTH or not _TAG.match(tag):
+            raise ValueError(
+                f"a tag is at most {MAX_TAG_LENGTH} letters, digits, spaces, - or _"
+            )
+        if tag not in out:
+            out.append(tag)
+    if len(out) > MAX_TAGS:
+        raise ValueError(f"a question has at most {MAX_TAGS} tags")
+    return out or None
+
+
+def measures_metric(tag: str, field_type: Any, config: Any) -> bool:
+    """A question of this type (and range) can be in the metric."""
+    if field_type not in METRIC_TAG_TYPES[tag]:
+        return False
+    if tag == "nps" and field_type == "scale":
+        parsed = read_config("scale", config)
+        return parsed is not None and (parsed.min, parsed.max) == (0, 10)
+    return True
+
+
 class FormFieldBase(BaseModel):
     # a display block's title or text; image and video blocks may leave it empty
     question: str
@@ -790,11 +833,13 @@ class FormFieldBase(BaseModel):
     config: Optional[dict[str, Any]] = None
     # points per answer for scale, rating, NPS and Likert (QuestionScoring)
     scoring: Optional[dict[str, Any]] = None
+    # labels for reading results; "nps", "csat" and "ces" feed that metric (T2.7.3)
+    tags: Optional[list[str]] = None
 
 
 class FormFieldCreate(FormFieldBase):
     # on update: existing field id to edit in place; omit for a new field.
-    # An existing field sent without `config` (or `scoring`) keeps the one it has.
+    # An existing field sent without `config` (or `scoring`, `tags`) keeps the one it has.
     id: Optional[int] = None
     # a new question's key, so rules saved with it can name it; an existing
     # question keeps its own
@@ -833,6 +878,11 @@ class FormFieldCreate(FormFieldBase):
         if bad:
             raise ValueError(f"branching keys must be valid answers, got: {bad}")
         return v
+
+    @field_validator("tags")
+    @classmethod
+    def _validate_tags(cls, v):
+        return clean_tags(v)
 
     @field_validator("options")
     @classmethod
@@ -893,6 +943,7 @@ class FormFieldCreate(FormFieldBase):
             self.score_weight = 0.0
             self.branching = None
             self.scoring = None
+            self.tags = None
         elif self.type in GRID_TYPES:
             self.options = None
         if self.scoring is not None:
@@ -902,6 +953,15 @@ class FormFieldCreate(FormFieldBase):
             self.scoring = validate_question_scoring(
                 self.type, self.config, self.scoring, check_config=known,
             )
+        for tag in self.tags or []:
+            if tag not in METRIC_TAG_TYPES:
+                continue
+            # (as above: a stored config this payload doesn't carry can't be checked)
+            known = self.id is None or "config" in self.model_fields_set
+            if self.type not in METRIC_TAG_TYPES[tag] or (
+                known and not measures_metric(tag, self.type, self.config)
+            ):
+                raise ValueError(f"the tag {tag} doesn't fit this question's type or range")
         images = (self.config or {}).get("option_images")
         if images is not None and len(images) > len(self.options or []):
             raise ValueError("option_images can't have more entries than options")

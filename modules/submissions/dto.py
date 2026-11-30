@@ -143,6 +143,8 @@ class SubmissionRead(BaseModel):
     subject_source: Optional[str] = None
     subject_employee_name: Optional[str] = None
     subject_unit_name: Optional[str] = None
+    # the score means something; an unscored questionnaire's is 0 (T2.7.7)
+    scored: bool = False
 
 
 class SubmissionDetailField(BaseModel):
@@ -188,6 +190,10 @@ class SubmissionDetail(SubmissionRead):
     # what graders entered (T2.4.6): {"questions": {field id: {"points",
     # "comment"}}}, plus who and when and the "override" for reviewers
     grading: Optional[dict[str, Any]] = None
+    # the caller reviews the form's responses (T2.7.6)
+    can_review: bool = False
+    # from starting to submitting; None when it wasn't timed
+    duration_seconds: Optional[int] = None
     # the caller may grade it by hand (PUT /submissions/{id}/grading)
     can_grade: bool = False
     fields: list[SubmissionDetailField] = []

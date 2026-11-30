@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .model import FormCustomerAssignment as A
@@ -23,6 +23,42 @@ def for_form_and_customers(db: Session, *, form_id: int, customer_ids: list[int]
 def find(db: Session, *, form_id: int, customer_id: int) -> Optional[A]:
     return db.execute(
         select(A).where(A.form_id == form_id, A.customer_id == customer_id)
+    ).scalar_one_or_none()
+
+
+def lock_by_ids(db: Session, *, organisation_id: int, form_id: int, assignment_ids: list[int]) -> list[A]:
+    """These assignments of the form, locked: two people inviting the same
+    customers at once email them once."""
+    return list(db.execute(
+        select(A)
+        .where(A.organisation_id == organisation_id, A.form_id == form_id, A.id.in_(assignment_ids))
+        .order_by(A.id)
+        .options(selectinload(A.customer))
+        .with_for_update(of=A)
+    ).scalars().all())
+
+
+def lock_to_invite(
+    db: Session, *, organisation_id: int, form_id: int, emailed_before: datetime, limit: int
+) -> list[A]:
+    """Unanswered assignments of the form due an email: never emailed, last
+    emailed before `emailed_before`, or whose email failed. Locked."""
+    return list(db.execute(
+        select(A)
+        .where(
+            A.organisation_id == organisation_id, A.form_id == form_id, A.answered_at.is_(None),
+            or_(A.email_queued_at.is_(None), A.email_queued_at < emailed_before, A.email_status == "failed"),
+        )
+        .order_by(A.id)
+        .limit(limit)
+        .options(selectinload(A.customer))
+        .with_for_update(of=A)
+    ).scalars().all())
+
+
+def by_delivery(db: Session, *, organisation_id: int, delivery_id: int) -> Optional[A]:
+    return db.execute(
+        select(A).where(A.email_delivery_id == delivery_id, A.organisation_id == organisation_id)
     ).scalar_one_or_none()
 
 

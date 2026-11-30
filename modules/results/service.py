@@ -22,13 +22,17 @@ from common.errors import AppError
 from modules.auth.dto import EmployeePrincipal
 from modules.forms import access as form_access
 from modules.forms import repository as forms_repository
-from modules.forms.dto import DISPLAY_TYPES, GRID_TYPES, read_config
+from modules.forms.dto import (
+    DISPLAY_TYPES, GRID_TYPES, METRIC_TAG_TYPES, measures_metric, read_config, read_question_scoring,
+)
+from modules.units import repository as units_repository
 from modules.submissions.answer_rules import NOT_APPLICABLE, as_number, point_range
 
 from . import repository
 from .dto import (
-    GridRowSummary, NpsSummary, QuestionSummary, ResultsFilters, ResultsQuery, ResultsResponse,
-    SummaryQuery, SummaryResponse, ValueCount,
+    CesMetric, CsatMetric, ExportQuery, FilterOption, FilterOptions, GridRowSummary, Metrics, NpsMetric,
+    NpsSummary, OverviewQuery, OverviewResponse, QuestionSummary, ResultsFilters, ResultsQuery,
+    ResultsResponse, SummaryQuery, SummaryResponse, ValueCount,
 )
 from .model import SubmissionValue
 
@@ -77,6 +81,18 @@ def _typed(field_type: str, value: Any) -> dict[str, Any]:
     return {"value_json": value}
 
 
+def duration_of(submission) -> Optional[int]:
+    """Seconds from starting a response to submitting it. None when it wasn't
+    timed: a public response sent without the time its form was opened has
+    the same start and end."""
+    if not submission.started_at or not submission.submitted_at:
+        return None
+    seconds = max(0, int((submission.submitted_at - submission.started_at).total_seconds()))
+    if seconds == 0 and submission.user_id is None:
+        return None
+    return seconds
+
+
 def build_values(
     submission, form, questions: dict[int, tuple[float, float]], *, unit_id: Optional[int]
 ) -> list[SubmissionValue]:
@@ -84,10 +100,7 @@ def build_values(
     the version answered; `questions` holds the graded questions' (earned,
     possible) points."""
     answers = submission.answers or {}
-    duration = None
-    # employees start an attempt and submit it later; a public link is answered in one request
-    if submission.user_id is not None and submission.started_at and submission.submitted_at:
-        duration = max(0, int((submission.submitted_at - submission.started_at).total_seconds()))
+    duration = duration_of(submission)
     rows = []
     for field in form.fields:
         value = answers.get(str(field.id))
@@ -151,6 +164,18 @@ def _json_value(v: Any) -> Any:
     return v
 
 
+def wanted_units(db: Session, *, organisation_id: int, filters: ResultsFilters) -> Optional[set[int]]:
+    """The units the filters ask for (None: all): the units, with those under
+    them if asked, narrowed to the branches."""
+    units: Optional[set[int]] = set(filters.unit_ids) if filters.unit_ids is not None else None
+    if units and filters.include_sub_units:
+        units = units_repository.descendants_in_organisation(db, sorted(units), organisation_id)
+    if filters.branch_ids is not None:
+        branches = set(filters.branch_ids)
+        units = branches if units is None else units & branches
+    return units
+
+
 def _scope(
     db: Session, *, employee: EmployeePrincipal, form_id: Optional[int], filters: ResultsFilters
 ) -> tuple[Optional[Any], Optional[set[int]], str]:
@@ -167,7 +192,7 @@ def _scope(
     if not whole_organisation and not form_access.can_review_all(employee):
         raise AppError(403, "results.view_denied")
 
-    units: Optional[set[int]] = set(filters.unit_ids) if filters.unit_ids is not None else None
+    units = wanted_units(db, organisation_id=employee.organisation_id, filters=filters)
     if not whole_organisation:
         allowed = _visible_units(employee)
         units = allowed if units is None else units & allowed
@@ -182,7 +207,17 @@ def _filter_args(filters: ResultsFilters, units: Optional[set[int]]) -> dict[str
         "subject_employee_ids": filters.subject_employee_ids,
         "submitted_from": filters.submitted_from,
         "submitted_to": filters.submitted_to,
+        "statuses": filters.statuses,
+        "min_score": filters.min_score,
+        "max_score": filters.max_score,
     }
+
+
+def submission_args(filters: ResultsFilters, units: Optional[set[int]]) -> dict[str, Any]:
+    """The filters that apply to whole submissions (repository.submission_conditions)."""
+    args = _filter_args(filters, units)
+    args.pop("question_keys")
+    return args
 
 
 def query(db: Session, *, employee: EmployeePrincipal, payload: ResultsQuery) -> ResultsResponse:
@@ -218,6 +253,10 @@ _COUNTED_TYPES = {
 }
 # distributions over a number range get every point, answered or not
 _POINT_TYPES = {"scale", "nps", "rating"}
+# summarised by their latest answers
+_TEXT_TYPES = {"text", "long_text"}
+MAX_SAMPLES = 5
+MAX_SAMPLE_CHARS = 300
 
 
 def nps_groups(distribution: dict[str, int]) -> dict[str, Any]:
@@ -279,6 +318,7 @@ def summarize_question(field, totals: dict[str, Any], counts: dict[str, int], gr
         type=field.type,
         question=field.question,
         answered=int(totals.get("submissions") or 0),
+        tags=list(getattr(field, "tags", None) or []),
     )
     if field.type in NUMBER_TYPES:
         for name in ("avg_number", "min_number", "max_number"):
@@ -314,7 +354,7 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery) 
     view = published(form) or form
     fields = [f for f in view.fields if f.type not in DISPLAY_TYPES]
     if units is not None and not units:
-        totals, counts, grid = {}, {}, {}
+        totals, counts, grid, samples = {}, {}, {}, {}
     else:
         args = {
             "organisation_id": employee.organisation_id,
@@ -343,9 +383,237 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery) 
         grid: dict[str, dict] = {}
         for r in repository.grid_counts(db, limit=limit, **args):
             grid.setdefault(r["question_key"], {}).setdefault(r["row"], {})[r["column"]] = r["count"]
+        texts = {f.key or str(f.id) for f in fields if f.type in _TEXT_TYPES}
+        if payload.filters.question_keys is not None:
+            texts &= set(payload.filters.question_keys)
+        samples = {}
+        if texts:
+            samples = repository.latest_texts(
+                db, per_question=MAX_SAMPLES, max_chars=MAX_SAMPLE_CHARS,
+                **{**args, "question_keys": sorted(texts)},
+            )
 
     questions = []
     for f in fields:
         key = f.key or str(f.id)
-        questions.append(summarize_question(f, totals.get(key, {}), counts.get(key, {}), grid.get(key, {})))
+        one = summarize_question(f, totals.get(key, {}), counts.get(key, {}), grid.get(key, {}))
+        if f.type in _TEXT_TYPES:
+            one.samples = samples.get(key, [])
+        questions.append(one)
     return SummaryResponse(form_id=form.id, scope=scope, questions=questions)
+
+
+# --- overview (T2.7.1) -----------------------------------------------------------
+
+
+def _percent(part: int, whole: int) -> Optional[float]:
+    return round(100 * part / whole, 1) if whole else None
+
+
+def _float(value: Any) -> Optional[float]:
+    return None if value is None else float(value)
+
+
+_STATUSES = ("in_progress", "submitted", "late", "expired")
+
+
+def overview(db: Session, *, employee: EmployeePrincipal, payload: OverviewQuery) -> OverviewResponse:
+    """How many responses a form got, how many attempts finished, their
+    average score and time, and NPS, CSAT and CES from its tagged questions."""
+    form, units, scope = _scope(db, employee=employee, form_id=payload.form_id, filters=payload.filters)
+    if units is not None and not units:
+        row: dict[str, Any] = {}
+    else:
+        row = repository.overview(
+            db, organisation_id=employee.organisation_id, form_id=form.id,
+            conditions=repository.submission_conditions(**submission_args(payload.filters, units)),
+        )
+    by_status = {s: int(row.get(s) or 0) for s in _STATUSES}
+    started = sum(by_status.values())
+    responses = by_status["submitted"] + by_status["late"]
+    return OverviewResponse(
+        form_id=form.id, scope=scope, started=started, responses=responses, by_status=by_status,
+        # among attempts picked by status the share that finished says nothing
+        completion_rate=None if payload.filters.statuses else _percent(responses, started),
+        scored_responses=int(row.get("scored") or 0),
+        average_score=_float(row.get("avg_score")),
+        timed_responses=int(row.get("timed") or 0),
+        average_seconds=_float(row.get("avg_seconds")),
+        median_seconds=_float(row.get("median_seconds")),
+        metrics=metrics(db, form=form, filters=payload.filters, units=units),
+    )
+
+
+# --- NPS, CSAT and CES from tagged questions (T2.7.3) ----------------------------
+# A question's tags are those of the newest published version that has it, so
+# tagging it (and publishing) covers the answers it already got, and a
+# question since removed keeps counting. Each answer is read on the scale of
+# the version it answered.
+
+CSAT_FROM = 0.75  # the top quarter of the scale: 4-5 of 5, 6-7 of 7
+CES_EASY_ABOVE = 0.5
+
+
+def _position(field, value: Any, *, reverse: bool) -> Optional[float]:
+    """Where an answer sits on its scale, 0 (worst) to 1 (best)."""
+    if field.type == "boolean":
+        return {"true": 1.0, "false": 0.0}.get(str(value).lower())
+    number = as_number(value)
+    if number is None:
+        return None
+    low, high = point_range(field)
+    if high <= low or not low <= number <= high:
+        return None
+    position = (number - low) / (high - low)
+    return 1 - position if reverse else position
+
+
+def metrics(db: Session, *, form, filters: ResultsFilters, units: Optional[set[int]]) -> Metrics:
+    from modules.forms.model import VersionField
+
+    newest: dict[str, VersionField] = {}
+    by_version: dict[tuple[int, str], VersionField] = {}
+    for version in forms_repository.list_versions(db, form.id):  # newest first
+        for data in (version.snapshot or {}).get("fields") or []:
+            field = VersionField.from_snapshot(data)
+            key = field.key or str(field.id)
+            newest.setdefault(key, field)
+            by_version[(version.id, key)] = field
+    tagged: dict[str, list[str]] = {
+        tag: [k for k, f in newest.items() if tag in (f.tags or []) and measures_metric(tag, f.type, f.config)]
+        for tag in METRIC_TAG_TYPES
+    }
+    keys = sorted({k for ks in tagged.values() for k in ks})
+    if filters.question_keys is not None:
+        keys = [k for k in keys if k in set(filters.question_keys)]
+    counts: list[dict[str, Any]] = []
+    if keys and (units is None or units):
+        counts, _ = repository.aggregate(
+            db, organisation_id=form.organisation_id, form_id=form.id,
+            group_by=["question_key", "form_version_id", "value"], measures=["count"], limit=5000,
+            **{**_filter_args(filters, units), "question_keys": keys},
+        )
+
+    def answers(tag: str):
+        wanted = set(tagged[tag])
+        for row in counts:
+            key = row["question_key"]
+            if key not in wanted:
+                continue
+            field = by_version.get((row["form_version_id"], key)) or newest[key]
+            # a version whose range doesn't fit the metric (NPS on 1-5) is left out
+            if measures_metric(tag, field.type, field.config):
+                # the answer key's direction is the newest one, like a regrade's
+                reverse = read_question_scoring(newest[key].scoring).reverse
+                yield field, row["value"], int(row["count"]), reverse
+
+    result = Metrics()
+    if tagged["nps"]:
+        values: dict[str, int] = {}
+        for _, value, count, _ in answers("nps"):
+            values[value] = values.get(value, 0) + count
+        groups = nps_groups(values)
+        result.nps = NpsMetric(
+            questions=len(tagged["nps"]),
+            answers=groups["promoters"] + groups["passives"] + groups["detractors"], **groups,
+        )
+    for tag in ("csat", "ces"):
+        if not tagged[tag]:
+            continue
+        total = good = 0
+        positions = 0.0
+        for field, value, count, reverse in answers(tag):
+            position = _position(field, value, reverse=reverse)
+            if position is None:
+                continue
+            total += count
+            positions += position * count
+            good += count if (position >= CSAT_FROM if tag == "csat" else position > CES_EASY_ABOVE) else 0
+        if tag == "csat":
+            result.csat = CsatMetric(
+                questions=len(tagged[tag]), answers=total, satisfied=good, score=_percent(good, total),
+            )
+        else:
+            result.ces = CesMetric(
+                questions=len(tagged[tag]), answers=total, easy=good, easy_percent=_percent(good, total),
+                score=round(1 + 6 * positions / total, 2) if total else None,
+            )
+    return result
+
+
+# --- what results can be filtered by (T2.7.4) ------------------------------------
+
+
+def filter_options(db: Session, *, employee: EmployeePrincipal, form_id: int) -> FilterOptions:
+    form, units, _ = _scope(db, employee=employee, form_id=form_id, filters=ResultsFilters())
+    if units is not None and not units:
+        return FilterOptions(units=[], branches=[], employees=[])
+    used, people = repository.subjects_of_form(
+        db, organisation_id=employee.organisation_id, form_id=form.id,
+        conditions=repository.submission_conditions(unit_ids=sorted(units) if units is not None else None),
+    )
+    every = {u.id: u for u in repository.units_of_organisation(db, organisation_id=employee.organisation_id)}
+    above: set[int] = set()
+    for unit_id in used:
+        while unit_id in every and unit_id not in above:
+            above.add(unit_id)
+            unit_id = every[unit_id].parent_unit_id
+    if units is not None:
+        above &= units
+    return FilterOptions(
+        units=[FilterOption(id=u.id, name=u.name) for u in every.values() if u.id in above],
+        branches=[
+            FilterOption(id=u.id, name=u.name) for u in every.values() if u.id in used and u.type == "branch"
+        ],
+        employees=[FilterOption(id=i, name=name) for i, name in people],
+    )
+
+
+# --- export (T2.7.5) -------------------------------------------------------------
+
+EXPORT_MAX_ROWS = 20000
+EXPORT_BATCH = 500
+
+
+def export(
+    db: Session, *, employee: EmployeePrincipal, payload: ExportQuery, locale: str
+) -> tuple[bytes, str, str]:
+    """The responses the filters pick (finished ones, unless they name
+    statuses), one row each, as (content, media type, file name)."""
+    from modules.audit import service as audit
+
+    from . import export as writer
+
+    form, units, _ = _scope(db, employee=employee, form_id=payload.form_id, filters=payload.filters)
+    filters = payload.filters
+    if not filters.statuses:
+        filters = filters.model_copy(update={"statuses": list(repository.FINISHED)})
+    args = dict(
+        organisation_id=employee.organisation_id, form_id=form.id,
+        conditions=repository.submission_conditions(**submission_args(filters, units)),
+    )
+    nobody = units is not None and not units
+    total = 0 if nobody else repository.count_submissions(db, **args)
+    if total > EXPORT_MAX_ROWS:
+        raise AppError(422, "results.export_too_many", max=EXPORT_MAX_ROWS, total=total)
+
+    def batches():
+        after = 0
+        while not nobody:
+            batch = repository.submissions_after(db, after_id=after, limit=EXPORT_BATCH, **args)
+            if not batch:
+                return
+            yield from batch
+            after = batch[-1].id
+
+    content, media_type = writer.build(
+        form, forms_repository.list_versions(db, form.id), batches(), locale=locale, format=payload.format,
+        question_keys=filters.question_keys,
+    )
+    # respondents' details leave the app: who exported what is kept
+    audit.record(db, "form.results_exported", entity=form, data={
+        "format": payload.format, "responses": total,
+        "filters": sorted(payload.filters.model_dump(exclude_none=True, exclude_defaults=True)),
+    })
+    db.commit()
+    return content, media_type, f"results-form-{form.id}.{payload.format}"

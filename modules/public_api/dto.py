@@ -37,6 +37,8 @@ class _Respondent(BaseModel):
     captcha_token: Token = Field(default=None, max_length=4096)
     # an assigned customer's personal link (T2.5.7): no details are asked for
     invite: Token = Field(default=None, max_length=512)
+    # the token GET /public/forms/{token} returned: when it was opened (T2.7.1)
+    started: Token = Field(default=None, max_length=512)
 
 
 class PublicSubmitRequest(_Respondent):
@@ -130,6 +132,8 @@ class PublicForm(BaseModel):
     captcha: Optional[CaptchaWidget] = None
     # send back with the response, so it keeps the order shown
     attempt: Optional[str] = None
+    # send back with the response, so answering it is timed
+    started: Optional[str] = None
     # a prefilled link's starting answers
     prefill_answers: dict[str, Any] = {}
     # its hidden values that the form's rules read (E2.3)

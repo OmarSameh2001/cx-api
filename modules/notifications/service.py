@@ -18,8 +18,9 @@ provider configured are skipped when notifying, so nothing is queued that
 can never be sent.
 """
 
+import importlib
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 from loguru import logger
 from sqlalchemy.orm import Session
@@ -121,6 +122,71 @@ def notify(
     return list(in_app.values()), deliveries
 
 
+def channel_enabled(channel: str) -> bool:
+    return messaging.is_enabled(channel)
+
+
+def queue_direct(
+    db: Session,
+    *,
+    organisation_id: int,
+    channel: str,
+    address: str,
+    template: str,
+    params: Optional[dict[str, Any]] = None,
+    link: Optional[str] = None,
+    locale: Optional[str] = None,
+) -> NotificationDelivery:
+    """A message to someone without an account (a customer), by address. The
+    caller checks channel_enabled first. Does not flush or commit."""
+    if not templates.exists(template):
+        raise ValueError(f"unknown notification template {template!r}: add it to templates.py")
+    row = NotificationDelivery(
+        organisation_id=organisation_id, notification_id=None, recipient_id=None, channel=channel,
+        address=address, template=template, params=params or None, link=link, status="pending",
+        locale=templates.locale_or_default(locale, _default_locale()),
+        attempts=0, next_attempt_at=_now(), created_at=_now(),
+    )
+    repository.add(db, [row])
+    return row
+
+
+def cancel(db: Session, delivery_id: int) -> bool:
+    """Drops a delivery that hasn't been picked up for sending. No commit."""
+    return repository.skip_pending(db, delivery_id)
+
+
+# --- results ------------------------------------------------------------------------
+# A module that queues messages can be told how each went, by template:
+#   notifications.on_result("form.invitation", fn)   # fn(db, delivery), no commit
+# It runs once the message is sent or has failed for good, and is saved with
+# that result.
+
+# modules whose import registers listeners
+RESULT_MODULES = ["modules.customer_assignments.handlers"]
+_listeners: dict[str, Callable[[Session, NotificationDelivery], None]] = {}
+
+
+def on_result(template: str, fn: Callable[[Session, NotificationDelivery], None]) -> None:
+    _listeners[template] = fn
+
+
+def _tell(db: Session, row: NotificationDelivery) -> None:
+    if row.status not in ("sent", "failed"):
+        return
+    for module in RESULT_MODULES:
+        importlib.import_module(module)
+    listener = _listeners.get(row.template)
+    if listener is None:
+        return
+    try:
+        # a listener that fails must not lose the send's own result
+        with db.begin_nested():
+            listener(db, row)
+    except Exception:
+        logger.exception("delivery {}: the {} listener failed", row.id, row.template)
+
+
 # --- sending ------------------------------------------------------------------------
 
 
@@ -181,6 +247,7 @@ def deliver_due(db: Session, *, limit: Optional[int] = None) -> dict[str, int]:
     db.commit()
     for row in rows:
         send_one(row)
+        _tell(db, row)
         counts["retrying" if row.status == "pending" else row.status] += 1
         db.commit()
     return counts

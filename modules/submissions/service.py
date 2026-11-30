@@ -31,7 +31,9 @@ from modules.forms.model import Form, FormField
 from modules.forms import logic
 from modules.forms.logic import Path
 from modules.forms.service import as_answered, published
+from modules.results import repository as results_repository
 from modules.results import service as results_service
+from modules.results.dto import ResultsFilters
 
 from . import repository
 from . import subject as subjects
@@ -972,6 +974,7 @@ def list_submissions(
     sort_dir: str,
     limit: int,
     offset: int,
+    filters: Optional[ResultsFilters] = None,
 ) -> tuple[list[Submission], int]:
     customer_id: Optional[int] = None
     user_id: Optional[int] = None
@@ -993,6 +996,19 @@ def list_submissions(
     else:
         customer_id = principal.id
 
+    reviewing = user_id is None and customer_id is None
+    if not reviewing and sort_by == "score":
+        # their scores may not be revealed yet: neither is their order
+        sort_by = "started_at"
+    conditions: list[Any] = []
+    if filters is not None and isinstance(principal, EmployeePrincipal):
+        if not reviewing:
+            filters = filters.model_copy(update={"min_score": None, "max_score": None})
+        units = results_service.wanted_units(db, organisation_id=principal.organisation_id, filters=filters)
+        conditions = results_repository.submission_conditions(
+            **{**results_service.submission_args(filters, units), "statuses": None},
+        )
+
     items = repository.list_submissions(
         db,
         form_id=form_id,
@@ -1001,6 +1017,7 @@ def list_submissions(
         organisation_id=organisation_id,
         status_in=status_in,
         submitter_search=submitter_search,
+        conditions=conditions,
         sort_by=sort_by,
         sort_dir=sort_dir,
         limit=limit,
@@ -1014,6 +1031,7 @@ def list_submissions(
         organisation_id=organisation_id,
         status_in=status_in,
         submitter_search=submitter_search,
+        conditions=conditions,
     )
     return items, total
 
@@ -1063,11 +1081,20 @@ def serialize_read(submission: Submission, *, principal: Principal) -> Submissio
     read.subject_employee_name = named["subject_employee_name"]
     read.subject_unit_name = named["subject_unit_name"]
     read.anonymous = is_anonymous_row(submission)
+    read.scored = has_score(submission)
     if not revealed:
         read.score = None
     if owner and form is not None:
         read.editable_until = behaviour.editable_until(form, submission)
     return read
+
+
+def has_score(submission: Submission) -> bool:
+    """The score means something: an exam, or a questionnaire answered with
+    scoring on (an unscored one is stored as 0)."""
+    if submission.scores:
+        return submission.scores.get("scored", True) is not False
+    return submission.form is not None and submission.form.type == "exam"
 
 
 def reveal_submission(
@@ -1137,13 +1164,20 @@ def serialize_detail(
 
     base = SubmissionRead.model_validate(submission)
     base.submitter_name = _submitter_name(submission)
+    base.form_name = form.name if form is not None else None
+    named = subjects.names(submission)
+    base.subject_employee_name = named["subject_employee_name"]
+    base.subject_unit_name = named["subject_unit_name"]
     base.anonymous = is_anonymous_row(submission)
+    base.scored = has_score(submission)
     if not revealed:
         base.score = None
     if owner and form is not None:
         base.editable_until = behaviour.editable_until(form, submission)
     return SubmissionDetail(
         **base.model_dump(),
+        can_review=is_reviewer,
+        duration_seconds=results_service.duration_of(submission),
         # personal details: for the form's reviewers only
         contact=submission.contact if is_reviewer else None,
         hidden_fields=submission.hidden_fields if is_reviewer else None,

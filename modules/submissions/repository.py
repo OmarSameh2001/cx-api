@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional, Sequence
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, defer, selectinload
@@ -35,7 +35,10 @@ def _apply_filters(
     status_in,
     submitter_search=None,
     form_created_by=None,
+    conditions=(),
 ):
+    if conditions:
+        stmt = stmt.where(*conditions)
     if form_id is not None:
         stmt = stmt.where(Submission.form_id == form_id)
     if customer_id is not None:
@@ -64,6 +67,13 @@ def _apply_filters(
                     Customer.first_name.ilike(pattern),
                     Customer.last_name.ilike(pattern),
                     Customer.email.ilike(pattern),
+                    # the details given with this response are what the list shows
+                    func.concat_ws(
+                        " ", Submission.contact["first_name"].as_string(),
+                        Submission.contact["last_name"].as_string(),
+                    ).ilike(pattern),
+                    Submission.contact["email"].as_string().ilike(pattern),
+                    func.concat_ws(" ", Employee.first_name, Employee.last_name).ilike(pattern),
                 )
             )
         )
@@ -90,6 +100,7 @@ def list_submissions(
     status_in: Optional[list[str]] = None,
     submitter_search: Optional[str] = None,
     form_created_by: Optional[int] = None,
+    conditions: Sequence[Any] = (),
     sort_by: str = "started_at",
     sort_dir: str = "desc",
     limit: int = 50,
@@ -118,9 +129,14 @@ def list_submissions(
         status_in=status_in,
         submitter_search=submitter_search,
         form_created_by=form_created_by,
+        conditions=conditions,
     )
     col = _SORT_COLUMNS.get(sort_by, Submission.started_at)
-    stmt = stmt.order_by(col.asc() if sort_dir == "asc" else col.desc())
+    # empty values last either way, and the id settles ties: without it rows
+    # with equal values could repeat on one page and be missing from the next
+    ordered = col.asc() if sort_dir == "asc" else col.desc()
+    tie = Submission.id.asc() if sort_dir == "asc" else Submission.id.desc()
+    stmt = stmt.order_by(ordered.nulls_last(), tie)
     return list(db.execute(stmt.limit(limit).offset(offset)).scalars().all())
 
 
@@ -134,6 +150,7 @@ def count_submissions(
     status_in: Optional[list[str]] = None,
     submitter_search: Optional[str] = None,
     form_created_by: Optional[int] = None,
+    conditions: Sequence[Any] = (),
 ) -> int:
     stmt = select(func.count()).select_from(Submission)
     stmt = _apply_filters(
@@ -145,6 +162,7 @@ def count_submissions(
         status_in=status_in,
         submitter_search=submitter_search,
         form_created_by=form_created_by,
+        conditions=conditions,
     )
     return db.execute(stmt).scalar_one()
 

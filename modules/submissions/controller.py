@@ -8,6 +8,7 @@ from modules.auth.dto import Principal
 from modules.forms import behaviour, logic
 from modules.forms import service as forms_service
 from modules.forms.service import as_answered
+from modules.results.dto import ResultsFilters
 
 from . import service
 from .dto import (
@@ -36,6 +37,7 @@ def list_submissions(
     sort_dir: str,
     limit: int,
     offset: int,
+    filters: Optional[ResultsFilters] = None,
 ) -> Page[SubmissionRead]:
     items, total = service.list_submissions(
         db,
@@ -48,6 +50,7 @@ def list_submissions(
         sort_dir=sort_dir,
         limit=limit,
         offset=offset,
+        filters=filters,
     )
     return Page(
         items=[service.serialize_read(i, principal=principal) for i in items],

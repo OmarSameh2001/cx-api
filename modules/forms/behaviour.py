@@ -194,6 +194,29 @@ def seed_from_attempt(form_id: int, token: Optional[str]) -> Optional[int]:
     return data["s"]
 
 
+# --- when a public form was opened (T2.7.1) ----------------------------------------
+# A public response is sent in one request, so the form's own load hands out
+# a signed time to send back: how long answering took, without trusting the
+# browser's clock.
+
+MAX_ANSWERING_TIME = timedelta(hours=12)
+
+
+def started_token(form_id: int) -> str:
+    return signing.sign({"f": form_id, "t": int(_now().timestamp())}, purpose="started",
+                        secret=FormsEnv.FORM_LINK_SECRET)
+
+
+def started_from(form_id: int, token: Optional[str], now: datetime) -> datetime:
+    """When the form was opened, or `now` (not timed) without a usable token:
+    none, forged, another form's, or so old that the page was just left open."""
+    data = signing.verify(token, purpose="started", secret=FormsEnv.FORM_LINK_SECRET)
+    if not data or data.get("f") != form_id or not isinstance(data.get("t"), int):
+        return now
+    started = datetime.fromtimestamp(data["t"], tz=timezone.utc)
+    return started if timedelta(0) <= now - started <= MAX_ANSWERING_TIME else now
+
+
 # --- prefilled links (T2.2.7) ------------------------------------------------------
 
 MAX_HIDDEN_VALUE_LENGTH = 500

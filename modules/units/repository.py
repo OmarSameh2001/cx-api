@@ -22,6 +22,23 @@ def get_descendant_unit_ids(db: Session, root_unit_id: int) -> list[int]:
     return [row[0] for row in rows]
 
 
+def descendants_in_organisation(db: Session, root_ids: list[int], organisation_id: int) -> set[int]:
+    """These units of the organisation and every unit under them."""
+    if not root_ids:
+        return set()
+    base = (
+        select(Unit.id, Unit.parent_unit_id)
+        .where(Unit.id.in_(root_ids), Unit.organisation_id == organisation_id)
+        .cte(name="unit_trees", recursive=True)
+    )
+    tree = base.union(
+        select(Unit.id, Unit.parent_unit_id)
+        .join(base, Unit.parent_unit_id == base.c.id)
+        .where(Unit.organisation_id == organisation_id)
+    )
+    return {row[0] for row in db.execute(select(tree.c.id)).all()}
+
+
 def get_unit(db: Session, unit_id: int) -> Optional[Unit]:
     return db.get(Unit, unit_id)
 

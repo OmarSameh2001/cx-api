@@ -1,12 +1,16 @@
+from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from common.dto import Page
+from common.errors import AppError
 from db import get_db
 from modules.auth.dto import Principal
 from modules.auth.route import current_principal
+from modules.results.dto import ResultsFilters
 
 from . import controller
 from .dto import (
@@ -33,12 +37,38 @@ def _parse_status_in(status_in: Optional[str]) -> Optional[list[str]]:
     return [p for p in parts if p in allowed] or None
 
 
+def _list_filters(
+    unit_id: Optional[int] = Query(default=None, description="with the units under it"),
+    branch_id: Optional[int] = Query(default=None),
+    subject_employee_id: Optional[int] = Query(default=None),
+    submitted_from: Optional[datetime] = Query(default=None),
+    submitted_to: Optional[datetime] = Query(default=None),
+    min_score: Optional[float] = Query(default=None, ge=0, le=100),
+    max_score: Optional[float] = Query(default=None, ge=0, le=100),
+) -> Optional[ResultsFilters]:
+    """The results filters, for the submissions list (T2.7.4)."""
+    given = (unit_id, branch_id, subject_employee_id, submitted_from, submitted_to, min_score, max_score)
+    if all(v is None for v in given):
+        return None
+    try:
+        return ResultsFilters(
+            unit_ids=[unit_id] if unit_id is not None else None, include_sub_units=True,
+            branch_ids=[branch_id] if branch_id is not None else None,
+            subject_employee_ids=[subject_employee_id] if subject_employee_id is not None else None,
+            submitted_from=submitted_from, submitted_to=submitted_to,
+            min_score=min_score, max_score=max_score,
+        )
+    except ValidationError:
+        raise AppError(422, "results.invalid_filters") from None
+
+
 @router.get("", response_model=Page[SubmissionRead])
 def list_submissions(
     form_id: Optional[int] = Query(default=None),
     mine_only: bool = Query(default=False),
     status_in: Optional[str] = Query(default=None, description="Comma-separated statuses"),
-    submitter_search: Optional[str] = Query(default=None),
+    submitter_search: Optional[str] = Query(default=None, max_length=100),
+    filters: Optional[ResultsFilters] = Depends(_list_filters),
     sort_by: str = Query(default="started_at"),
     sort_dir: str = Query(default="desc"),
     limit: int = Query(default=50, ge=1, le=200),
@@ -53,6 +83,7 @@ def list_submissions(
         mine_only=mine_only,
         status_in=_parse_status_in(status_in),
         submitter_search=submitter_search,
+        filters=filters,
         sort_by=sort_by,
         sort_dir=sort_dir,
         limit=limit,

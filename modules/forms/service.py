@@ -348,7 +348,8 @@ def _comparable(snapshot: dict) -> dict:
         "scoring": snapshot.get("scoring") or None,
         "fields": sorted(
             (
-                {**{k: v for k, v in f.items() if k not in ("id", "branching")}, "scoring": f.get("scoring") or None}
+                {**{k: v for k, v in f.items() if k not in ("id", "branching")}, "scoring": f.get("scoring") or None,
+                 "tags": f.get("tags") or None}
                 for f in snapshot.get("fields") or []
             ),
             key=lambda f: f.get("key") or "",
@@ -520,7 +521,10 @@ def _diff(old: Optional[dict], new: dict) -> tuple[DiffPart, DiffPart]:
     changed = []
     for k, f in after.items():
         if k in before:
-            names = [a for a in _DIFF_QUESTION_ATTRS if before[k].get(a) != f.get(a)]
+            # versions from before T2.7.3 have no "tags": the same as none
+            names = [a for a in _DIFF_QUESTION_ATTRS
+                     if (before[k].get(a) or None if a == "tags" else before[k].get(a))
+                     != (f.get(a) or None if a == "tags" else f.get(a))]
             if names:
                 changed.append(DiffItem(ref=k, label=f["question"], changes=names))
     questions = DiffPart(
@@ -593,6 +597,7 @@ def restore_version(db: Session, *, form_id: int, number: int, employee: Employe
     for f in fields:
         # a version from before E2.4 has no points: the restored question has none
         f.setdefault("scoring", None)
+        f.setdefault("tags", None)
     # saved by restore_draft's commit, or rolled back with it
     audit.record(db, "form.version_restored", entity=form, data={"version": number})
     return repository.restore_draft(
@@ -709,13 +714,13 @@ def _remap_media(value: Any, copies: dict[int, int]) -> Any:
 
 def _field_rows(fields: list[FormFieldCreate]) -> list[dict]:
     """Field payloads as repository rows. An existing field sent without
-    `config`, `visible_if` or `scoring` keeps its own, so a client that
+    `config`, `visible_if`, `scoring` or `tags` keeps its own, so a client that
     doesn't know about them can't wipe them."""
     rows = []
     for f in fields:
         row = f.model_dump()
         if f.id is not None:
-            for kept in ("config", "visible_if", "scoring"):
+            for kept in ("config", "visible_if", "scoring", "tags"):
                 if kept not in f.model_fields_set:
                     row.pop(kept)
         rows.append(row)
@@ -798,6 +803,7 @@ _COPIED_FIELD_ATTRS = (
     "visible_if",
     "config",
     "scoring",
+    "tags",
     # rules name questions by key: the copy keeps them
     "key",
 )

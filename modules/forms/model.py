@@ -137,6 +137,9 @@ class FormField(Base):
     # the question's points (E2.4), validated by QuestionScoring (dto); kept
     # out of config because respondents are served config
     scoring: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # labels for reading results (T2.7.3): free ones, and "nps", "csat" and
+    # "ces", which put the question in that metric. Never served to respondents.
+    tags: Mapped[Optional[list[str]]] = mapped_column(JSONB, nullable=True)
 
     form: Mapped["Form"] = relationship(back_populates="fields")
 
@@ -160,7 +163,7 @@ class FormVersion(Base):
     number: Mapped[int] = mapped_column(Integer, nullable=False)
     # {"type", "sections", "scoring", "fields": [{id, key, question, type,
     # options, right_answer, order, help_text, is_required, score_weight,
-    # section_id, branching, visible_if, config, scoring}]}, built by
+    # section_id, branching, visible_if, config, scoring, tags}]}, built by
     # forms.service.snapshot_of. A regrade (T2.4.7) may fix the answer key
     # (right_answer, score_weight, scoring) of an older version in place.
     snapshot: Mapped[dict] = mapped_column(JSONB, nullable=False)
@@ -176,7 +179,7 @@ class FormVersion(Base):
 
 SNAPSHOT_FIELD_ATTRS = (
     "id", "key", "question", "type", "options", "right_answer", "order", "help_text",
-    "is_required", "score_weight", "section_id", "branching", "visible_if", "config", "scoring",
+    "is_required", "score_weight", "section_id", "branching", "visible_if", "config", "scoring", "tags",
 )
 
 
@@ -198,6 +201,7 @@ class VersionField:
     visible_if: Any = None
     config: Optional[dict] = None
     scoring: Optional[dict] = None
+    tags: Optional[list[str]] = None
 
     @classmethod
     def from_snapshot(cls, data: dict) -> "VersionField":

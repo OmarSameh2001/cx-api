@@ -310,7 +310,12 @@ def summary_form(monkeypatch):
         return [{"question_key": "k2", "row": "Speed", "column": "OK", "count": 2}]
 
     monkeypatch.setattr(results_repo, "aggregate", aggregate)
+    def latest_texts(db, **kw):
+        calls.append(kw)
+        return {"k3": ["Great", "Fine"]}
+
     monkeypatch.setattr(results_repo, "grid_counts", grid_counts)
+    monkeypatch.setattr(results_repo, "latest_texts", latest_texts)
     return form, calls
 
 
@@ -325,6 +330,8 @@ def test_the_summary_covers_every_question_of_the_published_version(client, summ
     assert by_type["nps"]["nps"] == {"promoters": 2, "passives": 0, "detractors": 0, "score": 100.0}
     assert by_type["choice_grid"]["grid"][0] == {"row": "Speed", "counts": {"Bad": 0, "OK": 2, "Good": 0}}
     assert all(c["organisation_id"] == 10 and c["form_id"] == form.id for c in calls)
+    # text questions come with their latest answers
+    assert by_type["long_text"]["samples"] == ["Great", "Fine"] and by_type["nps"]["samples"] is None
     # counting per value only looks at questions answered from a list
     [counted] = [c for c in calls if c.get("group_by") == ["question_key", "value"]]
     assert counted["question_keys"] == ["k1"]

@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 MAX_CUSTOMERS_PER_CALL = 500
 
@@ -26,6 +26,40 @@ class CustomerAssignmentCreate(BaseModel):
         return v
 
 
+MAX_INVITATIONS_PER_CALL = 500
+
+
+class InvitationsCreate(BaseModel):
+    """Emails assigned customers their personal links (T2.6.2)."""
+    model_config = ConfigDict(extra="forbid")
+    # None: everyone assigned who hasn't answered (up to 500 per call)
+    assignment_ids: Optional[list[int]] = Field(default=None, min_length=1, max_length=MAX_INVITATIONS_PER_CALL)
+    # a note from the sender, above the link
+    message: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]] = None
+    # the email's language; None: the app's default
+    locale: Optional[Literal["en", "ar"]] = None
+
+    @field_validator("assignment_ids")
+    @classmethod
+    def _unique(cls, v):
+        return list(dict.fromkeys(v)) if v is not None else v
+
+    @field_validator("message")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return v or None
+
+
+class InvitationsResult(BaseModel):
+    queued: int
+    # picked, but left out: they answered already, or were emailed in the last day
+    already_answered: int
+    recently_emailed: int
+    # more are waiting than one call sends: call again
+    more: bool = False
+
+
+EmailStatus = Literal["queued", "sent", "failed"]
 AssignmentStatus = Literal["pending", "answered", "overdue"]
 
 
@@ -42,6 +76,12 @@ class CustomerAssignmentRead(BaseModel):
     answered_at: Optional[datetime] = None
     submission_id: Optional[int] = None
     status: AssignmentStatus = "pending"
+    # the emailed invitation (T2.6.2): its last email, and the first time the
+    # customer opened their personal link
+    email_status: Optional[EmailStatus] = None
+    email_sent_at: Optional[datetime] = None
+    email_count: int = 0
+    opened_at: Optional[datetime] = None
     # add to the form's public link as ?invite=<invite_token>; None once the
     # form has no public link
     invite_token: Optional[str] = None

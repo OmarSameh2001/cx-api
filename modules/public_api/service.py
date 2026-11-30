@@ -126,9 +126,8 @@ def _invite_view(db: Session, form, invite: Optional[str]) -> Optional[PublicInv
     customer = assignments.invited_customer(db, form, invite)
     if customer is None:
         return None
-    from modules.customer_assignments import repository as assignments_repository
-
-    assignment = assignments_repository.find(db, form_id=form.id, customer_id=customer.id)
+    # only the respondent's browser loads the form: mail scanners don't run the page
+    assignment = assignments.mark_opened(db, form_id=form.id, customer_id=customer.id)
     return PublicInvite(first_name=customer.first_name, answered=bool(assignment and assignment.answered_at))
 
 
@@ -155,6 +154,7 @@ def public_form_read(
     subject, missing = _subject_view(db, view, subjects.from_link(db, view, filled))
     return read.model_copy(update={
         "attempt": behaviour.attempt_token(view.id, seed) if order else None,
+        "started": behaviour.started_token(view.id),
         "prefill_answers": filled.answers if filled else {},
         "subject": subject,
         "subject_missing": missing,
@@ -321,7 +321,7 @@ def submit_public(
         submission = Submission(
             form_id=live.id,
             form_version_id=live.version_id,
-            started_at=now,
+            started_at=behaviour.started_from(live.id, payload.started, now),
             hidden_fields=(prefill.hidden or None) if prefill else None,
             question_order=_order_for(live, payload.attempt),
         )
@@ -428,7 +428,7 @@ def save_draft(
         form_version_id=form.version_id,
         status="in_progress",
         attempt_number=1,
-        started_at=now,
+        started_at=behaviour.started_from(form.id, payload.started, now),
         expires_at=_draft_expiry(),
         answers={},
         # a personal link's draft keeps the customer's details on record, so

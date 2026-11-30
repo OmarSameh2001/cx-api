@@ -1,14 +1,22 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from common import i18n
+from common.rate_limit import enforce
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
 from . import controller
-from .dto import ResultsQuery, ResultsResponse, SummaryQuery, SummaryResponse
+from .dto import (
+    ExportQuery, FilterOptions, OverviewQuery, OverviewResponse, ResultsQuery, ResultsResponse, SummaryQuery,
+    SummaryResponse,
+)
 
 router = APIRouter(prefix="/results", tags=["results"])
+
+EXPORTS_PER_MINUTE = 10
 
 
 # POST, not GET: the query is a JSON document (filters, groups, measures).
@@ -31,3 +39,40 @@ def summarize_form(
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.summary(db, payload, employee)
+
+
+# Responses, completion rate, average score and time, and NPS, CSAT and CES
+# from tagged questions (T2.7.1, T2.7.3). Reads only.
+@router.post("/overview", response_model=OverviewResponse)
+def form_overview(
+    payload: OverviewQuery,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.overview(db, payload, employee)
+
+
+@router.get("/forms/{form_id}/filter-options", response_model=FilterOptions)
+def form_filter_options(
+    form_id: int,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The units, branches and employees the form's responses are about (T2.7.4)."""
+    return controller.filter_options(db, form_id, employee)
+
+
+# The responses as CSV or Excel (T2.7.5); logged in the audit log.
+@router.post("/export")
+def export_responses(
+    payload: ExportQuery,
+    request: Request,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    enforce(f"results-export:{employee.id}", EXPORTS_PER_MINUTE, 60)
+    content, media_type, name = controller.export(db, payload, employee, i18n.request_locale(request))
+    return Response(
+        content, media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+    )

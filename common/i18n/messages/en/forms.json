@@ -84,5 +84,8 @@
   "section_pass_mark_twice": "a section can have only one pass mark",
   "negative_weight": "score_weight can't be negative",
   "subject_employee_not_found": "That employee isn't in this organisation",
-  "subject_unit_not_found": "That unit isn't in this organisation"
+  "subject_unit_not_found": "That unit isn't in this organisation",
+  "tag_bad": "a tag is at most {max} letters, digits, spaces, - or _",
+  "too_many_tags": "a question has at most {max} tags",
+  "tag_doesnt_fit": "the tag {tag} doesn't fit this question's type or range"
 }

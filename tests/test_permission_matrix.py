@@ -53,6 +53,7 @@ EXCEPTIONS = {
     # assignments also needs the right to manage the form (checked in the service)
     ("GET", "/forms/{form_id}/customer-assignments"): "customers:read",
     ("POST", "/forms/{form_id}/customer-assignments"): "customers:read",
+    ("POST", "/forms/{form_id}/customer-assignments/invitations"): "customers:read",
     ("DELETE", "/forms/{form_id}/customer-assignments/{assignment_id}"): "customers:read",
 }
 # Needs tenants:*, which no role can hold since platform admin became a flag

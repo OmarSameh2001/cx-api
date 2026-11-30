@@ -51,6 +51,32 @@ TEMPLATES: dict[str, dict[str, Text]] = {
         "en": Text("New form to answer: {form}", "{form} was assigned to you. Please answer it by {due}."),
         "ar": Text("نموذج جديد للإجابة: {form}", "تم إسناد {form} إليك. يرجى الإجابة عليه قبل {due}."),
     },
+    # a customer's personal link to a form (T2.6.2); {message} is the sender's
+    # note (ending in a blank line) or nothing
+    "form.invitation": {
+        "en": Text(
+            "{organisation}: {form}",
+            "Hello {name},\n\n{message}{organisation} would like your answers to {form}. "
+            "The link is yours alone: please don't forward it.",
+        ),
+        "ar": Text(
+            "{organisation}: {form}",
+            "مرحبًا {name}،\n\n{message}تودّ {organisation} معرفة إجاباتك على {form}. "
+            "هذا الرابط خاص بك وحدك، يرجى عدم مشاركته.",
+        ),
+    },
+    "form.invitation_due": {
+        "en": Text(
+            "{organisation}: {form}",
+            "Hello {name},\n\n{message}{organisation} would like your answers to {form} by {due}. "
+            "The link is yours alone: please don't forward it.",
+        ),
+        "ar": Text(
+            "{organisation}: {form}",
+            "مرحبًا {name}،\n\n{message}تودّ {organisation} معرفة إجاباتك على {form} قبل {due}. "
+            "هذا الرابط خاص بك وحدك، يرجى عدم مشاركته.",
+        ),
+    },
     "task.assigned": {
         "en": Text("New task: {task}", "{task} was assigned to you. It is due {due}."),
         "ar": Text("مهمة جديدة: {task}", "تم إسناد المهمة {task} إليك. موعد التسليم {due}."),

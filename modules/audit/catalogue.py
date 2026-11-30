@@ -100,6 +100,10 @@ ACTIONS: dict[str, Action] = {
     # customers asked to answer a form through personal links (T2.5.7)
     "form.customers_assigned": Action(S.INFO, "Form assigned to customers"),
     "form.customer_assignment_removed": Action(S.INFO, "Customer's form assignment removed"),
+    # customers emailed their personal links (T2.6.2)
+    "form.invitations_sent": Action(S.NOTICE, "Invitations emailed"),
+    # responses, with respondents' details, saved to a file (T2.7.5)
+    "form.results_exported": Action(S.NOTICE, "Responses exported"),
     # --- submissions -----------------------------------------------------------
     "submission.edited": Action(S.INFO, "Response changed after submitting"),
     "submission.score_changed": Action(S.WARNING, "Score changed by a regrade"),

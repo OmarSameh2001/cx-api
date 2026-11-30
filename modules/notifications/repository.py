@@ -94,6 +94,17 @@ def claim_due(db: Session, *, now: datetime, limit: int, hold: timedelta) -> lis
     return rows
 
 
+def skip_pending(db: Session, delivery_id: int) -> bool:
+    """Marks a delivery nobody has started sending as skipped; False otherwise."""
+    result = db.execute(
+        update(NotificationDelivery)
+        .where(NotificationDelivery.id == delivery_id, NotificationDelivery.status == "pending")
+        .values(status="skipped")
+        .execution_options(synchronize_session=False)
+    )
+    return bool(result.rowcount)
+
+
 def deliveries_for(db: Session, notification_ids: Sequence[int]) -> list[NotificationDelivery]:
     if not notification_ids:
         return []

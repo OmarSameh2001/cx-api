@@ -1,10 +1,16 @@
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import Text, case, cast, delete, distinct, func, literal_column, select, true
-from sqlalchemy.orm import Session
+from sqlalchemy import Text, and_, case, cast, delete, distinct, extract, func, literal_column, or_, select, true
+from sqlalchemy.orm import Session, aliased, selectinload
+
+from modules.employees.model import Employee
+from modules.submissions.model import Submission
+from modules.units.model import Unit
 
 from .model import SubmissionValue as SV
+
+FINISHED = ("submitted", "late")
 
 TIME_BUCKETS = ("day", "week", "month")
 
@@ -71,12 +77,161 @@ _COLUMNS = {
 }
 
 
-def aggregate(
-    db: Session,
+# --- conditions on submissions (T2.7.4) -------------------------------------------
+
+
+def final_score():
+    """The submission has a final score: scored, graded by today's rules and
+    not waiting for a grader (an override is a verdict either way)."""
+    return and_(
+        Submission.score.is_not(None),
+        # kept from older rules (E1.6): no breakdown, or a JSON null for one
+        func.jsonb_typeof(Submission.scores) == "object",
+        func.coalesce(Submission.scores["scored"].astext, "true") != "false",
+        or_(
+            func.coalesce(Submission.scores["pending"].astext, "[]") == "[]",
+            func.coalesce(Submission.scores["overridden"].astext, "false") == "true",
+        ),
+    )
+
+
+def _counted_unit():
+    """The unit a submission counts under, like its answer rows: the branch
+    it is about, else the one its rows have, else (no rows yet) the
+    respondent's own."""
+    respondent = aliased(Employee)
+    of_rows = (
+        select(SV.unit_id).where(SV.submission_id == Submission.id).limit(1)
+        .correlate(Submission).scalar_subquery()
+    )
+    own = (
+        select(respondent.unit_id).where(respondent.id == Submission.user_id)
+        .correlate(Submission).scalar_subquery()
+    )
+    return func.coalesce(Submission.subject_unit_id, of_rows, own)
+
+
+def submission_conditions(
+    *,
+    unit_ids: Optional[Sequence[int]] = None,
+    subject_employee_ids: Optional[Sequence[int]] = None,
+    statuses: Optional[Sequence[str]] = None,
+    min_score: Optional[float] = None,
+    max_score: Optional[float] = None,
+    submitted_from: Optional[datetime] = None,
+    submitted_to: Optional[datetime] = None,
+    form_version_ids: Optional[Sequence[int]] = None,
+) -> list[Any]:
+    """Filters as conditions on Submission. Scoping to an organisation is the
+    caller's: these never widen a query. An unfinished attempt's date is
+    when it started."""
+    out: list[Any] = []
+    if unit_ids is not None:
+        out.append(_counted_unit().in_(list(unit_ids)))
+    if subject_employee_ids:
+        out.append(Submission.subject_employee_id.in_(list(subject_employee_ids)))
+    if statuses:
+        out.append(Submission.status.in_(list(statuses)))
+    if form_version_ids:
+        out.append(Submission.form_version_id.in_(list(form_version_ids)))
+    if min_score is not None or max_score is not None:
+        out.append(final_score())
+        if min_score is not None:
+            out.append(Submission.score >= min_score)
+        if max_score is not None:
+            out.append(Submission.score <= max_score)
+    when = func.coalesce(Submission.submitted_at, Submission.started_at)
+    if submitted_from is not None:
+        out.append(when >= submitted_from)
+    if submitted_to is not None:
+        out.append(when < submitted_to)
+    return out
+
+
+def _of_form(organisation_id: int, form_id: int) -> list[Any]:
+    from modules.forms.model import Form
+
+    owner = select(Form.id).where(Form.id == form_id, Form.organisation_id == organisation_id)
+    return [Submission.form_id.in_(owner)]
+
+
+def overview(db: Session, *, organisation_id: int, form_id: int, conditions: Sequence[Any]) -> dict[str, Any]:
+    """A form's attempts counted by status, with the average final score and
+    the average and median seconds of the finished ones that were timed."""
+    finished = Submission.status.in_(FINISHED)
+    scored = and_(finished, final_score())
+    # a response answered in one request has no time to count
+    seconds = func.nullif(
+        func.greatest(extract("epoch", Submission.submitted_at - Submission.started_at), 0), 0,
+    )
+    timed = and_(finished, seconds.is_not(None))
+    stmt = select(
+        *(func.count().filter(Submission.status == s).label(s)
+          for s in ("in_progress", "submitted", "late", "expired")),
+        func.count().filter(scored).label("scored"),
+        func.avg(Submission.score).filter(scored).label("avg_score"),
+        func.count().filter(timed).label("timed"),
+        func.avg(seconds).filter(timed).label("avg_seconds"),
+        func.percentile_cont(0.5).within_group(seconds).filter(timed).label("median_seconds"),
+    ).select_from(Submission).where(*_of_form(organisation_id, form_id), *conditions)
+    return dict(db.execute(stmt).mappings().one())
+
+
+def subjects_of_form(
+    db: Session, *, organisation_id: int, form_id: int, conditions: Sequence[Any]
+) -> tuple[set[int], list[tuple[int, str]]]:
+    """(the units a form's responses count under, the employees they are
+    about as (id, name))."""
+    scope = [*_of_form(organisation_id, form_id), Submission.status.in_(FINISHED), *conditions]
+    unit = _counted_unit().label("unit_id")
+    rows = db.execute(select(unit).select_from(Submission).where(*scope).distinct()).all()
+    units = {r[0] for r in rows if r[0] is not None}
+    people = db.execute(
+        select(Employee.id, Employee.first_name, Employee.last_name)
+        .where(
+            Employee.organisation_id == organisation_id,
+            Employee.id.in_(
+                select(Submission.subject_employee_id)
+                .where(*scope, Submission.subject_employee_id.is_not(None))
+            ),
+        )
+        .order_by(Employee.first_name, Employee.last_name, Employee.id)
+    ).all()
+    return units, [(i, f"{a} {b}") for i, a, b in people]
+
+
+def units_of_organisation(db: Session, *, organisation_id: int) -> list[Unit]:
+    return list(db.execute(
+        select(Unit).where(Unit.organisation_id == organisation_id).order_by(Unit.name, Unit.id)
+    ).scalars().all())
+
+
+def count_submissions(db: Session, *, organisation_id: int, form_id: int, conditions: Sequence[Any]) -> int:
+    return db.execute(
+        select(func.count()).select_from(Submission).where(*_of_form(organisation_id, form_id), *conditions)
+    ).scalar_one()
+
+
+def submissions_after(
+    db: Session, *, organisation_id: int, form_id: int, conditions: Sequence[Any], after_id: int, limit: int
+) -> list[Submission]:
+    """The form's submissions with an id above `after_id`, oldest first, with
+    who answered and what they are about."""
+    return list(db.execute(
+        select(Submission)
+        .where(*_of_form(organisation_id, form_id), Submission.id > after_id, *conditions)
+        .options(
+            selectinload(Submission.employee), selectinload(Submission.customer),
+            selectinload(Submission.subject_employee), selectinload(Submission.subject_unit),
+        )
+        .order_by(Submission.id)
+        .limit(limit)
+    ).scalars().all())
+
+
+def _value_conditions(
     *,
     organisation_id: int,
-    group_by: Sequence[str],
-    measures: Sequence[str],
     form_id: Optional[int] = None,
     form_version_ids: Optional[Sequence[int]] = None,
     question_keys: Optional[Sequence[str]] = None,
@@ -84,7 +239,60 @@ def aggregate(
     subject_employee_ids: Optional[Sequence[int]] = None,
     submitted_from: Optional[datetime] = None,
     submitted_to: Optional[datetime] = None,
+    statuses: Optional[Sequence[str]] = None,
+    min_score: Optional[float] = None,
+    max_score: Optional[float] = None,
+) -> list[Any]:
+    """Conditions on answer rows. The organisation is always one of them."""
+    out: list[Any] = [SV.organisation_id == organisation_id]
+    if form_id is not None:
+        out.append(SV.form_id == form_id)
+    if form_version_ids:
+        out.append(SV.form_version_id.in_(form_version_ids))
+    if question_keys:
+        out.append(SV.question_key.in_(question_keys))
+    if unit_ids is not None:
+        out.append(SV.unit_id.in_(unit_ids))
+    if subject_employee_ids:
+        out.append(SV.subject_employee_id.in_(subject_employee_ids))
+    if submitted_from is not None:
+        out.append(SV.submitted_at >= submitted_from)
+    if submitted_to is not None:
+        out.append(SV.submitted_at < submitted_to)
+    on_submission = submission_conditions(statuses=statuses, min_score=min_score, max_score=max_score)
+    if on_submission:
+        out.append(SV.submission_id.in_(select(Submission.id).where(*on_submission)))
+    return out
+
+
+def latest_texts(db: Session, *, per_question: int, max_chars: int, **filters: Any) -> dict[str, list[str]]:
+    """The latest text answers per question key."""
+    rank = func.row_number().over(
+        partition_by=SV.question_key, order_by=(SV.submitted_at.desc(), SV.id.desc()),
+    ).label("rank")
+    ranked = (
+        select(SV.question_key, func.left(SV.value_text, max_chars).label("text"), rank)
+        .where(*_value_conditions(**filters), SV.value_text.is_not(None))
+        .subquery()
+    )
+    out: dict[str, list[str]] = {}
+    for key, text in db.execute(
+        select(ranked.c.question_key, ranked.c.text)
+        .where(ranked.c.rank <= per_question)
+        .order_by(ranked.c.question_key, ranked.c.rank)
+    ).all():
+        out.setdefault(key, []).append(text)
+    return out
+
+
+def aggregate(
+    db: Session,
+    *,
+    organisation_id: int,
+    group_by: Sequence[str],
+    measures: Sequence[str],
     limit: int = 1000,
+    **filters: Any,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Rows of {group column: value, measure: value}, ordered by the group
     columns, and whether there were more than `limit`. The organisation is
@@ -105,21 +313,7 @@ def aggregate(
             groups.append(_COLUMNS[name].label(name))
     stmt = stmt.add_columns(*groups, *(_MEASURES[m]().label(m) for m in measures))
 
-    stmt = stmt.where(SV.organisation_id == organisation_id)
-    if form_id is not None:
-        stmt = stmt.where(SV.form_id == form_id)
-    if form_version_ids:
-        stmt = stmt.where(SV.form_version_id.in_(form_version_ids))
-    if question_keys:
-        stmt = stmt.where(SV.question_key.in_(question_keys))
-    if unit_ids is not None:
-        stmt = stmt.where(SV.unit_id.in_(unit_ids))
-    if subject_employee_ids:
-        stmt = stmt.where(SV.subject_employee_id.in_(subject_employee_ids))
-    if submitted_from is not None:
-        stmt = stmt.where(SV.submitted_at >= submitted_from)
-    if submitted_to is not None:
-        stmt = stmt.where(SV.submitted_at < submitted_to)
+    stmt = stmt.where(*_value_conditions(organisation_id=organisation_id, **filters))
 
     if groups:
         stmt = stmt.group_by(*groups).order_by(*(g.asc().nulls_last() for g in groups))
@@ -135,13 +329,8 @@ def grid_counts(
     *,
     organisation_id: int,
     form_id: int,
-    form_version_ids: Optional[Sequence[int]] = None,
-    question_keys: Optional[Sequence[str]] = None,
-    unit_ids: Optional[Sequence[int]] = None,
-    subject_employee_ids: Optional[Sequence[int]] = None,
-    submitted_from: Optional[datetime] = None,
-    submitted_to: Optional[datetime] = None,
     limit: int = 5000,
+    **filters: Any,
 ) -> list[dict[str, Any]]:
     """Answers per row and column of grid questions: rows of
     {question_key, row, column, count}. A grid answer is {row: column}, or
@@ -177,22 +366,9 @@ def grid_counts(
         .join(rows, true())
         .join(columns, true())
         .where(
-            SV.organisation_id == organisation_id,
-            SV.form_id == form_id,
+            *_value_conditions(organisation_id=organisation_id, form_id=form_id, **filters),
             SV.question_type.in_(GRID_TYPES),
         )
     )
-    if form_version_ids:
-        stmt = stmt.where(SV.form_version_id.in_(form_version_ids))
-    if question_keys:
-        stmt = stmt.where(SV.question_key.in_(question_keys))
-    if unit_ids is not None:
-        stmt = stmt.where(SV.unit_id.in_(unit_ids))
-    if subject_employee_ids:
-        stmt = stmt.where(SV.subject_employee_id.in_(subject_employee_ids))
-    if submitted_from is not None:
-        stmt = stmt.where(SV.submitted_at >= submitted_from)
-    if submitted_to is not None:
-        stmt = stmt.where(SV.submitted_at < submitted_to)
     stmt = stmt.group_by(SV.question_key, rows.c.key, columns.c.value).limit(limit)
     return [dict(r) for r in db.execute(stmt).mappings().all()]

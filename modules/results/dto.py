@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -23,13 +23,25 @@ Measure = Literal[
 _TIME_BUCKETS = {"day", "week", "month"}
 
 
+SubmissionStatusName = Literal["in_progress", "submitted", "late", "expired"]
+
+
 class ResultsFilters(BaseModel):
     form_version_ids: Optional[list[int]] = Field(default=None, max_length=100)
     question_keys: Optional[list[str]] = Field(default=None, max_length=200)
     # within the units the caller may see; answers without a unit (public
     # links) are left out whenever units are given
     unit_ids: Optional[list[int]] = Field(default=None, max_length=500)
+    # with the units under them too (a region with its branches)
+    include_sub_units: bool = False
+    # narrows the units further: both must match (T2.7.4)
+    branch_ids: Optional[list[int]] = Field(default=None, max_length=500)
     subject_employee_ids: Optional[list[int]] = Field(default=None, max_length=500)
+    statuses: Optional[list[SubmissionStatusName]] = Field(default=None, max_length=4)
+    # on the final score; responses that aren't scored, or still await a
+    # grader, are left out whenever one is given
+    min_score: Optional[float] = Field(default=None, ge=0, le=100)
+    max_score: Optional[float] = Field(default=None, ge=0, le=100)
     # submitted_from <= submitted_at < submitted_to
     submitted_from: Optional[datetime] = None
     submitted_to: Optional[datetime] = None
@@ -40,6 +52,18 @@ class ResultsFilters(BaseModel):
         if v and any(len(k) > 32 for k in v):
             raise ValueError("question keys are at most 32 characters")
         return v
+
+    @field_validator("submitted_from", "submitted_to")
+    @classmethod
+    def _aware(cls, v):
+        # without a time zone it is UTC, so the two ends can be compared
+        return v.replace(tzinfo=timezone.utc) if v is not None and v.tzinfo is None else v
+
+    @model_validator(mode="after")
+    def _ordered_scores(self):
+        if self.min_score is not None and self.max_score is not None and self.min_score > self.max_score:
+            raise ValueError("min_score can't be above max_score")
+        return self
 
     @model_validator(mode="after")
     def _ordered_dates(self):
@@ -121,9 +145,100 @@ class QuestionSummary(BaseModel):
     distribution: Optional[list[ValueCount]] = None
     nps: Optional[NpsSummary] = None
     grid: Optional[list[GridRowSummary]] = None
+    # its labels (T2.7.3)
+    tags: list[str] = []
+    # the latest answers of a text question
+    samples: Optional[list[str]] = None
 
 
 class SummaryResponse(BaseModel):
     form_id: int
     scope: Literal["organisation", "units"]
     questions: list[QuestionSummary]
+
+
+# --- overview (T2.7.1) and metrics from tagged questions (T2.7.3) --------------------
+
+
+class OverviewQuery(BaseModel):
+    form_id: int
+    filters: ResultsFilters = Field(default_factory=ResultsFilters)
+
+
+class NpsMetric(BaseModel):
+    """Questions tagged nps: % promoters - % detractors, -100 to 100."""
+    questions: int
+    answers: int
+    promoters: int
+    passives: int
+    detractors: int
+    score: Optional[float] = None
+
+
+class CsatMetric(BaseModel):
+    """Questions tagged csat: the % of answers in the top quarter of their
+    scale (4-5 of 5, 6-7 of 7), or yes."""
+    questions: int
+    answers: int
+    satisfied: int
+    score: Optional[float] = None
+
+
+class CesMetric(BaseModel):
+    """Questions tagged ces (higher is easier): the average on a 1-7 scale,
+    and the % of answers in the upper half of theirs."""
+    questions: int
+    answers: int
+    easy: int
+    score: Optional[float] = None
+    easy_percent: Optional[float] = None
+
+
+class Metrics(BaseModel):
+    # None: no question has the tag
+    nps: Optional[NpsMetric] = None
+    csat: Optional[CsatMetric] = None
+    ces: Optional[CesMetric] = None
+
+
+class OverviewResponse(BaseModel):
+    form_id: int
+    scope: Literal["organisation", "units"]
+    # attempts begun: public respondents count once they save or submit
+    started: int
+    # finished: submitted or late
+    responses: int
+    by_status: dict[SubmissionStatusName, int]
+    # responses as a % of started; None without any, or when filtering by status
+    completion_rate: Optional[float] = None
+    # finished responses with a final score, and their average (0-100)
+    scored_responses: int
+    average_score: Optional[float] = None
+    # from opening the form to submitting; None when no response timed it
+    timed_responses: int
+    average_seconds: Optional[float] = None
+    median_seconds: Optional[float] = None
+    metrics: Metrics
+
+
+class FilterOption(BaseModel):
+    id: int
+    name: str
+
+
+class FilterOptions(BaseModel):
+    """What a form's results can be filtered by: only units, branches and
+    employees its responses are about, within what the caller may see."""
+    # units, and the units above them
+    units: list[FilterOption]
+    branches: list[FilterOption]
+    employees: list[FilterOption]
+
+
+# --- export (T2.7.5) -----------------------------------------------------------------
+
+
+class ExportQuery(BaseModel):
+    form_id: int
+    filters: ResultsFilters = Field(default_factory=ResultsFilters)
+    format: Literal["csv", "xlsx"] = "xlsx"
