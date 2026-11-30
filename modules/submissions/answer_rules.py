@@ -8,6 +8,7 @@ Empty values pass here: whether one is allowed is `_validate_required`'s call.
 
 import math
 import re
+import unicodedata
 from datetime import date
 from typing import Any, Optional
 
@@ -25,7 +26,22 @@ _TIME = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 
 _FILE_ANSWER_KEYS = {"file_id", "token", "name", "content_type", "size"}
 _EMAIL = TypeAdapter(EmailStr)
+_DIRECTION_MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _PHONE = re.compile(r"^\+?[0-9 ()\-.]{3,32}$")
+
+
+def plain_digits(text: str) -> str:
+    """Arabic-Indic (and other) digits as 0-9, and without the direction
+    marks phones paste with a number (T2.8.1)."""
+    text = _DIRECTION_MARKS.sub("", text)
+    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() and not c.isascii() else c for c in text)
+
+
+def tidy_answer(field: Any, value: Any) -> Any:
+    """An answer as it is stored: phone numbers in 0-9 whatever the keyboard."""
+    if field.type == "phone_number" and isinstance(value, str):
+        return plain_digits(value)
+    return value
 
 
 def _is_empty(value: Any) -> bool:

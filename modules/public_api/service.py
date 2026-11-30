@@ -97,6 +97,7 @@ def _serve(db: Session, view, *, order: Optional[dict] = None, hidden: Optional[
         "anonymous": behaviour.is_anonymous(view),
         "allow_resume": s.allow_resume,
         "show_progress": s.show_progress,
+        "language": s.language,
         "edit_window_minutes": int(window.total_seconds() // 60) if window else None,
         "captcha": CaptchaWidget(**widget) if widget else None,
     })
@@ -144,7 +145,7 @@ def public_form_read(
         return PublicForm(
             id=view.id, name=view.name, description=view.description, type=view.type,
             theme=s.theme, availability=state, opens_at=s.opens_at, closes_at=s.closes_at,
-            closed_message=s.closed_message,
+            closed_message=s.closed_message, language=s.language,
         )
     filled = submissions_service.prefilled(view, view, prefill, code="public_forms.prefill_invalid")
     seed = behaviour.seed_from_attempt(view.id, attempt)

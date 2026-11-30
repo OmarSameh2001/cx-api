@@ -89,9 +89,10 @@ def client(db):
 @pytest.fixture(autouse=True)
 def _no_embedding_model(monkeypatch):
     # real text grading loads (and first downloads) an embedding model
-    import modules.submissions.service as submissions_service
+    from common.services.text_scoring.scorer import Comparison
+    from modules.submissions import text_grading
 
-    monkeypatch.setattr(submissions_service, "score_text", lambda answer, reference: 0.5)
+    monkeypatch.setattr(text_grading, "compare", lambda answer, reference: Comparison(0.5))
 
 
 @pytest.fixture(autouse=True)

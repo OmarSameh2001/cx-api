@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from common.worker.registry import JOBS
+from common.services.text_scoring.scorer import Comparison
 from modules.employees.model import Employee
 from modules.forms import repository as forms_repo
 from modules.forms.model import Form, FormField
@@ -16,6 +17,7 @@ from modules.results import service as results_service
 from modules.results.model import SubmissionValue
 from modules.submissions import repository as subs_repo
 from modules.submissions import service as subs_service
+from modules.submissions import text_grading
 from modules.submissions.model import Submission
 from tests.conftest import customer_token, employee_token, make_form, make_submission, republish
 
@@ -95,7 +97,7 @@ def test_sections_off_the_path_are_not_in_the_breakdown(exam):
 def test_unweighted_questions_are_not_graded(monkeypatch):
     form = survey()
     calls = []
-    monkeypatch.setattr(subs_service, "score_text", lambda a, r: calls.append(a) or 1.0)
+    monkeypatch.setattr(text_grading, "compare", lambda a, r: calls.append(a) or Comparison(1.0))
     result = subs_service.grade(form, {"200": "Good", "204": "anything"})
     assert set(result.questions) == {200, 201, 202}  # the weighted ones
     assert calls == []  # the weight-0 text answer never reached the similarity model

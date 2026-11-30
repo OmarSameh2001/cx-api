@@ -4,6 +4,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from modules.forms.dto import FormTheme, respondent_config
+from modules.submissions.answer_rules import plain_digits
 from modules.submissions.dto import EndingRead, RespondentSection, _theme_or_none
 
 
@@ -12,6 +13,11 @@ class PublicCustomer(BaseModel):
     first_name: str = Field(min_length=1, max_length=120)
     last_name: str = Field(min_length=1, max_length=120)
     phone: Optional[str] = Field(default=None, max_length=32)
+
+    @field_validator("phone")
+    @classmethod
+    def _plain_digits(cls, v):
+        return plain_digits(v) if v is not None else None
 
 
 class PublicDraftCustomer(BaseModel):
@@ -126,6 +132,8 @@ class PublicForm(BaseModel):
     anonymous: bool = False
     allow_resume: bool = False
     show_progress: bool = False
+    # the language to show the page in; "auto": the respondent's own (T2.8.1)
+    language: str = "auto"
     # how long a response can be changed after submitting, if at all
     edit_window_minutes: Optional[int] = None
     # show this widget and send its answer as captcha_token

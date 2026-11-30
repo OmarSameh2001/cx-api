@@ -6,7 +6,7 @@ from typing import Any, Optional
 from sqlalchemy.orm import Session
 
 from common.errors import AppError
-from common.services.text_scoring.scorer import score_text
+from config import GradingEnv
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal, Principal
 from modules.events import service as events
@@ -37,7 +37,8 @@ from modules.results.dto import ResultsFilters
 
 from . import repository
 from . import subject as subjects
-from .answer_rules import NOT_APPLICABLE, as_number, is_incomplete, validate_answer_values
+from . import text_grading
+from .answer_rules import NOT_APPLICABLE, as_number, is_incomplete, tidy_answer, validate_answer_values
 from .dto import (
     GradingUpdate,
     SubmissionDetail,
@@ -213,10 +214,6 @@ def _correctness_fraction(field: FormField, answer: Any) -> float:
         return 1.0 if str(answer).strip().lower() == field.right_answer.strip().lower() else 0.0
     if field.type in ("single_choice", "dropdown"):
         return 1.0 if str(answer).strip() == field.right_answer.strip() else 0.0
-    if field.type == "text":
-        if answer is None or not str(answer).strip():
-            return 0.0
-        return score_text(str(answer), field.right_answer)
     return 0.0
 
 
@@ -236,10 +233,11 @@ def _prune_to_path(
     form: Form, answers: dict[str, Any], path: Optional[Path]
 ) -> dict[str, Any]:
     """Keep only answers to the form's current questions that the
-    respondent's path showed. A draft can outlive a structural edit, so
-    answers to removed fields are dropped too."""
+    respondent's path showed, tidied as they are stored. A draft can outlive
+    a structural edit, so answers to removed fields are dropped too."""
     keep = _answerable_ids(form) - logic.not_shown_ids(form, path)
-    return {k: v for k, v in answers.items() if k in keep}
+    fields = {str(f.id): f for f in form.fields}
+    return {k: tidy_answer(fields[k], v) for k, v in answers.items() if k in keep}
 
 
 def _answerable_ids(form: Form) -> set[str]:
@@ -281,12 +279,14 @@ class Grade:
     pending: list[int] = dataclass_field(default_factory=list)
     # questions whose points a grader entered
     manual: list[int] = dataclass_field(default_factory=list)
+    # short written answers marked against a reference, by field id (T2.8.2)
+    text: dict[int, text_grading.TextMark] = dataclass_field(default_factory=dict)
 
     def as_json(self, form: Form) -> dict[str, Any]:
         if not self.scored:
             return {"total": self.total, "sections": [], "questions": [], "scored": False}
         keys = {f.id: f.key for f in form.fields}
-        return {
+        data = {
             "total": self.total,
             "sections": self.sections,
             "questions": [
@@ -301,6 +301,10 @@ class Grade:
             "pending": self.pending,
             "manual": self.manual,
         }
+        if self.text:
+            # which grader gave each mark, and what it noticed (reviewers only)
+            data["text"] = {str(fid): m.as_json() for fid, m in self.text.items()}
+        return data
 
 
 # an answer that counts neither way: a scale's "not applicable"
@@ -399,6 +403,7 @@ def _passed(rules: FormScoring, score: float, sections: list[dict], *, overridde
 def grade(
     form: Form, answers: dict[str, Any], visited: Optional[set[int]] = None,
     shown: Optional[set[int]] = None, grading: Optional[dict[str, Any]] = None,
+    kept: Optional[dict[int, text_grading.TextMark]] = None,
 ) -> Grade:
     """The score over the sections `visited` and the questions `shown`
     (None: all), by the form's scoring config (the version answered).
@@ -408,7 +413,8 @@ def grade(
     hidden by a rule or on a skipped section, and a "not applicable" answer
     each count as 0 ("zero") or not at all ("exclude"). `grading` is what
     graders entered (Submission.grading): points that replace a question's
-    own, and an override of the total."""
+    own, and an override of the total. `kept` are the marks of written
+    answers that stand as they are (_kept_marks)."""
     if not is_scored(form):
         return Grade(total=0.0, scored=False)
     rules = read_scoring(getattr(form, "scoring", None))
@@ -418,6 +424,8 @@ def grade(
     questions: dict[int, tuple[float, float]] = {}
     pending: list[int] = []
     manual: list[int] = []
+    text: dict[int, text_grading.TextMark] = {}
+    policy: Optional[text_grading.MismatchPolicy] = None
     for f in form.fields:
         kind = grade_kind(f)
         # with sections, a question outside them is in none to count toward
@@ -435,6 +443,9 @@ def grade(
         if points is not None:
             questions[f.id] = (points, weight)
             manual.append(f.id)
+            # its own mark, for when the grader takes theirs back
+            if kept and f.id in kept:
+                text[f.id] = kept[f.id]
             continue
         answer = answers.get(str(f.id))
         if _is_blank(answer):
@@ -444,8 +455,19 @@ def grade(
         if kind == "manual":
             pending.append(f.id)
             continue
-        # questions worth nothing never get here: grading a text answer runs
+        # questions worth nothing never get here: marking a text answer runs
         # the similarity model
+        if f.type == "text":
+            found = (kept or {}).get(f.id)
+            if found is None:
+                policy = policy or text_grading.policy_for(form.organisation_id)
+                found = text_grading.mark(str(answer), f.right_answer, policy)
+            text[f.id] = found
+            if found.share is None:
+                pending.append(f.id)
+            else:
+                questions[f.id] = (weight * found.share, weight)
+            continue
         share = _correctness_fraction(f, answer) if kind == "key" else _points_share(f, answer, rules)
         if share is _NOT_APPLICABLE:
             if rules.not_applicable == "zero":
@@ -489,7 +511,7 @@ def grade(
         total=total, sections=breakdown, questions=questions, computed=computed, overridden=overridden,
         band=_band(rules, total) if final else None,
         passed=_passed(rules, total, breakdown, overridden=overridden) if final else None,
-        pending=pending, manual=manual,
+        pending=pending, manual=manual, text=text,
     )
 
 
@@ -501,8 +523,38 @@ def _score(
 
 def grade_path(
     form: Form, answers: dict[str, Any], path: Path, grading: Optional[dict[str, Any]] = None,
+    kept: Optional[dict[int, text_grading.TextMark]] = None,
 ) -> Grade:
-    return grade(form, answers, path.visited, path.shown, grading)
+    return grade(form, answers, path.visited, path.shown, grading, kept)
+
+
+def _kept_marks(
+    submission: Submission, form: Form, answers: dict[str, Any],
+) -> dict[int, text_grading.TextMark]:
+    """The marks of the written answers that are the same in `answers` as in
+    the stored ones. Only a regrade marks those again, with today's grader:
+    saving a grader's points or an edit elsewhere must not change them."""
+    scores = submission.scores or {}
+    if not scores.get("scored"):
+        return {}
+    before = submission.answers or {}
+    stored = scores.get("text") or {}
+    # scores from before marks were stored with their grader
+    points = {q.get("field_id"): q for q in scores.get("questions") or []}
+    manual = set(scores.get("manual") or [])
+    marks: dict[int, text_grading.TextMark] = {}
+    for f in form.fields:
+        key = str(f.id)
+        if f.type != "text" or not f.right_answer or _is_blank(answers.get(key)) or before.get(key) != answers.get(key):
+            continue
+        if key in stored:
+            found = text_grading.read_mark(stored[key])
+            if found is not None:
+                marks[f.id] = found
+        elif f.id in points and f.id not in manual and (points[f.id].get("max") or 0) > 0:
+            share = points[f.id]["score"] / points[f.id]["max"]
+            marks[f.id] = text_grading.TextMark(share=min(1.0, max(0.0, share)), grader=text_grading.UNVERSIONED)
+    return marks
 
 
 def _unit_of(principal: Optional[Principal]) -> Optional[int]:
@@ -543,9 +595,15 @@ def regrade_submission(
         update_score = False
     form = as_answered(submission)
     answers = submission.answers or {}
+    # only an update of the score marks written answers again: otherwise the
+    # rows would take marks the score doesn't have
     result = grade_path(
         form, answers, path_of(form, answers, submission.hidden_fields), submission.grading,
+        None if update_score else _kept_marks(submission, form, answers),
     )
+    if any(m.flag == text_grading.UNAVAILABLE for m in result.text.values()):
+        # a finished score must not go back to waiting: the job tries again
+        raise text_grading.ModelUnavailable("the grading model is needed to regrade")
     results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
     same = submission.score is not None and abs(submission.score - result.total) < 1e-9
     if not same and update_score:
@@ -561,6 +619,49 @@ def regrade_submission(
         return "same" if same else "changed"
     submission.scores = None
     return "differs"
+
+
+def retry_text_grading(db: Session) -> dict[str, int]:
+    """Marks the written answers the model couldn't be reached for when they
+    came in (T2.8.2), each submission in its own transaction. Everything else
+    in them stays as it is."""
+    counts = {"graded": 0, "waiting": 0}
+    since = _now() - timedelta(days=GradingEnv.GRADING_RETRY_DAYS)
+    for submission_id in repository.waiting_for_the_model(
+        db, since=since, limit=GradingEnv.GRADING_RETRY_BATCH_SIZE,
+    ):
+        submission = repository.lock_finalized(db, submission_id)
+        if submission is None or submission.form is None:
+            db.rollback()
+            continue
+        form = as_answered(submission)
+        answers = submission.answers or {}
+        was_final = _score_is_final(submission)
+        before = submission.score
+        result = grade_path(
+            form, answers, path_of(form, answers, submission.hidden_fields), submission.grading,
+            _kept_marks(submission, form, answers),
+        )
+        if any(m.flag == text_grading.UNAVAILABLE for m in result.text.values()):
+            # still no model: the rest would only wait for it too
+            db.rollback()
+            counts["waiting"] += 1
+            break
+        submission.score = result.total
+        submission.scores = result.as_json(form)
+        results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
+        if before != result.total:
+            audit.record(
+                db, "submission.score_changed", entity_type="submission", entity_id=submission.id,
+                organisation_id=form.organisation_id, changes={"score": [before, result.total]},
+                data={"form_id": submission.form_id, "version_id": submission.form_version_id,
+                      "reason": "text_retry"},
+            )
+        if not was_final and _score_is_final(submission):
+            emit_submission_event(db, "submission.graded", submission, organisation_id=form.organisation_id)
+        db.commit()
+        counts["graded"] += 1
+    return counts
 
 
 def rebuild_results(
@@ -1182,7 +1283,7 @@ def serialize_detail(
         contact=submission.contact if is_reviewer else None,
         hidden_fields=submission.hidden_fields if is_reviewer else None,
         answers=answers,
-        scores=submission.scores if revealed else None,
+        scores=scores_view(submission, reviewer=is_reviewer) if revealed else None,
         # graders' points and comments, revealed with the score (T2.4.6)
         grading=grading_view(submission, reviewer=is_reviewer) if revealed else None,
         can_grade=bool(is_reviewer and not owner and form_scored and submission.status in FINALIZED
@@ -1239,9 +1340,10 @@ def apply_edit(db: Session, submission: Submission, answers: dict[str, Any], *, 
 
     before = submission.score
     submission.grading = _grading_after_edit(submission.grading, submission.answers or {}, final_answers)
+    kept = _kept_marks(submission, form, final_answers)
     submission.answers = final_answers
     submission.edited_at = _now()
-    result = grade_path(form, final_answers, path, submission.grading)
+    result = grade_path(form, final_answers, path, submission.grading, kept)
     submission.score = result.total
     submission.scores = result.as_json(form)
     results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
@@ -1348,7 +1450,10 @@ def grade_by_hand(
     old_override = _override_score(previous)
     submission.grading = _stored_grading(questions, override)
     answers = submission.answers or {}
-    result = grade_path(form, answers, path_of(form, answers, submission.hidden_fields), submission.grading)
+    result = grade_path(
+        form, answers, path_of(form, answers, submission.hidden_fields), submission.grading,
+        _kept_marks(submission, form, answers),
+    )
     submission.score = result.total
     submission.scores = result.as_json(form)
     results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
@@ -1379,6 +1484,15 @@ def grade_by_hand(
     if not was_final and _score_is_final(submission):
         emit_submission_event(db, "submission.graded", submission, organisation_id=form.organisation_id)
     return repository.save(db, submission)
+
+
+def scores_view(submission: Submission, *, reviewer: bool) -> Optional[dict[str, Any]]:
+    """The breakdown as a submission's detail shows it. What the grader
+    noticed about each written answer is for reviewers."""
+    scores = submission.scores
+    if reviewer or not scores or "text" not in scores:
+        return scores
+    return {k: v for k, v in scores.items() if k != "text"}
 
 
 def grading_view(submission: Submission, *, reviewer: bool) -> Optional[dict[str, Any]]:

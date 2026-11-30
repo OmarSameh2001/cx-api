@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import cast, func, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session, defer, selectinload
 
 from modules.customers.model import Customer
@@ -285,6 +286,34 @@ def finalized_after(
     if form_id is not None:
         stmt = stmt.where(Submission.form_id == form_id)
     return list(db.execute(stmt).scalars().all())
+
+
+def waiting_for_the_model(db: Session, *, since: datetime, limit: int) -> list[int]:
+    """Finished submissions with a written answer the grading model couldn't
+    be reached for, oldest first. Across organisations: a system job's list."""
+    stmt = (
+        select(Submission.id)
+        .where(
+            Submission.status.in_(("submitted", "late")),
+            Submission.submitted_at >= since,
+            func.jsonb_path_exists(Submission.scores, cast('$."text".*."flag" ? (@ == "unavailable")', JSONPATH)),
+        )
+        .order_by(Submission.id)
+        .limit(limit)
+    )
+    return list(db.execute(stmt).scalars().all())
+
+
+def lock_finalized(db: Session, submission_id: int) -> Optional[Submission]:
+    """A finished submission, locked so a grader's save can't cross with a
+    job's; None when someone holds it, or it's gone."""
+    stmt = (
+        select(Submission)
+        .where(Submission.id == submission_id, Submission.status.in_(("submitted", "late")))
+        .with_for_update(skip_locked=True, of=Submission)
+        .execution_options(populate_existing=True)
+    )
+    return db.execute(stmt).scalar_one_or_none()
 
 
 def save(db: Session, submission: Submission) -> Submission:

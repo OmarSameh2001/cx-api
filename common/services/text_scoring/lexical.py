@@ -1,49 +1,51 @@
-import re
+"""How many of the reference's words an answer uses."""
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
-_K1 = 1.5
+from difflib import SequenceMatcher
 
+from .normalise import content_stems
 
-def _tokenize(text: str) -> list[str]:
-    return _TOKEN_RE.findall(text.lower())
-
-
-def _bm25_raw_score(query_tokens: list[str], doc_tokens: list[str]) -> float:
-    """BM25 term-frequency-saturation score of query_tokens against a single
-    doc_tokens document.
-
-    Classic BM25 IDF (Robertson-Sparck-Jones) goes negative whenever a term
-    appears in more than half the corpus, which is *always* true for a
-    single-document corpus — the case here, since we only ever compare one
-    answer against one reference, never a real multi-document index. With a
-    1-document corpus, IDF and length-normalization both collapse to the
-    same constant for every term, so they cancel out under the self-score
-    normalization in `bm25_similarity` below; only the TF-saturation curve
-    (controlled by k1) matters.
-    """
-    term_freq: dict[str, int] = {}
-    for tok in doc_tokens:
-        term_freq[tok] = term_freq.get(tok, 0) + 1
-
-    score = 0.0
-    for term in query_tokens:
-        freq = term_freq.get(term)
-        if not freq:
-            continue
-        score += freq * (_K1 + 1) / (freq + _K1)
-    return score
+# a misspelt word counts for how alike it is, from here up
+_CLOSE = 0.8
+# missing words matter more than extra ones
+_BETA = 2.0
+# words compared: more than any short answer needs, and a bound on the work
+_MAX_WORDS = 200
 
 
-def bm25_similarity(answer: str, reference: str, *, language: str = "en") -> float:
-    """0.0-1.0 lexical similarity between `answer` and `reference`."""
-    ref_tokens = _tokenize(reference)
-    answer_tokens = _tokenize(answer)
-    if not ref_tokens or not answer_tokens:
+def _closeness(a: str, b: str) -> float:
+    if a == b:
+        return 1.0
+    # short words and numbers differ by a letter and mean something else
+    if min(len(a), len(b)) < 4 or a.isdigit() or b.isdigit():
         return 0.0
+    ratio = SequenceMatcher(None, a, b, autojunk=False).ratio()
+    return ratio if ratio >= _CLOSE else 0.0
 
-    self_score = _bm25_raw_score(ref_tokens, ref_tokens)
-    if self_score <= 0:
+
+def word_overlap(answer: str, reference: str) -> float:
+    """0.0-1.0: the share of the reference's words in the answer, weighed
+    with the share of the answer's words in the reference (F-beta). Each word
+    is matched once, so repeating one earns nothing."""
+    wanted = content_stems(reference)[:_MAX_WORDS]
+    given = content_stems(answer)[:_MAX_WORDS]
+    if not wanted or not given:
         return 0.0
-
-    raw_score = _bm25_raw_score(answer_tokens, ref_tokens)
-    return min(1.0, max(0.0, raw_score / self_score))
+    total_given = len(given)
+    matched = 0.0
+    missing: list[str] = []
+    for word in wanted:  # exact ones first, so a typo can't take their place
+        if word in given:
+            given.remove(word)
+            matched += 1.0
+        else:
+            missing.append(word)
+    for word in missing:
+        best = max(given, key=lambda g: _closeness(word, g), default=None)
+        close = _closeness(word, best) if best is not None else 0.0
+        if close > 0:
+            given.remove(best)
+            matched += close
+    if not matched:
+        return 0.0
+    recall, precision = matched / len(wanted), matched / total_given
+    return (1 + _BETA**2) * precision * recall / (_BETA**2 * precision + recall)

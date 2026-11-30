@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 from loguru import logger
 
 import models  # noqa: F401  -- register all SQLAlchemy mappers
-from config import AuditEnv, EventsEnv, FilesEnv, NotificationsEnv, RedisEnv
+from config import AuditEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv
 from db import SessionLocal
 from modules.audit import service as audit_service
 from modules.events import service as events_service
@@ -110,6 +110,16 @@ def rebuild_results(
     return counts
 
 
+def retry_text_grading() -> dict:
+    """Marks written answers that came in while the grading model couldn't
+    be reached (T2.8.2)."""
+    with SessionLocal() as db:
+        counts = submissions_service.retry_text_grading(db)
+    if any(counts.values()):
+        logger.info("text grading retry: {}", counts)
+    return counts
+
+
 def ping() -> str:
     """Smoke test: dispatch("jobs.ping") and watch the log."""
     logger.info("pong")
@@ -122,6 +132,8 @@ JOBS: dict[str, Job] = {
         Job("submissions.expire_abandoned_attempts", expire_abandoned_attempts,
             RedisEnv.EXPIRY_SWEEP_SECONDS),
         Job("jobs.purge_failed_jobs", purge_failed_jobs, RedisEnv.FAILED_JOB_PURGE_SECONDS),
+        # before the relay, like the sweep
+        Job("submissions.retry_text_grading", retry_text_grading, GradingEnv.GRADING_RETRY_SECONDS),
         # after the sweep, so the events it emits go out in the same tick
         Job("events.relay", relay_events, EventsEnv.EVENTS_RELAY_SECONDS),
         Job("events.purge", purge_old_events, EventsEnv.EVENTS_PURGE_SECONDS),

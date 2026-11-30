@@ -430,6 +430,46 @@ def results_backfill(form_id, rescore: bool):
         db.close()
 
 
+@cli.command("grading:download")
+def grading_download():
+    """Download the grading model to GRADING_MODEL_DIR ahead of time."""
+    from common.services.text_scoring import embeddings
+
+    click.echo(embeddings.download())
+
+
+@cli.command("grading:eval")
+@click.option("--worst", type=int, default=5, help="Show this many of the answers graded worst.")
+def grading_eval(worst: int):
+    """Measure short-answer grading on the labelled answers (T2.8.3). Fails
+    when the held-out half falls short. Touches no database."""
+    from common.services.text_scoring.evaluation.evaluate import evaluate, shortfalls
+    from common.services.text_scoring.scorer import GRADER_VERSION
+    from config import GradingEnv
+    from modules.submissions import text_grading
+
+    # not a respondent: wait for the download
+    GradingEnv.GRADING_MODEL_WAIT_SECONDS = 600
+    policy = text_grading.policy_for(None)
+
+    def score(answer: str, reference: str) -> float:
+        mark = text_grading.mark(answer, reference, policy)
+        if mark.flag == text_grading.UNAVAILABLE:
+            raise click.ClickException("the grading model isn't available")
+        return mark.share or 0.0
+
+    results = evaluate(score, worst=worst)
+    click.echo(f"grader {GRADER_VERSION}, {policy}")
+    for r in results:
+        click.echo(f"{r.language} {r.split:9} {r.count:4} answers  right {r.right:.2f}  partly {r.partial:.2f}  "
+                   f"wrong {r.wrong:.2f}  ranking {r.ranking:.2f}  error {r.error:.2f}")
+        for label, given, answer, reference in r.worst:
+            click.echo(f"    {label:g} got {given:.2f}: {answer}  <<  {reference}")
+    problems = shortfalls(results)
+    if problems:
+        raise click.ClickException("; ".join(problems))
+
+
 @cli.command("shell")
 def shell():
     """Open a Python REPL with `db` session and models loaded."""

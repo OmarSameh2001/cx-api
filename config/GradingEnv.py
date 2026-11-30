@@ -1,0 +1,32 @@
+import os
+import tempfile
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+# --- the model (common/services/text_scoring/embeddings.py) --------------------
+GRADING_MODEL_ENABLED = os.getenv("GRADING_MODEL_ENABLED", "true").strip().lower() == "true"
+# where its files (about 130 MB) are kept; /tmp is the only writable place on Vercel
+GRADING_MODEL_DIR = os.getenv("GRADING_MODEL_DIR") or str(Path(tempfile.gettempdir()) / "cx-grading-model")
+# how long a submit waits for the model to load; after that the answer waits
+# for a grader, or for the retry job once the model is there
+GRADING_MODEL_WAIT_SECONDS = float(os.getenv("GRADING_MODEL_WAIT_SECONDS", "20"))
+# after a failed load, how long before it is tried again
+GRADING_MODEL_RETRY_SECONDS = float(os.getenv("GRADING_MODEL_RETRY_SECONDS", "60"))
+GRADING_MODEL_THREADS = int(os.getenv("GRADING_MODEL_THREADS", "1"))
+
+# --- answers that contradict the reference (modules/submissions/text_grading.py) ---
+# what happens to one: "cap" its share of the marks, send it to a grader
+# ("review"), or "off". These are the system's defaults; see policy_for.
+GRADING_NUMBER_MISMATCH = os.getenv("GRADING_NUMBER_MISMATCH", "cap").strip().lower()
+GRADING_NEGATION_MISMATCH = os.getenv("GRADING_NEGATION_MISMATCH", "cap").strip().lower()
+GRADING_MISMATCH_CAP = float(os.getenv("GRADING_MISMATCH_CAP", "0.3"))
+
+# --- answers the model couldn't be reached for ---------------------------------
+# how often they are graded again, how many at a time, and for how many days
+GRADING_RETRY_SECONDS = int(os.getenv("GRADING_RETRY_SECONDS", "300"))
+GRADING_RETRY_BATCH_SIZE = int(os.getenv("GRADING_RETRY_BATCH_SIZE", "50"))
+GRADING_RETRY_DAYS = int(os.getenv("GRADING_RETRY_DAYS", "7"))

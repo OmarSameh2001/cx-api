@@ -630,6 +630,10 @@ class HiddenField(BaseModel):
     label: Optional[str] = Field(default=None, max_length=120)
 
 
+# one of LOCALES (common/i18n/locales.py): a language added there is added here
+FormLanguage = Literal["auto", "en", "ar"]
+
+
 class FormSettings(BaseModel):
     """How a form behaves, stored in forms.settings. A new setting needs a
     default here and no migration: rows without it read the default."""
@@ -663,6 +667,9 @@ class FormSettings(BaseModel):
     shuffle_questions: bool = False
     shuffle_options: bool = False
     show_progress: bool = False
+    # the language and direction of the public page (T2.8.1); "auto": the
+    # respondent's own
+    language: FormLanguage = "auto"
     # questionnaires: the respondent may change a submitted response for
     # this long after submitting it; None: never (T2.2.11)
     edit_window_minutes: Optional[int] = Field(default=None, ge=1, le=MAX_EDIT_WINDOW_MINUTES)
