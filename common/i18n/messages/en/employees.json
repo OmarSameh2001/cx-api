@@ -7,5 +7,8 @@
   "external_id_in_use": "External ID already in use",
   "admin_role_admin_only": "Only the organisation admin can give someone the admin role",
   "admin_admin_only": "Only the organisation admin can change an admin's account",
-  "own_role": "You can't change your own role"
+  "own_role": "You can't change your own role",
+  "own_manager": "An employee can't be their own manager",
+  "manager_loop": "That manager reports to this employee, so the reporting line would go round in a loop",
+  "in_use": "This employee has responses, assignments or forms, so they can't be deleted; deactivate them instead"
 }

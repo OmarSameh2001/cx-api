@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
@@ -18,6 +18,7 @@ from .dto import (
     SubmissionFinalize,
     SubmissionRead,
     SubmissionStartRequest,
+    SubjectOption,
 )
 
 
@@ -103,6 +104,20 @@ def save_draft(
     principal: Principal = Depends(current_principal),
 ):
     return controller.save_draft(db, submission_id, payload, principal)
+
+
+@router.get("/{submission_id}/subject-options", response_model=list[SubjectOption])
+def subject_options(
+    submission_id: int,
+    kind: Literal["employee", "unit"] = Query(),
+    search: Optional[str] = Query(default=None, max_length=100),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(current_principal),
+):
+    """Who or which branch the caller's draft may be about (T2.5.1), when its
+    form asks: active employees or units of the form's organisation."""
+    return controller.subject_options(db, submission_id, principal, kind=kind, search=search, limit=limit)
 
 
 @router.post("/{submission_id}/submit", response_model=SubmissionRead)

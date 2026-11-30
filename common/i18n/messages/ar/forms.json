@@ -82,5 +82,7 @@
   "grade_bands_same_start": "يجب أن تبدأ فئات التقدير عند درجات مختلفة",
   "grade_bands_same_label": "يجب أن تكون أسماء فئات التقدير مختلفة",
   "section_pass_mark_twice": "لا يمكن أن يكون للقسم إلا درجة نجاح واحدة",
-  "negative_weight": "لا يمكن أن يكون وزن الدرجة سالبًا"
+  "negative_weight": "لا يمكن أن يكون وزن الدرجة سالبًا",
+  "subject_employee_not_found": "هذا الموظف ليس في هذه المؤسسة",
+  "subject_unit_not_found": "هذه الوحدة ليست في هذه المؤسسة"
 }

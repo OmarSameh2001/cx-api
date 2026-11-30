@@ -46,12 +46,14 @@ def get_public_form(
     request: Request,
     attempt: Optional[str] = Query(default=None, max_length=512),
     prefill: Optional[str] = Query(default=None, max_length=8192),
+    invite: Optional[str] = Query(default=None, max_length=512),
     db: Session = Depends(get_db),
 ):
     """`attempt`: the token an earlier load returned, so a reload keeps the
-    shuffled order. `prefill`: a signed prefilled link's token."""
+    shuffled order. `prefill`: a signed prefilled link's token. `invite`: an
+    assigned customer's personal link (T2.5.7)."""
     enforce(f"public-load:{client_ip(request)}", FORM_LOADS_PER_MINUTE, 60)
-    return controller.get_form(db, token, attempt=attempt, prefill=prefill)
+    return controller.get_form(db, token, attempt=attempt, prefill=prefill, invite=invite)
 
 
 @router.post(
@@ -68,7 +70,7 @@ def submit_public_form(
 ):
     ip = client_ip(request)
     enforce(f"public-submit:{ip}", SUBMITS_PER_MINUTE_PER_IP, 60)
-    who = payload.customer.email.strip().lower() if payload.customer else payload.device_id
+    who = payload.customer.email.strip().lower() if payload.customer else (payload.invite or payload.device_id)
     if who:
         enforce(f"public-submit:{token}:{who}", SUBMITS_PER_HOUR_PER_EMAIL, 3600)
     return controller.submit(db, token, payload, ip=ip)

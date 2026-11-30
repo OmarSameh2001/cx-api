@@ -1,0 +1,7 @@
+{
+  "not_found": "Customer not found",
+  "id_not_found": "Customer {customer_id} not found",
+  "email_in_use": "Another customer already has this email",
+  "external_id_in_use": "Another customer already has this external ID",
+  "in_use": "This customer has responses, which are part of the results, so they can't be removed"
+}

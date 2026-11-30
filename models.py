@@ -1,6 +1,7 @@
 from modules.assignments.model import *
 from modules.audit.model import *
 from modules.customers.model import *
+from modules.customer_assignments.model import *
 from modules.employees.model import *
 from modules.events.model import *
 from modules.forms.model import *

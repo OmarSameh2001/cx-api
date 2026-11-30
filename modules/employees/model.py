@@ -1,7 +1,7 @@
 from datetime import date
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import ARRAY, Boolean, Date, ForeignKey, Integer, String
+from sqlalchemy import ARRAY, Boolean, Date, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
@@ -15,9 +15,15 @@ if TYPE_CHECKING:
 
 class Employee(Base):
     __tablename__ = "employees"
+    __table_args__ = (
+        UniqueConstraint(
+            "organisation_id", "external_id", name="uq_employees_organisation_id_external_id"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    external_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True)
+    # unique per organisation
+    external_id: Mapped[Optional[str]] = mapped_column(String(64))
     first_name: Mapped[str] = mapped_column(String(120), nullable=False)
     last_name: Mapped[str] = mapped_column(String(120), nullable=False)
     username: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
@@ -43,7 +49,9 @@ class Employee(Base):
         ARRAY(Integer), nullable=False, server_default="{}", default=list
     )
 
-    manager_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id"), index=True)
+    manager_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("employees.id", ondelete="SET NULL"), index=True
+    )
     unit_id: Mapped[Optional[int]] = mapped_column(ForeignKey("units.id"), index=True)
     organisation_id: Mapped[int] = mapped_column(
         ForeignKey("organisations.id"), nullable=False, index=True
@@ -55,11 +63,15 @@ class Employee(Base):
     )
     reports: Mapped[List["Employee"]] = relationship(back_populates="manager")
 
-    unit: Mapped[Optional["Unit"]] = relationship(back_populates="employees")
+    unit: Mapped[Optional["Unit"]] = relationship(back_populates="employees", foreign_keys=[unit_id])
     organisation: Mapped["Organisation"] = relationship(back_populates="employees")
     role: Mapped[Optional["Role"]] = relationship(back_populates="employees")
 
-    submissions: Mapped[List["Submission"]] = relationship(back_populates="employee")
+    # left to the database: deleting an employee with responses is refused
+    # there (employees.in_use), never done by clearing who answered
+    submissions: Mapped[List["Submission"]] = relationship(
+        back_populates="employee", foreign_keys="Submission.user_id", passive_deletes="all"
+    )
     assignments: Mapped[List["Assignment"]] = relationship(
         back_populates="employee", foreign_keys="Assignment.user_id"
     )

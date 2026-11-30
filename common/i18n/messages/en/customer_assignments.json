@@ -1,0 +1,7 @@
+{
+  "not_found": "Assignment not found",
+  "not_for_customers": "Only questionnaires that customers can answer can be assigned to customers",
+  "anonymous_form": "An anonymous form can't be assigned to customers: it doesn't record who answered",
+  "no_public_link": "Turn on the form's public link before assigning it to customers",
+  "due_at_time_zone": "due_at needs a time zone (e.g. 2026-12-01T09:00:00Z)"
+}

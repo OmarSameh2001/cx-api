@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import Boolean, ForeignKey, String, Text
+from sqlalchemy import Boolean, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
@@ -12,9 +12,13 @@ if TYPE_CHECKING:
 
 class Unit(Base):
     __tablename__ = "units"
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "external_id", name="uq_units_organisation_id_external_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    external_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True)
+    # unique per organisation
+    external_id: Mapped[Optional[str]] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     type: Mapped[Optional[str]] = mapped_column(String(64))
     contact_info: Mapped[Optional[str]] = mapped_column(Text)
@@ -26,12 +30,21 @@ class Unit(Base):
     parent_unit_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("units.id"), index=True
     )
+    # the unit's head (T2.5.2): approvals and escalations can go to them
+    head_employee_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("employees.id", ondelete="SET NULL"), index=True
+    )
 
     organisation: Mapped["Organisation"] = relationship(back_populates="units")
     parent_unit: Mapped[Optional["Unit"]] = relationship(
         remote_side="Unit.id", back_populates="child_units"
     )
-    child_units: Mapped[List["Unit"]] = relationship(back_populates="parent_unit")
+    # left to the database: a unit still in use can't be deleted (units.in_use),
+    # rather than its sub-units and employees being cut loose
+    child_units: Mapped[List["Unit"]] = relationship(back_populates="parent_unit", passive_deletes="all")
 
-    employees: Mapped[List["Employee"]] = relationship(back_populates="unit")
+    employees: Mapped[List["Employee"]] = relationship(
+        back_populates="unit", foreign_keys="Employee.unit_id", passive_deletes="all"
+    )
+    head: Mapped[Optional["Employee"]] = relationship(foreign_keys=[head_employee_id])
     assignments: Mapped[List["Assignment"]] = relationship(back_populates="unit")

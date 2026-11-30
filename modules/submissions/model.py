@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from ..customers.model import Customer
     from ..employees.model import Employee
     from ..forms.model import Form, FormVersion
+    from ..units.model import Unit
 
 
 SubmissionStatus = ("in_progress", "submitted", "late", "expired")
@@ -75,6 +76,16 @@ class Submission(Base):
     edited_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     customer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("customers.id"), index=True)
+    # who and where the response is about (T2.5.1): from a signed prefilled
+    # link, or picked by a signed-in respondent. Results count it under
+    # subject_unit_id when set (see submissions.service.counted_unit).
+    subject_employee_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("employees.id", ondelete="SET NULL"), index=True
+    )
+    subject_unit_id: Mapped[Optional[int]] = mapped_column(ForeignKey("units.id"), index=True)
+    # "link" (a signed link set it; fixed) or "picked" (the respondent chose
+    # it and may change it while drafting)
+    subject_source: Mapped[Optional[str]] = mapped_column(String(8))
     user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id"), index=True)
     form_id: Mapped[int] = mapped_column(ForeignKey("forms.id"), nullable=False, index=True)
     # the published version answered; answers are checked, scored and shown
@@ -84,7 +95,11 @@ class Submission(Base):
     )
 
     customer: Mapped[Optional["Customer"]] = relationship(back_populates="submissions")
-    employee: Mapped[Optional["Employee"]] = relationship(back_populates="submissions")
+    employee: Mapped[Optional["Employee"]] = relationship(
+        back_populates="submissions", foreign_keys=[user_id]
+    )
+    subject_employee: Mapped[Optional["Employee"]] = relationship(foreign_keys=[subject_employee_id])
+    subject_unit: Mapped[Optional["Unit"]] = relationship(foreign_keys=[subject_unit_id])
     form: Mapped["Form"] = relationship(back_populates="submissions")
     form_version: Mapped[Optional["FormVersion"]] = relationship(foreign_keys=[form_version_id])
 

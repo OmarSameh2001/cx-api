@@ -23,6 +23,37 @@ class SubmissionStartRequest(BaseModel):
     form_id: int
     # a signed prefilled link's token (T2.2.7); used when a new attempt starts
     prefill: Optional[str] = Field(default=None, max_length=8192)
+    # who and which branch the response is about, when the form asks (T2.5.1);
+    # a prefilled link's subject wins
+    subject_employee_id: Optional[int] = None
+    subject_unit_id: Optional[int] = None
+
+
+class SubjectPick(BaseModel):
+    """A signed-in respondent's choice of subject (T2.5.1). Both are replaced:
+    null clears one."""
+    model_config = ConfigDict(extra="forbid")
+    employee_id: Optional[int] = None
+    unit_id: Optional[int] = None
+
+
+class SubjectOption(BaseModel):
+    id: int
+    name: str
+    # employees: their unit; units: their type
+    detail: Optional[str] = None
+
+
+class RespondentSubject(BaseModel):
+    """What the form asks about the subject and what is set (T2.5.1)."""
+    employee: Literal["off", "optional", "required"] = "off"
+    unit: Literal["off", "optional", "required"] = "off"
+    employee_id: Optional[int] = None
+    unit_id: Optional[int] = None
+    employee_name: Optional[str] = None
+    unit_name: Optional[str] = None
+    # set by a signed link: the respondent can't change it
+    locked: bool = False
 
 
 MAX_GRADE_COMMENT = 2000
@@ -74,6 +105,8 @@ class EndingRead(BaseModel):
 
 class SubmissionDraftUpdate(BaseModel):
     answers: dict[str, Any]
+    # sent: replaces the picked subject (T2.5.1)
+    subject: Optional[SubjectPick] = None
 
 
 class SubmissionFinalize(BaseModel):
@@ -87,6 +120,7 @@ class SubmissionRead(BaseModel):
     # the published version answered
     form_version_id: Optional[int] = None
     status: SubmissionStatusT
+    form_name: Optional[str] = None
     started_at: datetime
     expires_at: Optional[datetime]
     submitted_at: Optional[datetime]
@@ -103,6 +137,12 @@ class SubmissionRead(BaseModel):
     ending: Optional[EndingRead] = None
     # on an anonymous form nobody's id is stored
     anonymous: bool = False
+    # who and which branch it is about (T2.5.1); source "link" or "picked"
+    subject_employee_id: Optional[int] = None
+    subject_unit_id: Optional[int] = None
+    subject_source: Optional[str] = None
+    subject_employee_name: Optional[str] = None
+    subject_unit_name: Optional[str] = None
 
 
 class SubmissionDetailField(BaseModel):
@@ -214,6 +254,8 @@ class RespondentForm(BaseModel):
     anonymous: bool = False
     # the prefilled link's hidden values that the form's rules read (E2.3)
     hidden: dict[str, Any] = {}
+    # who and which branch the response is about, when the form asks (T2.5.1)
+    subject: Optional[RespondentSubject] = None
 
     @field_validator("theme", mode="before")
     @classmethod

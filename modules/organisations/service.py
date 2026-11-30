@@ -1,6 +1,7 @@
 from typing import Optional
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.errors import AppError
@@ -135,15 +136,29 @@ def logo_links(db: Session, org: Organisation) -> Optional[tuple[str, Optional[s
 
 
 def delete_organisation(db: Session, org_id: int) -> None:
+    """Deletes an empty organisation, with the roles and files it came with.
+    One that has anything in it is refused, saying what."""
     from modules.files import service as files
 
     org = _ensure_organisation(db, org_id)
+    repository.lock_organisation(db, org_id)
+    contents = repository.contents(db, org_id)
+    if any(contents.values()):
+        raise AppError(
+            409, "organisations.not_empty", employees=contents["employees"], units=contents["units"],
+            customers=contents["customers"], forms=contents["forms"], tenants=contents["tenants"],
+        )
     # the file rows go with the organisation; their stored bytes are
     # deleted once that has committed
     stored = files.stored_objects_of_organisations(db, [org.id])
     audit.record_deleted(db, org)
     org.logo_file_id = None
     db.flush()
-    repository.delete_organisation(db, org)
-    db.commit()
+    try:
+        repository.delete_organisation(db, org)
+        db.commit()
+    except IntegrityError:
+        # something not counted above still points at it
+        db.rollback()
+        raise AppError(409, "organisations.in_use")
     files.delete_stored_objects(stored)

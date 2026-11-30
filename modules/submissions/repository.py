@@ -34,6 +34,7 @@ def _apply_filters(
     organisation_id,
     status_in,
     submitter_search=None,
+    form_created_by=None,
 ):
     if form_id is not None:
         stmt = stmt.where(Submission.form_id == form_id)
@@ -45,6 +46,8 @@ def _apply_filters(
         stmt = stmt.join(Form, Submission.form_id == Form.id).where(
             Form.organisation_id == organisation_id
         )
+        if form_created_by is not None:
+            stmt = stmt.where(Form.created_by == form_created_by)
     if status_in:
         stmt = stmt.where(Submission.status.in_(status_in))
     if submitter_search:
@@ -86,6 +89,7 @@ def list_submissions(
     organisation_id: Optional[int] = None,
     status_in: Optional[list[str]] = None,
     submitter_search: Optional[str] = None,
+    form_created_by: Optional[int] = None,
     sort_by: str = "started_at",
     sort_dir: str = "desc",
     limit: int = 50,
@@ -101,6 +105,8 @@ def list_submissions(
             selectinload(Submission.form),
             selectinload(Submission.employee),
             selectinload(Submission.customer),
+            selectinload(Submission.subject_employee),
+            selectinload(Submission.subject_unit),
         )
     )
     stmt = _apply_filters(
@@ -111,6 +117,7 @@ def list_submissions(
         organisation_id=organisation_id,
         status_in=status_in,
         submitter_search=submitter_search,
+        form_created_by=form_created_by,
     )
     col = _SORT_COLUMNS.get(sort_by, Submission.started_at)
     stmt = stmt.order_by(col.asc() if sort_dir == "asc" else col.desc())
@@ -126,6 +133,7 @@ def count_submissions(
     organisation_id: Optional[int] = None,
     status_in: Optional[list[str]] = None,
     submitter_search: Optional[str] = None,
+    form_created_by: Optional[int] = None,
 ) -> int:
     stmt = select(func.count()).select_from(Submission)
     stmt = _apply_filters(
@@ -136,6 +144,7 @@ def count_submissions(
         organisation_id=organisation_id,
         status_in=status_in,
         submitter_search=submitter_search,
+        form_created_by=form_created_by,
     )
     return db.execute(stmt).scalar_one()
 
@@ -212,6 +221,9 @@ def create_submission(
     hidden_fields: Optional[dict] = None,
     answers: Optional[dict] = None,
     question_order: Optional[dict] = None,
+    subject_employee_id: Optional[int] = None,
+    subject_unit_id: Optional[int] = None,
+    subject_source: Optional[str] = None,
 ) -> Submission:
     submission = Submission(
         form_id=form_id,
@@ -225,6 +237,9 @@ def create_submission(
         respondent_key=respondent_key,
         hidden_fields=hidden_fields,
         question_order=question_order,
+        subject_employee_id=subject_employee_id,
+        subject_unit_id=subject_unit_id,
+        subject_source=subject_source,
     )
     db.add(submission)
     db.commit()

@@ -129,7 +129,7 @@ def test_created_role_belongs_to_callers_organisation(client, roles, db):
 def no_employee_conflicts(monkeypatch):
     monkeypatch.setattr(employees_repo, "get_employee_by_email", lambda db, e: None)
     monkeypatch.setattr(employees_repo, "get_employee_by_username", lambda db, u: None)
-    monkeypatch.setattr(employees_repo, "get_employee_by_external_id", lambda db, x: None)
+    monkeypatch.setattr(employees_repo, "get_employee_by_external_id", lambda db, x, org: None)
 
 
 def test_employee_cannot_be_given_another_organisations_role(

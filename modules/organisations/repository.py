@@ -4,6 +4,12 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from modules.customers.model import Customer
+from modules.employees.model import Employee
+from modules.forms.model import Form
+from modules.tenants.model import Tenant
+from modules.units.model import Unit
+
 from .model import Organisation
 
 
@@ -56,6 +62,26 @@ def update_organisation(db: Session, org: Organisation, *, data: dict) -> Organi
         setattr(org, key, value)
     db.flush()
     return org
+
+
+def lock_organisation(db: Session, org_id: int) -> None:
+    """Until the transaction ends nothing can be added to the organisation:
+    a new row's foreign key check waits for this lock."""
+    db.execute(select(Organisation.id).where(Organisation.id == org_id).with_for_update())
+
+
+def contents(db: Session, org_id: int) -> dict[str, int]:
+    """How many of each thing the organisation has. Its responses are in its
+    forms; the roles every organisation is created with don't count."""
+    models = {
+        "employees": Employee, "units": Unit, "customers": Customer, "forms": Form, "tenants": Tenant,
+    }
+    row = db.execute(select(*(
+        select(func.count()).select_from(model).where(model.organisation_id == org_id)
+        .scalar_subquery().label(name)
+        for name, model in models.items()
+    ))).one()
+    return dict(row._mapping)
 
 
 def delete_organisation(db: Session, org: Organisation) -> None:

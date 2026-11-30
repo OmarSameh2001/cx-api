@@ -4,7 +4,7 @@ from common.dto import Page
 from modules.auth.dto import EmployeePrincipal
 
 from . import service
-from .dto import EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate
+from .dto import EmployeeBrief, EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate
 
 
 def list_employees(
@@ -27,6 +27,7 @@ def list_employees(
         summary = EmployeeSummary.model_validate(e)
         summary.role_name = e.role.name if e.role else None
         summary.unit_name = e.unit.name if e.unit else None
+        summary.manager_name = f"{e.manager.first_name} {e.manager.last_name}" if e.manager else None
         summaries.append(summary)
     return Page(items=summaries, total=total, limit=limit, offset=offset)
 
@@ -53,3 +54,17 @@ def update_employee(
 
 def delete_employee(db: Session, employee_id: int, actor: EmployeePrincipal) -> None:
     service.delete_employee(db, employee_id=employee_id, actor=actor)
+
+
+def _brief(e) -> EmployeeBrief:
+    return EmployeeBrief.model_validate(e).model_copy(update={"unit_name": e.unit.name if e.unit else None})
+
+
+def direct_reports(db: Session, employee_id: int, actor: EmployeePrincipal) -> list[EmployeeBrief]:
+    rows = service.direct_reports(db, employee_id, actor.organisation_id, actor.assigned_unit_ids)
+    return [_brief(e) for e in rows]
+
+
+def management_chain(db: Session, employee_id: int, actor: EmployeePrincipal) -> list[EmployeeBrief]:
+    rows = service.management_chain(db, employee_id, actor.organisation_id, actor.assigned_unit_ids)
+    return [_brief(e) for e in rows]

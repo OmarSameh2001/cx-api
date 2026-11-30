@@ -57,10 +57,9 @@ class SubmissionValue(Base):
     score: Mapped[Optional[float]] = mapped_column(Float)
     max_score: Mapped[Optional[float]] = mapped_column(Float)
 
-    # who and where the answer is about. unit_id is the respondent's unit for
-    # signed-in employees and null for public links, until submissions record
-    # the employee and branch they are about (T2.5.1), which also fills
-    # subject_employee_id.
+    # who and where the answer is about (T2.5.1): unit_id is the branch the
+    # submission is about, else the respondent's unit (signed-in employees),
+    # else null; subject_employee_id is the employee it is about.
     subject_employee_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("employees.id", ondelete="SET NULL")
     )

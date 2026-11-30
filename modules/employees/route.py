@@ -8,7 +8,7 @@ from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
 from . import controller
-from .dto import EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate
+from .dto import EmployeeBrief, EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate
 
 router = APIRouter(prefix="/employees", tags=["employees"])
 
@@ -50,6 +50,28 @@ def get_employee(
     return controller.get_employee(
         db, employee_id, employee.organisation_id, employee.assigned_unit_ids
     )
+
+
+@router.get("/{employee_id}/reports", response_model=list[EmployeeBrief])
+@require_permission("employees:read")
+def direct_reports(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Who reports to this employee directly (T2.5.3)."""
+    return controller.direct_reports(db, employee_id, employee)
+
+
+@router.get("/{employee_id}/chain", response_model=list[EmployeeBrief])
+@require_permission("employees:read")
+def management_chain(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The employee's manager, theirs and so on up, nearest first (T2.5.3)."""
+    return controller.management_chain(db, employee_id, employee)
 
 
 @router.patch("/{employee_id}", response_model=EmployeeRead)

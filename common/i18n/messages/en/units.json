@@ -4,5 +4,8 @@
   "parent_not_found": "Parent unit not found in this organisation",
   "own_parent": "A unit cannot be its own parent",
   "under_own_child": "A unit cannot be moved under one of its own sub-units",
-  "in_use": "This unit is still in use (employees, assignments or sub-units); move them first"
+  "in_use": "This unit is still in use (employees, assignments, sub-units or responses about it); move them first, or deactivate it",
+  "head_not_found": "Unit head not found in this organisation",
+  "external_id_in_use": "External ID already in use by another unit",
+  "type_unknown": "type must be one of {types}"
 }

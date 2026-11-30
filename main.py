@@ -13,8 +13,11 @@ from db import engine
 from modules.assignments.route import router as assignments_router
 from modules.audit.route import router as audit_router
 from modules.auth.route import router as auth_router
+from modules.customer_assignments.route import router as customer_assignments_router
+from modules.customers.route import router as customers_router
 from modules.employees.route import router as employees_router
 from modules.files.route import router as files_router
+from modules.imports.route import router as imports_router
 from modules.forms.route import router as forms_router
 from modules.jobs.route import router as jobs_router
 from modules.notifications.route import router as notifications_router
@@ -66,6 +69,7 @@ app.add_middleware(RequestContextMiddleware)
 
 app.include_router(auth_router)
 app.include_router(sso_router)
+app.include_router(imports_router)
 app.include_router(employees_router)
 app.include_router(forms_router)
 app.include_router(submissions_router)
@@ -74,6 +78,8 @@ app.include_router(assignments_router)
 app.include_router(roles_router)
 app.include_router(organisations_router)
 app.include_router(units_router)
+app.include_router(customers_router)
+app.include_router(customer_assignments_router)
 app.include_router(lookups_router)
 app.include_router(public_router)
 app.include_router(ai_router)

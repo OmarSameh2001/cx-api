@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from common.errors import AppError
 from common.services import captcha
 from config import FormsEnv
+from modules.customer_assignments import service as assignments
 from modules.customers import repository as customers_repository
 from modules.customers.model import Customer
 from modules.forms import behaviour
@@ -17,6 +18,7 @@ from modules.forms.service import as_answered, published
 from modules.submissions import repository as submissions_repository
 from modules.files.service import PublicActor
 from modules.submissions import service as submissions_service
+from modules.submissions import subject as subjects
 from modules.submissions.answer_rules import validate_answer_values
 from modules.submissions.dto import EndingRead
 from modules.submissions.model import Submission
@@ -40,7 +42,9 @@ from .dto import (
     PublicDraftUpdate,
     PublicEditRequest,
     PublicForm,
+    PublicInvite,
     PublicResponse,
+    PublicSubject,
     PublicSubmitRequest,
     PublicSubmitResponse,
 )
@@ -98,8 +102,39 @@ def _serve(db: Session, view, *, order: Optional[dict] = None, hidden: Optional[
     })
 
 
+def _subject_view(db: Session, form, about: "subjects.Subject") -> tuple[Optional[PublicSubject], bool]:
+    """What the respondent is told the response is about, and whether the
+    form needs a subject this link doesn't give (they can't pick one)."""
+    from modules.employees import repository as employees_repository
+    from modules.units import repository as units_repository
+
+    employee_mode, unit_mode = subjects.modes(form)
+    missing = (employee_mode == "required" and about.employee_id is None) or (
+        unit_mode == "required" and about.unit_id is None
+    )
+    if about.empty:
+        return None, missing
+    employee = employees_repository.get_employee(db, about.employee_id) if about.employee_id else None
+    unit = units_repository.get_unit(db, about.unit_id) if about.unit_id else None
+    return PublicSubject(
+        employee_name=f"{employee.first_name} {employee.last_name}" if employee else None,
+        unit_name=unit.name if unit else None,
+    ), missing
+
+
+def _invite_view(db: Session, form, invite: Optional[str]) -> Optional[PublicInvite]:
+    customer = assignments.invited_customer(db, form, invite)
+    if customer is None:
+        return None
+    from modules.customer_assignments import repository as assignments_repository
+
+    assignment = assignments_repository.find(db, form_id=form.id, customer_id=customer.id)
+    return PublicInvite(first_name=customer.first_name, answered=bool(assignment and assignment.answered_at))
+
+
 def public_form_read(
-    db: Session, token: str, *, attempt: Optional[str] = None, prefill: Optional[str] = None
+    db: Session, token: str, *, attempt: Optional[str] = None, prefill: Optional[str] = None,
+    invite: Optional[str] = None,
 ) -> PublicForm:
     """The form behind a public link, with links to its pictures. Outside its
     dates it comes without questions, saying why (T2.2.1)."""
@@ -117,9 +152,13 @@ def public_form_read(
     seed = seed if seed is not None else behaviour.new_seed()
     order = behaviour.shuffled_order(view, seed)
     read = _serve(db, view, order=order, hidden=filled.hidden if filled else None)
+    subject, missing = _subject_view(db, view, subjects.from_link(db, view, filled))
     return read.model_copy(update={
         "attempt": behaviour.attempt_token(view.id, seed) if order else None,
         "prefill_answers": filled.answers if filled else {},
+        "subject": subject,
+        "subject_missing": missing,
+        "invite": None if behaviour.is_anonymous(view) else _invite_view(db, view, invite),
     })
 
 
@@ -174,6 +213,13 @@ def _contact(provided: PublicCustomer) -> dict:
     }
 
 
+def _record_contact(customer: Customer) -> dict:
+    return {
+        "email": customer.email, "first_name": customer.first_name,
+        "last_name": customer.last_name, "phone": customer.phone,
+    }
+
+
 def _draft_contact(provided: Optional[PublicDraftCustomer]) -> Optional[dict]:
     if provided is None:
         return None
@@ -208,7 +254,9 @@ def submit_public(
     # a draft is answered against the version it was started on
     form = as_answered(draft) if draft is not None else live
     anonymous = behaviour.is_anonymous(live)
-    if not anonymous and payload.customer is None:
+    # a personal link names the customer (T2.5.7); an anonymous form ties no one
+    invited = None if anonymous else assignments.invited_customer(db, live, payload.invite)
+    if not anonymous and payload.customer is None and invited is None:
         raise AppError(422, "public_forms.details_required")
     if anonymous and behaviour.max_attempts(live) is not None and not payload.device_id and draft is None:
         raise AppError(422, "public_forms.device_required")
@@ -223,6 +271,15 @@ def submit_public(
     # touched, and the customer and the submission are committed together:
     # a rejected submission leaves nothing behind.
     hidden = draft.hidden_fields if draft is not None else (prefill.hidden if prefill else None)
+    # who and which branch it is about: the draft's, or the link's (T2.5.1)
+    about = (
+        subjects.Subject(draft.subject_employee_id, draft.subject_unit_id, draft.subject_source)
+        if draft is not None else subjects.from_link(db, live, prefill)
+    )
+    if (about.employee_id is None and subjects.modes(live)[0] == "required") or (
+        about.unit_id is None and subjects.modes(live)[1] == "required"
+    ):
+        raise AppError(422, "public_forms.subject_required")
     path = path_of(form, payload.answers, hidden)
     answers = _prune_to_path(form, payload.answers, path)
     validate_answer_values(form, answers)
@@ -245,7 +302,7 @@ def submit_public(
         )
     else:
         key = None
-        customer = _resolve_customer(db, live, payload.customer)
+        customer = invited if invited is not None else _resolve_customer(db, live, payload.customer)
         used = submissions_repository.count_finalized_attempts(
             db, form_id=live.id, user_id=None, customer_id=customer.id
         )
@@ -271,16 +328,25 @@ def submit_public(
         db.add(submission)
     submission.customer_id = customer.id if customer is not None else None
     submission.user_id = None
-    # anonymous: no name, no email, nothing to tell who answered (T2.2.8)
-    submission.contact = _contact(payload.customer) if customer is not None else None
+    subjects.apply(submission, about)
+    # anonymous: no name, no email, nothing to tell who answered (T2.2.8).
+    # A personal link: the customer's details on record.
+    if customer is None:
+        submission.contact = None
+    elif invited is not None and payload.customer is None:
+        submission.contact = _record_contact(invited)
+    else:
+        submission.contact = _contact(payload.customer)
     submission.respondent_key = key
     submission.answers = answers
     submission.status = "submitted"
     submission.attempt_number = used + 1
     submission.submitted_at = now
     db.flush()  # the event and the answer rows need the id; all are committed together
-    # no unit yet: a public link doesn't say which branch it's about (T2.5.1)
-    record_results(db, submission, form, result, unit_id=None)
+    # counted under the branch the link says it's about, if any (T2.5.1)
+    record_results(db, submission, form, result, unit_id=submission.subject_unit_id)
+    if customer is not None:
+        assignments.mark_answered(db, form_id=live.id, customer_id=customer.id, submission=submission)
     submissions_service.attach_answer_files(db, submission, files_used, form)
     submissions_service.emit_finalized_events(db, submission, form)
     ending = behaviour.pick_ending(form, score=submission.score, last_section_id=path.last_section_id)
@@ -353,6 +419,8 @@ def save_draft(
     prefill = submissions_service.prefilled(form, form, payload.prefill, code="public_forms.prefill_invalid")
     answers = _draft_answers(form, payload.answers)
     anonymous = behaviour.is_anonymous(form)
+    invited = None if anonymous else assignments.invited_customer(db, form, payload.invite)
+    about = subjects.from_link(db, form, prefill)
 
     now = _now()
     draft = Submission(
@@ -363,10 +431,18 @@ def save_draft(
         started_at=now,
         expires_at=_draft_expiry(),
         answers={},
-        contact=None if anonymous else _draft_contact(payload.customer),
+        # a personal link's draft keeps the customer's details on record, so
+        # finishing it from the resume link reaches the same customer
+        contact=None if anonymous else (
+            _record_contact(invited) if invited is not None and payload.customer is None
+            else _draft_contact(payload.customer)
+        ),
         respondent_key=_anonymous_key(form, payload.device_id) if anonymous else None,
         hidden_fields=(prefill.hidden or None) if prefill else None,
         question_order=_order_for(form, payload.attempt),
+        subject_employee_id=about.employee_id,
+        subject_unit_id=about.unit_id,
+        subject_source=about.source,
     )
     db.add(draft)
     db.flush()  # files are attached to it by id
@@ -408,7 +484,8 @@ def update_draft(
     )
     submissions_service.attach_answer_files(db, draft, used, form)
     draft.answers = answers
-    if not behaviour.is_anonymous(live):
+    # details not sent stay as saved (a personal link's draft has the record's)
+    if not behaviour.is_anonymous(live) and payload.customer is not None:
         draft.contact = _draft_contact(payload.customer)
     draft.expires_at = _draft_expiry()
     db.commit()

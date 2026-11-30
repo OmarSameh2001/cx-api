@@ -60,7 +60,7 @@ def test_another_organisations_unit_is_not_found_in_own_organisation(client):
 def test_platform_admin_may_name_another_organisation(client, monkeypatch):
     seen = {}
     monkeypatch.setattr(units_repo, "list_units", lambda db, organisation_id, **kw: seen.setdefault("org", organisation_id) and [])
-    monkeypatch.setattr(units_repo, "count_units", lambda db, organisation_id: 0)
+    monkeypatch.setattr(units_repo, "count_units", lambda db, organisation_id, **kw: 0)
     res = client.get(f"/units?organisation_id={OTHER}", headers=caller(is_platform_admin=True))
     assert res.status_code == 200 and seen["org"] == OTHER
 

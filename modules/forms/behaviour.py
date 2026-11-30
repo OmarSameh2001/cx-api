@@ -205,12 +205,21 @@ class Prefill:
     hidden: dict[str, str] = dataclass_field(default_factory=dict)
     # answers to start from (field id -> value); the respondent can change them
     answers: dict[str, Any] = dataclass_field(default_factory=dict)
+    # who and which branch the response is about (T2.5.1); checked against
+    # the organisation by submissions.subject when used
+    subject_employee_id: Optional[int] = None
+    subject_unit_id: Optional[int] = None
 
 
 def prefill_token(form_id: int, *, hidden: dict[str, str], answers: dict[str, Any],
-                  expires_at: Optional[datetime]) -> str:
+                  expires_at: Optional[datetime], subject_employee_id: Optional[int] = None,
+                  subject_unit_id: Optional[int] = None) -> str:
+    data: dict[str, Any] = {"f": form_id, "h": hidden, "a": answers}
+    subject = {k: v for k, v in (("e", subject_employee_id), ("u", subject_unit_id)) if v is not None}
+    if subject:
+        data["s"] = subject
     return signing.sign(
-        {"f": form_id, "h": hidden, "a": answers}, purpose="prefill", secret=FormsEnv.FORM_LINK_SECRET,
+        data, purpose="prefill", secret=FormsEnv.FORM_LINK_SECRET,
         expires_at=int(expires_at.timestamp()) if expires_at else None,
     )
 
@@ -227,10 +236,34 @@ def read_prefill(form, token: Optional[str], *, code: str) -> Optional[Prefill]:
     declared = {h.key for h in settings_of(form).hidden_fields}
     hidden = data.get("h") if isinstance(data.get("h"), dict) else {}
     answers = data.get("a") if isinstance(data.get("a"), dict) else {}
+    subject = data.get("s") if isinstance(data.get("s"), dict) else {}
     return Prefill(
         hidden={k: str(v)[:MAX_HIDDEN_VALUE_LENGTH] for k, v in hidden.items() if k in declared},
         answers={str(k): v for k, v in answers.items()},
+        subject_employee_id=subject.get("e") if isinstance(subject.get("e"), int) else None,
+        subject_unit_id=subject.get("u") if isinstance(subject.get("u"), int) else None,
     )
+
+
+# --- personal links for assigned customers (T2.5.7) -------------------------------
+
+
+def invite_token(form_id: int, customer_id: int, assignment_id: int) -> str:
+    """Add as ?invite=<token> to the form's public link. It names the
+    assignment, so removing the assignment ends the link."""
+    return signing.sign(
+        {"f": form_id, "c": customer_id, "a": assignment_id}, purpose="invite",
+        secret=FormsEnv.FORM_LINK_SECRET,
+    )
+
+
+def read_invite(form_id: int, token: Optional[str]) -> Optional[tuple[int, int]]:
+    """(assignment id, customer id) from a personal link for this form, or None."""
+    data = signing.verify(token, purpose="invite", secret=FormsEnv.FORM_LINK_SECRET)
+    if not data or data.get("f") != form_id:
+        return None
+    a, c = data.get("a"), data.get("c")
+    return (a, c) if isinstance(a, int) and isinstance(c, int) else None
 
 
 # --- resume and edit links (T2.2.5, T2.2.11) ---------------------------------------

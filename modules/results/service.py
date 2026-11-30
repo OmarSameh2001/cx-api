@@ -106,7 +106,7 @@ def build_values(
                 section_id=field.section_id,
                 score=earned,
                 max_score=possible,
-                subject_employee_id=None,
+                subject_employee_id=getattr(submission, "subject_employee_id", None),
                 unit_id=unit_id,
                 submitted_at=submission.submitted_at,
                 duration_seconds=duration,

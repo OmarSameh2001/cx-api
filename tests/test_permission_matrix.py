@@ -49,6 +49,11 @@ EXCEPTIONS = {
     ("DELETE", "/roles/{role_id}/permissions/{permission_id}"): "roles:update",
     # drafting a form with AI is part of creating one
     ("POST", "/ai/forms/generate"): "forms:create",
+    # assigning a form to customers (T2.5.7) means seeing them; changing the
+    # assignments also needs the right to manage the form (checked in the service)
+    ("GET", "/forms/{form_id}/customer-assignments"): "customers:read",
+    ("POST", "/forms/{form_id}/customer-assignments"): "customers:read",
+    ("DELETE", "/forms/{form_id}/customer-assignments/{assignment_id}"): "customers:read",
 }
 # Needs tenants:*, which no role can hold since platform admin became a flag
 # (E0.2); the router is to be unmounted (E0.3).
@@ -96,8 +101,13 @@ def test_agent_is_refused_exactly_where_their_role_says(client, method, path, ne
     if "tenant" not in url and _resource(path) in {"keywords", "mentions", "notification_rules",
                                                    "notification_deliveries", "platform_configs"} and "{" not in path:
         url += f"?tenant_id={SAMPLE['uuid']}"
-    res = client.request(method, url, headers=employee_token(organisation_id=10, permissions=sorted(AGENT_PERMS)))
     lacks = not set(needed) <= AGENT_PERMS
+    try:
+        res = client.request(method, url, headers=employee_token(organisation_id=10, permissions=sorted(AGENT_PERMS)))
+    except (AssertionError, AttributeError) as exc:
+        # past the permission check and on to the (fake) database: not refused
+        assert ("unexpected query" in str(exc) or "FakeSession" in str(exc)) and not lacks, str(exc)
+        return
     if lacks:
         assert res.status_code == 403, f"agent lacks {needed} but got {res.status_code}"
     else:

@@ -95,6 +95,14 @@ def _no_embedding_model(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_customer_assignments(monkeypatch):
+    # finished public responses look up the customer's assignment (T2.5.7)
+    from modules.customer_assignments import repository as assignments_repo
+
+    monkeypatch.setattr(assignments_repo, "find", lambda db, **kw: None)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_rate_limits():
     limiter.reset()
     yield

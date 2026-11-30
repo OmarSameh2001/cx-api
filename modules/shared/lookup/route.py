@@ -1,8 +1,9 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from common.errors import AppError
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -17,14 +18,30 @@ from .unit_lookup import UnitLookup, search_units
 router = APIRouter(prefix="/lookups", tags=["lookups"])
 
 
+# who may look across the whole organisation: picking a manager or a unit
+# head means picking people outside one's own units
+_ORGANISATION_PICKERS = {"employees:create", "employees:update", "units:create", "units:update"}
+
+
 @router.get("/employees", response_model=list[EmployeeLookup])
 def employees_lookup(
     search: Optional[str] = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
+    # "units": the caller's unit and the units under it; "organisation": everyone
+    # (admins, and people who edit employees or units)
+    scope: Literal["units", "organisation"] = Query(default="units"),
     db: Session = Depends(get_db),
     emp: EmployeePrincipal = Depends(current_employee),
 ):
-    return search_employees(db, parent_unit_ids=emp.assigned_unit_ids, search=search, limit=limit)
+    if scope == "organisation" or emp.is_admin:
+        if not (emp.is_admin or _ORGANISATION_PICKERS & set(emp.permissions or [])):
+            raise AppError(403, "auth.permissions_any", needed=", ".join(sorted(_ORGANISATION_PICKERS)))
+        unit_ids = None
+    else:
+        unit_ids = emp.assigned_unit_ids
+    return search_employees(
+        db, organisation_id=emp.organisation_id, unit_ids=unit_ids, search=search, limit=limit
+    )
 
 
 @router.get("/customers", response_model=list[CustomerLookup])
@@ -40,6 +57,8 @@ def customers_lookup(
 @router.get("/units", response_model=list[UnitLookup])
 def units_lookup(
     search: Optional[str] = Query(default=None),
+    # e.g. "branch"
+    type: Optional[str] = Query(default=None, max_length=64),
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     emp: EmployeePrincipal = Depends(current_employee),
@@ -49,6 +68,7 @@ def units_lookup(
         allowed_ids=None if emp.is_admin else emp.assigned_unit_ids,
         organisation_id=emp.organisation_id,
         search=search,
+        type=type,
         limit=limit,
     )
 

@@ -1,6 +1,6 @@
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.orm import Session, joinedload
 
 from .model import Employee
@@ -24,10 +24,90 @@ def get_employee_by_username(db: Session, username: str) -> Optional[Employee]:
     ).scalar_one_or_none()
 
 
-def get_employee_by_external_id(db: Session, external_id: str) -> Optional[Employee]:
+def get_employee_by_external_id(db: Session, external_id: str, organisation_id: int) -> Optional[Employee]:
+    """External ids are unique per organisation, so only its own are looked at."""
     return db.execute(
-        select(Employee).where(Employee.external_id == external_id)
+        select(Employee).where(
+            Employee.external_id == external_id, Employee.organisation_id == organisation_id
+        )
     ).scalar_one_or_none()
+
+
+def employees_by_emails(db: Session, emails: list[str]) -> dict[str, Employee]:
+    """Employees with these emails (lowercased keys), in any organisation:
+    an email is a sign-in, so it is unique across the platform."""
+    wanted = sorted({e.strip().lower() for e in emails if e})
+    if not wanted:
+        return {}
+    rows = db.execute(select(Employee).where(func.lower(Employee.email).in_(wanted))).scalars().all()
+    return {r.email.lower(): r for r in rows}
+
+
+def employees_by_usernames(db: Session, usernames: list[str]) -> dict[str, Employee]:
+    wanted = sorted({u for u in usernames if u})
+    if not wanted:
+        return {}
+    rows = db.execute(select(Employee).where(Employee.username.in_(wanted))).scalars().all()
+    return {r.username: r for r in rows}
+
+
+def employees_by_external_ids(db: Session, *, organisation_id: int, external_ids: list[str]) -> dict[str, Employee]:
+    wanted = sorted({x for x in external_ids if x})
+    if not wanted:
+        return {}
+    rows = db.execute(
+        select(Employee).where(Employee.organisation_id == organisation_id, Employee.external_id.in_(wanted))
+    ).scalars().all()
+    return {r.external_id: r for r in rows}
+
+
+# deeper than any real organisation; also ends the walk if managers form a loop
+MAX_CHAIN_DEPTH = 50
+
+
+def management_chain_ids(db: Session, employee_id: int, organisation_id: int) -> list[int]:
+    """The employee's manager, their manager and so on up, nearest first.
+    Stays inside the organisation and stops at a loop."""
+    base = (
+        select(Employee.manager_id.label("id"), literal(1).label("depth"))
+        .where(Employee.id == employee_id, Employee.organisation_id == organisation_id)
+        .cte(name="chain", recursive=True)
+    )
+    chain = base.union_all(
+        select(Employee.manager_id, base.c.depth + 1)
+        .join(base, Employee.id == base.c.id)
+        .where(Employee.organisation_id == organisation_id, base.c.depth < MAX_CHAIN_DEPTH)
+    )
+    rows = db.execute(
+        select(chain.c.id).where(chain.c.id.is_not(None)).order_by(chain.c.depth)
+    ).scalars().all()
+    seen: list[int] = []
+    for manager_id in rows:
+        if manager_id in seen or manager_id == employee_id:
+            break  # a loop: everything after repeats
+        seen.append(manager_id)
+    return seen
+
+
+def get_employees_in_organisation(db: Session, ids: list[int], organisation_id: int) -> list[Employee]:
+    if not ids:
+        return []
+    rows = db.execute(
+        select(Employee)
+        .options(joinedload(Employee.unit))
+        .where(Employee.id.in_(ids), Employee.organisation_id == organisation_id)
+    ).scalars().all()
+    by_id = {r.id: r for r in rows}
+    return [by_id[i] for i in ids if i in by_id]
+
+
+def direct_reports(db: Session, manager_id: int, organisation_id: int) -> list[Employee]:
+    return list(db.execute(
+        select(Employee)
+        .options(joinedload(Employee.unit))
+        .where(Employee.manager_id == manager_id, Employee.organisation_id == organisation_id)
+        .order_by(Employee.first_name, Employee.last_name)
+    ).scalars().all())
 
 
 def list_employees(
@@ -44,7 +124,7 @@ def list_employees(
     else:
         return []
     stmt = (
-        stmt.options(joinedload(Employee.role), joinedload(Employee.unit))
+        stmt.options(joinedload(Employee.role), joinedload(Employee.unit), joinedload(Employee.manager))
         .order_by(Employee.last_name, Employee.first_name)
         .limit(limit)
         .offset(offset)

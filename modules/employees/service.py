@@ -1,3 +1,6 @@
+from typing import Optional
+
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.errors import AppError
@@ -12,13 +15,30 @@ from .dto import EmployeeCreate, EmployeeUpdate
 from .model import Employee
 
 
-def _ensure_links_in_organisation(db: Session, data: dict, organisation_id: int) -> None:
+def ensure_manager_allowed(
+    db: Session, manager_id: int, organisation_id: int, employee_id: Optional[int] = None
+) -> None:
+    """The manager is an employee of the organisation, and not the employee
+    themselves or anyone who reports to them (directly or further down):
+    reporting lines can't go round in a loop."""
+    manager = repository.get_employee(db, manager_id)
+    if manager is None or manager.organisation_id != organisation_id:
+        raise AppError(404, "employees.manager_not_found")
+    if employee_id is None:
+        return
+    if manager_id == employee_id:
+        raise AppError(400, "employees.own_manager")
+    if employee_id in repository.management_chain_ids(db, manager_id, organisation_id):
+        raise AppError(400, "employees.manager_loop")
+
+
+def _ensure_links_in_organisation(
+    db: Session, data: dict, organisation_id: int, employee_id: Optional[int] = None
+) -> None:
     """Ids from the client that point at other rows must be the caller's
     organisation's: the manager, and any extra assigned units."""
     if data.get("manager_id") is not None:
-        manager = repository.get_employee(db, data["manager_id"])
-        if manager is None or manager.organisation_id != organisation_id:
-            raise AppError(404, "employees.manager_not_found")
+        ensure_manager_allowed(db, data["manager_id"], organisation_id, employee_id)
     wanted = list(dict.fromkeys(data.get("assigned_units") or []))
     found = units_repository.unit_ids_in_organisation(db, wanted, organisation_id)
     for unit_id in wanted:  # the first missing one, in the order sent
@@ -100,7 +120,9 @@ def create_employee(
         raise AppError(409, "employees.email_in_use")
     if repository.get_employee_by_username(db, payload.username) is not None:
         raise AppError(409, "employees.username_in_use")
-    if payload.external_id and repository.get_employee_by_external_id(db, payload.external_id) is not None:
+    if payload.external_id and repository.get_employee_by_external_id(
+        db, payload.external_id, organisation_id
+    ) is not None:
         raise AppError(409, "employees.external_id_in_use")
     if payload.role_id is not None:
         _ensure_may_grant_role(db, payload.role_id, actor)
@@ -155,14 +177,14 @@ def update_employee(
         if existing is not None and existing.id != employee_id:
             raise AppError(409, "employees.username_in_use")
     if "external_id" in data and data["external_id"]:
-        existing = repository.get_employee_by_external_id(db, data["external_id"])
+        existing = repository.get_employee_by_external_id(db, data["external_id"], organisation_id)
         if existing is not None and existing.id != employee_id:
             raise AppError(409, "employees.external_id_in_use")
     if "unit_id" in data and data["unit_id"] not in assigned_unit_ids:
         raise AppError(403, "employees.unit_not_assigned")
     if data.get("role_id") is not None and data["role_id"] != employee.role_id:
         _ensure_may_grant_role(db, data["role_id"], actor)
-    _ensure_links_in_organisation(db, data, organisation_id)
+    _ensure_links_in_organisation(db, data, organisation_id, employee_id=employee.id)
     before = audit.snapshot(employee)
     repository.update_employee(db, employee, data=data)
     audit.record_changes(db, employee, before)
@@ -173,6 +195,32 @@ def update_employee(
 def delete_employee(db: Session, *, employee_id: int, actor: EmployeePrincipal) -> None:
     employee = _ensure_employee(db, employee_id, actor.organisation_id, actor.assigned_unit_ids)
     _ensure_may_edit(db, employee, actor)
+    # rolled back with the delete if the employee is still in use
     audit.record_deleted(db, employee)
     repository.delete_employee(db, employee)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # responses, assignments, forms they made or role changes still point at them
+        db.rollback()
+        raise AppError(409, "employees.in_use")
+
+
+def direct_reports(
+    db: Session, employee_id: int, organisation_id: int, assigned_unit_ids: list[int]
+) -> list[Employee]:
+    """The people whose manager the employee is (T2.5.3)."""
+    _ensure_employee(db, employee_id, organisation_id, assigned_unit_ids)
+    return repository.direct_reports(db, employee_id, organisation_id)
+
+
+def management_chain(
+    db: Session, employee_id: int, organisation_id: int, assigned_unit_ids: Optional[list[int]] = None
+) -> list[Employee]:
+    """The employee's manager, theirs and so on up, nearest first (T2.5.3).
+    With assigned_unit_ids the caller must be able to see the employee;
+    without, it's for the app itself (approvals, escalations)."""
+    if assigned_unit_ids is not None:
+        _ensure_employee(db, employee_id, organisation_id, assigned_unit_ids)
+    ids = repository.management_chain_ids(db, employee_id, organisation_id)
+    return repository.get_employees_in_organisation(db, ids, organisation_id)

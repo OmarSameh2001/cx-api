@@ -34,6 +34,7 @@ from modules.forms.service import as_answered, published
 from modules.results import service as results_service
 
 from . import repository
+from . import subject as subjects
 from .answer_rules import NOT_APPLICABLE, as_number, is_incomplete, validate_answer_values
 from .dto import (
     GradingUpdate,
@@ -102,6 +103,9 @@ def emit_submission_event(
             "attempt_number": submission.attempt_number,
             "status": submission.status,
             "score": submission.score,
+            # who and which branch it is about (T2.5.1): workflows route on these
+            "subject_employee_id": submission.subject_employee_id,
+            "subject_unit_id": submission.subject_unit_id,
         },
     )
 
@@ -577,8 +581,11 @@ def rebuild_results(
 
 
 def counted_unit(db: Session, submission: Submission) -> Optional[int]:
-    """The unit a finished submission's answers count under: the respondent's
-    unit, or (anonymous and public ones) the unit its rows already have."""
+    """The unit a finished submission's answers count under: the branch it
+    is about (T2.5.1), else the respondent's unit, else (anonymous and public
+    ones) the unit its rows already have."""
+    if submission.subject_unit_id is not None:
+        return submission.subject_unit_id
     if submission.employee is not None:
         return submission.employee.unit_id
     return results_service.unit_of(db, submission.id)
@@ -758,7 +765,8 @@ def prefilled(form, view, token: Optional[str], *, code: str) -> Optional[behavi
 
 
 def start_submission(
-    db: Session, *, form_id: int, principal: Principal, prefill: Optional[str] = None
+    db: Session, *, form_id: int, principal: Principal, prefill: Optional[str] = None,
+    subject_employee_id: Optional[int] = None, subject_unit_id: Optional[int] = None,
 ) -> Submission:
     form = forms_repository.get_form(db, form_id)
     if form is None:
@@ -791,6 +799,10 @@ def start_submission(
 
     attempt_number = _ensure_attempt_quota(db, form, principal, respondent_key=key)
     filled = prefilled(form, view, prefill, code="submissions.prefill_invalid")
+    # a signed link's subject wins over a pick (T2.5.1)
+    about = subjects.from_link(db, form, filled)
+    if about.empty and (subject_employee_id is not None or subject_unit_id is not None):
+        about = subjects.picked(db, form, employee_id=subject_employee_id, unit_id=subject_unit_id)
 
     expires_at: Optional[datetime] = None
     if form.type == "exam" and form.time_limit_minutes:
@@ -809,6 +821,9 @@ def start_submission(
         answers=filled.answers if filled else None,
         # the order this attempt is shown, kept for the attempt (T2.2.9)
         question_order=behaviour.shuffled_order(view, behaviour.new_seed()),
+        subject_employee_id=about.employee_id,
+        subject_unit_id=about.unit_id,
+        subject_source=about.source,
     )
 
 
@@ -818,6 +833,7 @@ def save_draft(
     submission_id: int,
     answers: dict[str, Any],
     principal: Principal,
+    subject: Optional[Any] = None,
 ) -> Submission:
     submission = _load(db, submission_id, principal)
     _ensure_owner(submission, principal)
@@ -832,10 +848,62 @@ def save_draft(
     validate_answer_values(form, incoming, draft=True)
     merged = dict(submission.answers or {})
     merged.update(incoming)
+    if subject is not None:
+        change_subject(db, submission, employee_id=subject.employee_id, unit_id=subject.unit_id)
     merged, used = resolve_file_answers(db, form, merged, actor=principal, submission_id=submission.id)
     attach_answer_files(db, submission, used, form)
     submission.answers = merged
     return repository.save(db, submission)
+
+
+def change_subject(
+    db: Session, submission: Submission, *, employee_id: Optional[int], unit_id: Optional[int]
+) -> None:
+    """A draft's picked subject, replaced (T2.5.1). One a signed link set stays."""
+    if submission.subject_source == subjects.LINK:
+        raise AppError(409, "submissions.subject_locked")
+    subjects.apply(submission, subjects.picked(db, submission.form, employee_id=employee_id, unit_id=unit_id))
+
+
+def subject_options(
+    db: Session, *, submission_id: int, principal: Principal, kind: str,
+    search: Optional[str], limit: int,
+) -> list[dict[str, Any]]:
+    """Who or which units the respondent of this draft may pick (T2.5.1):
+    active ones of the form's organisation, and only what the form asks."""
+    submission = _load(db, submission_id, principal)
+    _ensure_owner(submission, principal)
+    _ensure_in_progress(submission)
+    employee_mode, unit_mode = subjects.modes(submission.form)
+    if (employee_mode if kind == "employee" else unit_mode) == "off":
+        raise AppError(422, "submissions.subject_not_asked")
+    org = submission.form.organisation_id
+    if kind == "employee":
+        from modules.shared.lookup.employee_lookup import search_employees
+
+        rows = search_employees(db, organisation_id=org, unit_ids=None, search=search, limit=limit)
+        return [{"id": r.id, "name": r.name, "detail": r.unit_name} for r in rows]
+    from modules.shared.lookup.unit_lookup import search_units
+
+    rows = search_units(db, allowed_ids=None, organisation_id=org, search=search, limit=limit)
+    return [{"id": r.id, "name": r.name, "detail": r.type} for r in rows]
+
+
+def respondent_subject(submission: Submission):
+    """What the respondent sees about the subject, or None when the form
+    neither asks nor has one."""
+    from .dto import RespondentSubject
+
+    employee_mode, unit_mode = subjects.modes(submission.form)
+    if (employee_mode, unit_mode) == ("off", "off") and submission.subject_source is None:
+        return None
+    named = subjects.names(submission)
+    return RespondentSubject(
+        employee=employee_mode, unit=unit_mode,
+        employee_id=submission.subject_employee_id, unit_id=submission.subject_unit_id,
+        employee_name=named["subject_employee_name"], unit_name=named["subject_unit_name"],
+        locked=submission.subject_source == subjects.LINK,
+    )
 
 
 def submit_submission(
@@ -865,6 +933,7 @@ def submit_submission(
     submission.answers = final_answers
     validate_answer_values(form, final_answers)
     _validate_required(form, final_answers, path)
+    subjects.ensure_complete(submission.form, submission, prefix="submissions")
     # files on skipped branches and hidden questions were pruned above, so
     # they are released here
     final_answers, used = resolve_file_answers(db, form, final_answers, actor=principal, submission_id=submission.id)
@@ -876,7 +945,7 @@ def submit_submission(
     submission.status = "late" if is_late else "submitted"
     submission.submitted_at = now
     record_results(db, submission, form, grade_path(form, final_answers, path),
-                   unit_id=_unit_of(principal))
+                   unit_id=submission.subject_unit_id or _unit_of(principal))
     emit_finalized_events(db, submission, form)
     return repository.save(db, submission)
 
@@ -989,6 +1058,10 @@ def serialize_read(submission: Submission, *, principal: Principal) -> Submissio
 
     read = SubmissionRead.model_validate(submission)
     read.submitter_name = _submitter_name(submission)
+    read.form_name = form.name if form is not None else None
+    named = subjects.names(submission)
+    read.subject_employee_name = named["subject_employee_name"]
+    read.subject_unit_name = named["subject_unit_name"]
     read.anonymous = is_anonymous_row(submission)
     if not revealed:
         read.score = None

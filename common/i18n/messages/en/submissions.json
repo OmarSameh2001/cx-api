@@ -28,5 +28,9 @@
   "not_scored": "This form isn't scored",
   "legacy_score": "This response keeps a score from older scoring rules, so it can't be graded again",
   "grade_unknown_question": "Question {id} isn't graded on this form",
-  "grade_points_too_high": "Question {id} is worth at most {max} points"
+  "grade_points_too_high": "Question {id} is worth at most {max} points",
+  "subject_not_asked": "This form doesn't ask who or which branch the response is about",
+  "subject_not_found": "That employee or branch isn't available to pick",
+  "subject_required": "Choose who or which branch this response is about before submitting",
+  "subject_locked": "The link this response came from sets who and which branch it's about"
 }

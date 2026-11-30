@@ -49,6 +49,8 @@ class EmployeeSummary(BaseModel):
     role_name: Optional[str] = None
     unit_id: Optional[int]
     unit_name: Optional[str] = None
+    manager_id: Optional[int] = None
+    manager_name: Optional[str] = None
     organisation_id: int
     assigned_units: list[int] = []
 
@@ -71,3 +73,14 @@ class EmployeeRead(BaseModel):
     organisation_id: int
     role_id: Optional[int]
     assigned_units: list[int] = []
+
+
+class EmployeeBrief(BaseModel):
+    """Someone in a reporting line (T2.5.3): enough to show and pick them."""
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    first_name: str
+    last_name: str
+    is_active: bool
+    unit_id: Optional[int]
+    unit_name: Optional[str] = None

@@ -318,7 +318,7 @@ def _refs_wanted(rows: list[AuditEvent]) -> dict[str, set[int]]:
 # their names (looked up when read, within the reader's organisation).
 REFS: dict[str, dict[str, str]] = {
     "employee": {"role_id": "role", "unit_id": "unit", "manager_id": "employee", "assigned_units": "unit"},
-    "unit": {"parent_unit_id": "unit"},
+    "unit": {"parent_unit_id": "unit", "head_employee_id": "employee"},
     "form": {"assigned_to_units": "unit"},
 }
 

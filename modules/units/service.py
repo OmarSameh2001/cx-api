@@ -30,9 +30,23 @@ def _ensure_unit(db: Session, unit_id: int, organisation_id: int) -> Unit:
     return unit
 
 
-def list_units(db: Session, *, organisation_id: int, limit: int, offset: int) -> tuple[list[Unit], int]:
-    items = repository.list_units(db, organisation_id=organisation_id, limit=limit, offset=offset)
-    total = repository.count_units(db, organisation_id=organisation_id)
+def _ensure_head_in_organisation(db: Session, head_employee_id: Optional[int], organisation_id: int) -> None:
+    """A unit's head is an employee of the same organisation (any unit: a
+    regional manager can head a branch below their own unit)."""
+    if head_employee_id is None:
+        return
+    from modules.employees import repository as employees_repository
+
+    head = employees_repository.get_employee(db, head_employee_id)
+    if head is None or head.organisation_id != organisation_id:
+        raise AppError(404, "units.head_not_found")
+
+
+def list_units(
+    db: Session, *, organisation_id: int, type: Optional[str] = None, limit: int, offset: int
+) -> tuple[list[Unit], int]:
+    items = repository.list_units(db, organisation_id=organisation_id, type=type, limit=limit, offset=offset)
+    total = repository.count_units(db, organisation_id=organisation_id, type=type)
     return items, total
 
 
@@ -42,13 +56,14 @@ def get_unit(db: Session, unit_id: int, organisation_id: int) -> Unit:
 
 def create_unit(db: Session, *, payload: UnitCreate, organisation_id: int) -> Unit:
     if payload.external_id:
-        existing = repository.get_unit_by_external_id(db, payload.external_id)
+        existing = repository.get_unit_by_external_id(db, payload.external_id, organisation_id)
         if existing:
-            raise AppError(409, "employees.external_id_in_use")
+            raise AppError(409, "units.external_id_in_use")
     if payload.parent_unit_id is not None:
         parent = repository.get_unit(db, payload.parent_unit_id)
         if parent is None or parent.organisation_id != organisation_id:
             raise AppError(400, "units.parent_not_found")
+    _ensure_head_in_organisation(db, payload.head_employee_id, organisation_id)
     unit = repository.create_unit(
         db,
         name=payload.name,
@@ -58,6 +73,7 @@ def create_unit(db: Session, *, payload: UnitCreate, organisation_id: int) -> Un
         organisation_id=organisation_id,
         parent_unit_id=payload.parent_unit_id,
         external_id=payload.external_id,
+        head_employee_id=payload.head_employee_id,
     )
     audit.record_created(db, unit)
     db.commit()
@@ -70,9 +86,11 @@ def update_unit(db: Session, unit_id: int, organisation_id: int, *, payload: Uni
     if not data:
         return unit
     if "external_id" in data and data["external_id"]:
-        existing = repository.get_unit_by_external_id(db, data["external_id"])
+        existing = repository.get_unit_by_external_id(db, data["external_id"], organisation_id)
         if existing and existing.id != unit_id:
-            raise AppError(409, "employees.external_id_in_use")
+            raise AppError(409, "units.external_id_in_use")
+    if data.get("head_employee_id") is not None:
+        _ensure_head_in_organisation(db, data["head_employee_id"], organisation_id)
     if "parent_unit_id" in data and data["parent_unit_id"] is not None:
         parent = repository.get_unit(db, data["parent_unit_id"])
         if parent is None or parent.organisation_id != organisation_id:
@@ -96,6 +114,6 @@ def delete_unit(db: Session, unit_id: int, organisation_id: int) -> None:
     try:
         db.commit()
     except IntegrityError:
-        # employees, assignments or child units still point at it
+        # employees, assignments, child units or responses about it still point at it
         db.rollback()
         raise AppError(409, "units.in_use")

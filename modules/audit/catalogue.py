@@ -72,6 +72,11 @@ ACTIONS: dict[str, Action] = {
     "unit.created": Action(S.INFO, "Unit added"),
     "unit.updated": Action(S.INFO, "Unit changed"),
     "unit.deleted": Action(S.NOTICE, "Unit removed"),
+    "customer.created": Action(S.INFO, "Customer added"),
+    "customer.updated": Action(S.INFO, "Customer changed"),
+    "customer.deleted": Action(S.NOTICE, "Customer removed"),
+    # an Excel import of employees, units or customers (T2.5.5, T2.5.6)
+    "import.completed": Action(S.NOTICE, "Spreadsheet imported"),
     "organisation.created": Action(S.NOTICE, "Organisation created"),
     "organisation.updated": Action(S.NOTICE, "Organisation changed"),
     "organisation.deleted": Action(S.CRITICAL, "Organisation deleted"),
@@ -92,6 +97,9 @@ ACTIONS: dict[str, Action] = {
     "form.results_revealed": Action(S.NOTICE, "Results revealed to respondents"),
     # a signed link with hidden values (who or which branch a response is about)
     "form.prefill_link_created": Action(S.NOTICE, "Prefilled link created"),
+    # customers asked to answer a form through personal links (T2.5.7)
+    "form.customers_assigned": Action(S.INFO, "Form assigned to customers"),
+    "form.customer_assignment_removed": Action(S.INFO, "Customer's form assignment removed"),
     # --- submissions -----------------------------------------------------------
     "submission.edited": Action(S.INFO, "Response changed after submitting"),
     "submission.score_changed": Action(S.WARNING, "Score changed by a regrade"),
@@ -145,11 +153,18 @@ TRACKED: dict[str, Tracked] = {
         escalate={"role_id": S.WARNING, "is_active": S.NOTICE, "is_platform_admin": S.CRITICAL},
     ),
     "Unit": Tracked(
-        "unit", fields=("name", "type", "parent_unit_id", "is_active", "external_id", "contact_info"),
+        "unit",
+        fields=("name", "type", "parent_unit_id", "head_employee_id", "is_active", "external_id", "contact_info"),
         # a branch's contact details may be a person's phone or email
         hidden=frozenset({"contact_info"}),
         escalate={"parent_unit_id": S.NOTICE},
         title_attr="name",
+    ),
+    # every field is personal data: only which ones changed is recorded
+    "Customer": Tracked(
+        "customer",
+        fields=("first_name", "last_name", "email", "phone", "external_id"),
+        hidden=frozenset({"first_name", "last_name", "email", "phone", "external_id"}),
     ),
     "Organisation": Tracked(
         "organisation",

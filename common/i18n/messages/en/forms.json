@@ -82,5 +82,7 @@
   "grade_bands_same_start": "grade bands must start at different scores",
   "grade_bands_same_label": "grade band labels must be different",
   "section_pass_mark_twice": "a section can have only one pass mark",
-  "negative_weight": "score_weight can't be negative"
+  "negative_weight": "score_weight can't be negative",
+  "subject_employee_not_found": "That employee isn't in this organisation",
+  "subject_unit_not_found": "That unit isn't in this organisation"
 }

@@ -20,12 +20,16 @@ router = APIRouter(prefix="/units", tags=["units"])
 def list_units(
     # optional: defaults to the caller's own; another org is platform admins only
     organisation_id: Optional[int] = Query(default=None),
+    # e.g. "branch": only units of that type
+    type: Optional[str] = Query(default=None, max_length=64),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.list_units(db, viewer=employee, organisation_id=organisation_id, limit=limit, offset=offset)
+    return controller.list_units(
+        db, viewer=employee, organisation_id=organisation_id, type=type, limit=limit, offset=offset
+    )
 
 
 @router.post("", response_model=UnitRead, status_code=status.HTTP_201_CREATED)

@@ -175,6 +175,22 @@ def test_a_non_admin_cannot_delete_an_admin(client, staff):
     assert res.status_code == 403 and _code(res) == "employees.admin_admin_only"
 
 
+def test_an_employee_in_use_is_refused(client, db, staff, monkeypatch):
+    def refuse():
+        raise IntegrityError("delete", {}, Exception("still referenced"))
+
+    monkeypatch.setattr(db, "commit", refuse)
+    res = client.delete("/employees/5", headers=_editor())
+    assert res.status_code == 409 and _code(res) == "employees.in_use"
+    assert db.rollbacks == 1
+
+
+def test_another_organisations_employee_cannot_be_deleted(client, db, staff):
+    staff[5].organisation_id = 20
+    res = client.delete("/employees/5", headers=_editor())
+    assert res.status_code == 404 and db.deleted == []
+
+
 def test_the_admin_can_give_the_admin_role(client, db, staff):
     res = client.patch("/employees/5", json={"role_id": 1}, headers=_editor(is_admin=True))
     assert res.status_code == 200, res.text

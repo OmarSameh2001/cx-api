@@ -5,6 +5,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from modules.auth import repository as auth_repo
 from modules.auth.service import _build_employee_claims
@@ -84,12 +85,51 @@ def test_only_platform_admin_creates_or_deletes_organisations(client, orgs, db, 
     assert db.commits == 0 and db.deleted == []
 
 
-def test_platform_admin_deletes_an_organisation(client, orgs, db, monkeypatch):
+EMPTY = {"employees": 0, "units": 0, "customers": 0, "forms": 0, "tenants": 0}
+
+
+@pytest.fixture
+def deleting(monkeypatch):
     from modules.files import service as files
 
+    seen = SimpleNamespace(contents=dict(EMPTY), locked=[], counted=[], stored_deleted=[])
+    monkeypatch.setattr(orgs_repo, "lock_organisation", lambda db, oid: seen.locked.append(oid))
+    monkeypatch.setattr(orgs_repo, "contents", lambda db, oid: seen.counted.append(oid) or seen.contents)
     monkeypatch.setattr(files.repository, "files_of_organisations", lambda db, ids: [])
+    monkeypatch.setattr(files, "delete_stored_objects", seen.stored_deleted.append)
+    return seen
+
+
+def test_platform_admin_deletes_an_empty_organisation(client, orgs, db, deleting):
     assert client.delete("/organisations/20", headers=platform()).status_code == 204
     assert db.deleted == [ORGS[20]]
+    assert deleting.locked == deleting.counted == [20]
+
+
+@pytest.mark.parametrize("kind", list(EMPTY))
+def test_an_organisation_that_is_not_empty_is_refused_with_the_reason(client, orgs, db, deleting, kind):
+    deleting.contents[kind] = 3
+    res = client.delete("/organisations/20", headers=platform())
+    assert res.status_code == 409 and res.json()["error"] == "organisations.not_empty"
+    assert f"{kind}: 3" in res.json()["detail"].lower()
+    assert db.deleted == [] and db.commits == 0 and db.added == []
+    assert deleting.stored_deleted == []
+
+
+def test_the_reason_is_in_the_callers_language(client, orgs, deleting):
+    deleting.contents["units"] = 2
+    res = client.delete("/organisations/20", headers={**platform(), "Accept-Language": "ar"})
+    assert res.status_code == 409 and "الوحدات: 2" in res.json()["detail"]
+
+
+def test_a_delete_the_database_refuses_keeps_the_files(client, orgs, db, deleting, monkeypatch):
+    def refuse():
+        raise IntegrityError("delete", {}, Exception("still referenced"))
+
+    monkeypatch.setattr(db, "commit", refuse)
+    res = client.delete("/organisations/20", headers=platform())
+    assert res.status_code == 409 and res.json()["error"] == "organisations.in_use"
+    assert db.rollbacks == 1 and deleting.stored_deleted == []
 
 
 def test_org_admin_edits_own_organisation(client, orgs, db):

@@ -34,22 +34,41 @@ def unit_ids_in_organisation(db: Session, unit_ids: list[int], organisation_id: 
     return set(db.execute(stmt).scalars().all())
 
 
-def get_unit_by_external_id(db: Session, external_id: str) -> Optional[Unit]:
+def get_unit_by_external_id(db: Session, external_id: str, organisation_id: int) -> Optional[Unit]:
+    """External ids are unique per organisation, so only its own are looked at."""
     return db.execute(
-        select(Unit).where(Unit.external_id == external_id)
+        select(Unit).where(Unit.external_id == external_id, Unit.organisation_id == organisation_id)
     ).scalar_one_or_none()
+
+
+def units_by_external_ids(db: Session, *, organisation_id: int, external_ids: list[str]) -> dict[str, Unit]:
+    """The organisation's units with these external ids, by external id."""
+    if not external_ids:
+        return {}
+    rows = db.execute(
+        select(Unit).where(Unit.organisation_id == organisation_id, Unit.external_id.in_(external_ids))
+    ).scalars().all()
+    return {u.external_id: u for u in rows}
+
+
+def all_units(db: Session, *, organisation_id: int) -> list[Unit]:
+    """Every unit of the organisation (imports check parents against them)."""
+    return list(db.execute(select(Unit).where(Unit.organisation_id == organisation_id)).scalars().all())
 
 
 def list_units(
     db: Session,
     *,
     organisation_id: int,
+    type: Optional[str] = None,
     limit: int = 200,
     offset: int = 0,
 ) -> list[Unit]:
+    stmt = select(Unit).where(Unit.organisation_id == organisation_id)
+    if type is not None:
+        stmt = stmt.where(Unit.type == type)
     stmt = (
-        select(Unit)
-        .where(Unit.organisation_id == organisation_id)
+        stmt
         .order_by(Unit.name)
         .limit(limit)
         .offset(offset)
@@ -57,10 +76,11 @@ def list_units(
     return list(db.execute(stmt).scalars().all())
 
 
-def count_units(db: Session, *, organisation_id: int) -> int:
-    return db.execute(
-        select(func.count()).select_from(Unit).where(Unit.organisation_id == organisation_id)
-    ).scalar_one()
+def count_units(db: Session, *, organisation_id: int, type: Optional[str] = None) -> int:
+    stmt = select(func.count()).select_from(Unit).where(Unit.organisation_id == organisation_id)
+    if type is not None:
+        stmt = stmt.where(Unit.type == type)
+    return db.execute(stmt).scalar_one()
 
 
 def create_unit(
@@ -73,6 +93,7 @@ def create_unit(
     is_active: bool = True,
     parent_unit_id: Optional[int] = None,
     external_id: Optional[str] = None,
+    head_employee_id: Optional[int] = None,
 ) -> Unit:
     unit = Unit(
         name=name,
@@ -82,6 +103,7 @@ def create_unit(
         organisation_id=organisation_id,
         parent_unit_id=parent_unit_id,
         external_id=external_id,
+        head_employee_id=head_employee_id,
     )
     db.add(unit)
     db.flush()

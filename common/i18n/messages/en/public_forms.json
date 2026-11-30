@@ -15,5 +15,7 @@
   "response_not_found": "This link to change your response is invalid",
   "draft_expired": "This saved draft has expired",
   "draft_finished": "This draft was already submitted",
-  "resume_off": "This form can't be saved to finish later"
+  "resume_off": "This form can't be saved to finish later",
+  "subject_required": "This form needs a link that says which branch or employee it's about. Ask for the right link or QR code.",
+  "invite_invalid": "This personal link isn't valid any more. Ask for a new one."
 }

@@ -20,6 +20,7 @@ from .dto import (
     SubmissionFinalize,
     SubmissionRead,
     SubmissionStartRequest,
+    SubjectOption,
 )
 
 
@@ -91,14 +92,25 @@ def get_respondent_form(
         "media": forms_service.media_for(db, form),
         "show_progress": settings.show_progress,
         "anonymous": behaviour.is_anonymous(form),
+        "subject": service.respondent_subject(submission),
     })
+
+
+def subject_options(
+    db: Session, submission_id: int, principal: Principal, *, kind: str, search: Optional[str], limit: int,
+) -> list[SubjectOption]:
+    rows = service.subject_options(
+        db, submission_id=submission_id, principal=principal, kind=kind, search=search, limit=limit,
+    )
+    return [SubjectOption(**r) for r in rows]
 
 
 def start_submission(
     db: Session, payload: SubmissionStartRequest, principal: Principal
 ) -> SubmissionRead:
     submission = service.start_submission(
-        db, form_id=payload.form_id, principal=principal, prefill=payload.prefill
+        db, form_id=payload.form_id, principal=principal, prefill=payload.prefill,
+        subject_employee_id=payload.subject_employee_id, subject_unit_id=payload.subject_unit_id,
     )
     return service.serialize_read(submission, principal=principal)
 
@@ -114,6 +126,7 @@ def save_draft(
         submission_id=submission_id,
         answers=payload.answers,
         principal=principal,
+        subject=payload.subject if "subject" in payload.model_fields_set else None,
     )
     return service.serialize_read(submission, principal=principal)
 

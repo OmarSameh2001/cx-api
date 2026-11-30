@@ -41,11 +41,15 @@ class Organisation(Base):
     subscription_plan: Mapped[Optional["SubscriptionPlan"]] = relationship(
         back_populates="organisations"
     )
+    # only an empty organisation can be deleted (organisations.not_empty); the
+    # ORM must not cut these loose first
     tenant: Mapped[Optional["Tenant"]] = relationship(
-        back_populates="organisation", uselist=False
+        back_populates="organisation", uselist=False, passive_deletes="all"
     )
-    units: Mapped[List["Unit"]] = relationship(back_populates="organisation")
-    employees: Mapped[List["Employee"]] = relationship(back_populates="organisation")
+    units: Mapped[List["Unit"]] = relationship(back_populates="organisation", passive_deletes="all")
+    employees: Mapped[List["Employee"]] = relationship(
+        back_populates="organisation", passive_deletes="all"
+    )
     # ORM cascade (not passive): it also removes each role's role_permissions,
     # whose FK to roles has no ON DELETE.
     roles: Mapped[List["Role"]] = relationship(

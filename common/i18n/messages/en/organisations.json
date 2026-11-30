@@ -2,5 +2,7 @@
   "not_found": "Organisation not found",
   "admin_only": "Only the organisation admin can edit the organisation",
   "platform_fields": "Only a platform admin can change: {changed}",
-  "bad_logo": "logo_file_id must be an uploaded logo of this organisation"
+  "bad_logo": "logo_file_id must be an uploaded logo of this organisation",
+  "in_use": "Other records still point at this organisation, so it can't be deleted",
+  "not_empty": "This organisation isn't empty, so it can't be deleted. Employees: {employees}, units: {units}, customers: {customers}, forms: {forms}, tenants: {tenants}"
 }

@@ -30,7 +30,20 @@ def test_employee_lookup_is_limited_to_the_callers_units(client, monkeypatch):
     seen = {}
     monkeypatch.setattr(lookup_route, "search_employees", lambda db, **kw: seen.update(kw) or [])
     client.get("/lookups/employees", headers=employee_token(organisation_id=10, assigned_unit_ids=[3]))
-    assert seen.get("parent_unit_ids") == [3]
+    assert seen.get("unit_ids") == [3]
+    assert seen.get("organisation_id") == 10
+
+
+def test_employee_lookup_across_the_organisation_needs_an_editor(client, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(lookup_route, "search_employees", lambda db, **kw: seen.update(kw) or [])
+    res = client.get("/lookups/employees?scope=organisation",
+                     headers=employee_token(organisation_id=10, assigned_unit_ids=[3], permissions=["forms:read"]))
+    assert res.status_code == 403
+    res = client.get("/lookups/employees?scope=organisation",
+                     headers=employee_token(organisation_id=10, assigned_unit_ids=[3], permissions=["employees:update"]))
+    assert res.status_code == 200
+    assert seen["unit_ids"] is None and seen["organisation_id"] == 10
 
 
 def test_unit_lookup_is_limited_to_the_callers_organisation(client, monkeypatch):

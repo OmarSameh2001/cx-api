@@ -1140,12 +1140,21 @@ def create_prefill_link(
     validate_answer_values(view, payload.answers, draft=True)
     if any(f.type == "file" and str(f.id) in payload.answers for f in view.fields):
         raise AppError(422, "forms.prefill_file_question")
+    from modules.submissions import subject as subjects
+
+    subjects.ensure_link_subject(
+        db, form.organisation_id,
+        employee_id=payload.subject_employee_id, unit_id=payload.subject_unit_id,
+    )
 
     expires_at = (
         datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days)
         if payload.expires_in_days else None
     )
-    token = behaviour.prefill_token(form.id, hidden=payload.hidden, answers=payload.answers, expires_at=expires_at)
+    token = behaviour.prefill_token(
+        form.id, hidden=payload.hidden, answers=payload.answers, expires_at=expires_at,
+        subject_employee_id=payload.subject_employee_id, subject_unit_id=payload.subject_unit_id,
+    )
     if len(token) > MAX_PREFILL_TOKEN_LENGTH:
         raise AppError(422, "forms.prefill_too_long")
     # the values may name people: only which keys were set is logged
@@ -1155,6 +1164,8 @@ def create_prefill_link(
             "hidden_keys": sorted(payload.hidden),
             "answers": len(payload.answers),
             "expires_at": expires_at.isoformat() if expires_at else None,
+            "subject_employee_id": payload.subject_employee_id,
+            "subject_unit_id": payload.subject_unit_id,
         },
     )
     db.commit()

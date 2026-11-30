@@ -19,8 +19,10 @@ from .dto import (
 )
 
 
-def get_form(db: Session, token: str, *, attempt: Optional[str], prefill: Optional[str]) -> PublicForm:
-    return service.public_form_read(db, token, attempt=attempt, prefill=prefill)
+def get_form(
+    db: Session, token: str, *, attempt: Optional[str], prefill: Optional[str], invite: Optional[str] = None,
+) -> PublicForm:
+    return service.public_form_read(db, token, attempt=attempt, prefill=prefill, invite=invite)
 
 
 def submit(db: Session, token: str, payload: PublicSubmitRequest, *, ip: Optional[str]) -> PublicSubmitResponse:

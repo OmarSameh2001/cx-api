@@ -609,6 +609,19 @@ class NotifySettings(BaseModel):
         return list(dict.fromkeys(v))
 
 
+SubjectMode = Literal["off", "optional", "required"]
+
+
+class SubjectSettings(BaseModel):
+    """Whether a response records the employee and the branch (unit) it is
+    about (T2.5.1). Signed prefilled links set them for anyone; with a mode
+    other than "off", signed-in respondents pick them. "required": a
+    response can't be handed in without one."""
+    model_config = ConfigDict(extra="forbid")
+    employee: SubjectMode = "off"
+    unit: SubjectMode = "off"
+
+
 class HiddenField(BaseModel):
     """A value a prefilled link carries and the response keeps (T2.2.7),
     e.g. the branch or the employee the response is about."""
@@ -642,6 +655,8 @@ class FormSettings(BaseModel):
     # public links ask for a CAPTCHA when the server has one set up (T2.2.6)
     captcha: bool = True
     hidden_fields: list[HiddenField] = Field(default_factory=list, max_length=MAX_HIDDEN_FIELDS)
+    # who and where a response is about (T2.5.1); None: neither is asked
+    subject: Optional[SubjectSettings] = None
     # questionnaires: who answered isn't stored (T2.2.8)
     anonymous: bool = False
     # a new order per attempt, kept for that attempt (T2.2.9)
@@ -1140,10 +1155,14 @@ class FormVersionDiff(BaseModel):
 
 class PrefillLinkCreate(BaseModel):
     """A signed link (T2.2.7): `hidden` values are kept with the response and
-    can't be changed; `answers` (by question id) are where the respondent starts."""
+    can't be changed; `answers` (by question id) are where the respondent starts.
+    `subject_*` say who and which branch the responses are about (T2.5.1),
+    e.g. a QR code at a branch desk; the respondent can't change them."""
     model_config = ConfigDict(extra="forbid")
     hidden: dict[str, Annotated[str, StringConstraints(max_length=500)]] = Field(default_factory=dict)
     answers: dict[str, Any] = Field(default_factory=dict)
+    subject_employee_id: Optional[int] = None
+    subject_unit_id: Optional[int] = None
     expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 

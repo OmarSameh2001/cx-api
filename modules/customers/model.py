@@ -35,7 +35,9 @@ class Customer(Base):
     profile_picture: Mapped[Optional[str]] = mapped_column(String(512))
 
     organisation: Mapped["Organisation"] = relationship(back_populates="customers")
-    submissions: Mapped[List["Submission"]] = relationship(back_populates="customer")
+    # left to the database: deleting a customer with responses is refused
+    # there (customers.in_use), never done by clearing their responses
+    submissions: Mapped[List["Submission"]] = relationship(back_populates="customer", passive_deletes="all")
 
 
 # One customer per email per organisation, case-insensitively (emails are

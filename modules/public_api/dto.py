@@ -35,6 +35,8 @@ class _Respondent(BaseModel):
     device_id: Optional[str] = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     # the CAPTCHA widget's answer (T2.2.6)
     captcha_token: Token = Field(default=None, max_length=4096)
+    # an assigned customer's personal link (T2.5.7): no details are asked for
+    invite: Token = Field(default=None, max_length=512)
 
 
 class PublicSubmitRequest(_Respondent):
@@ -81,6 +83,19 @@ class PublicFormField(BaseModel):
         return respondent_config(info.data.get("type"), v)
 
 
+class PublicSubject(BaseModel):
+    """Who and which branch the response will be about, from the link (T2.5.1)."""
+    employee_name: Optional[str] = None
+    unit_name: Optional[str] = None
+
+
+class PublicInvite(BaseModel):
+    """The customer a personal link is for (T2.5.7): enough to greet them."""
+    first_name: str
+    # they already answered through it
+    answered: bool = False
+
+
 class CaptchaWidget(BaseModel):
     provider: str
     site_key: str
@@ -119,6 +134,11 @@ class PublicForm(BaseModel):
     prefill_answers: dict[str, Any] = {}
     # its hidden values that the form's rules read (E2.3)
     hidden: dict[str, Any] = {}
+    # the link's subject (T2.5.1), and whether the form needs one it lacks
+    subject: Optional[PublicSubject] = None
+    subject_missing: bool = False
+    # a personal link's customer (T2.5.7)
+    invite: Optional[PublicInvite] = None
 
     @field_validator("theme", mode="before")
     @classmethod
