@@ -1044,6 +1044,8 @@ def list_assigned_to_me(
 
     from sqlalchemy import and_, or_
 
+    from modules.submissions.service import used_statuses
+
     from . import behaviour
 
     form_ids = [f.id for f in forms]
@@ -1087,6 +1089,14 @@ def list_assigned_to_me(
         if my_status and my_status_val != my_status:
             continue
 
+        counted = used_statuses(form)
+        used = sum(1 for s in subs if s.status in counted)
+        if my_status_val == "expired" and open_sub is not None and form.type == "exam":
+            used += 1  # out of time, not marked yet
+            open_sub = None
+        limit = behaviour.max_attempts(form)
+        state = behaviour.availability(form)
+        dates = behaviour.settings_of(form)
         items.append(
             {
                 "id": form.id,
@@ -1096,12 +1106,17 @@ def list_assigned_to_me(
                 "is_archived": form.is_archived,
                 "submitter_type": form.submitter_type or [],
                 "time_limit_minutes": form.time_limit_minutes,
-                "max_attempts": form.max_attempts,
+                "max_attempts": limit,
                 "results_revealed": form.results_revealed,
                 "created_at": form.created_at,
                 "created_by": form.created_by,
                 "my_status": my_status_val,
-                "attempts_used": len(finalized),
+                "attempts_used": used,
+                "availability": state,
+                "opens_at": dates.opens_at,
+                "closes_at": dates.closes_at,
+                "can_start": state == behaviour.OPEN
+                and (open_sub is not None or limit is None or used < limit),
             }
         )
 

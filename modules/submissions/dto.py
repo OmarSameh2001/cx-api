@@ -171,6 +171,11 @@ class SubmissionDetailField(BaseModel):
     grading: Optional[Literal["key", "points", "manual"]] = None
 
 
+class SubmissionDetailSection(BaseModel):
+    id: int
+    title: str
+
+
 class SubmissionContact(BaseModel):
     email: str
     first_name: str
@@ -197,6 +202,8 @@ class SubmissionDetail(SubmissionRead):
     # the caller may grade it by hand (PUT /submissions/{id}/grading)
     can_grade: bool = False
     fields: list[SubmissionDetailField] = []
+    # the form's sections in order, when the questions are shown
+    sections: list[SubmissionDetailSection] = []
     # links to the images the questions use, by file id
     media: dict[str, str] = {}
 
@@ -262,6 +269,11 @@ class RespondentForm(BaseModel):
     hidden: dict[str, Any] = {}
     # who and which branch the response is about, when the form asks (T2.5.1)
     subject: Optional[RespondentSubject] = None
+    # what was saved so far, or a prefilled link's starting answers (only the
+    # respondent gets this view)
+    answers: dict[str, Any] = {}
+    # how long a response can be changed after submitting, if at all
+    edit_window_minutes: Optional[int] = None
 
     @field_validator("theme", mode="before")
     @classmethod

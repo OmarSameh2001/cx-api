@@ -317,14 +317,18 @@ E2E_ISOLATION_ORGS = {"A": "E2E Isolation Org A", "B": "E2E Isolation Org B"}
 E2E_PASSWORD = "Password123!"
 
 
-def _e2e_isolation_remove(db) -> int:
+def _e2e_isolation_names(tag: str) -> dict[str, str]:
+    return {key: f"{name} {tag}".strip() for key, name in E2E_ISOLATION_ORGS.items()}
+
+
+def _e2e_isolation_remove(db, tag: str = "") -> int:
     ids = [
         r[0]
         for r in db.execute(
             text("SELECT id FROM organisations WHERE name IN :n").bindparams(
                 bindparam("n", expanding=True)
             ),
-            {"n": list(E2E_ISOLATION_ORGS.values())},
+            {"n": list(_e2e_isolation_names(tag).values())},
         )
     ]
     if not ids:
@@ -364,20 +368,24 @@ def _e2e_isolation_remove(db) -> int:
 
 @cli.command("e2e:isolation")
 @click.option("--remove", is_flag=True, help="Delete the two E2E organisations and their data.")
-def e2e_isolation(remove: bool):
+@click.option("--tag", default="", help="Letters and digits naming a pair of its own, so two suites can run at once.")
+def e2e_isolation(remove: bool, tag: str):
     """Create (or --remove) the two-organisation fixture for the isolation
     tests. Prints JSON: {"A": {...}, "B": {...}} with org id, unit id, email."""
     import json
 
+    if tag and not tag.isalnum():
+        raise click.BadParameter("letters and digits only", param_hint="--tag")
+    suffix = f"-{tag.lower()}" if tag else ""
     db = SessionLocal()
     try:
-        removed = _e2e_isolation_remove(db)
+        removed = _e2e_isolation_remove(db, tag)
         db.commit()
         if remove:
             click.echo(f"removed {removed} E2E isolation organisation(s)")
             return
         out = {}
-        for key, name in E2E_ISOLATION_ORGS.items():
+        for key, name in _e2e_isolation_names(tag).items():
             org = Organisation(name=name, industry="E2E")
             db.add(org)
             db.flush()
@@ -385,9 +393,9 @@ def e2e_isolation(remove: bool):
             unit = Unit(name=f"{key} HQ", type="company", organisation_id=org.id, is_active=True)
             db.add(unit)
             db.flush()
-            email = f"isolation-{key.lower()}@example.com"
+            email = f"isolation-{key.lower()}{suffix}@example.com"
             employee = Employee(
-                first_name="Iso", last_name=key, username=f"e2e_isolation_{key.lower()}",
+                first_name="Iso", last_name=key, username=f"e2e_isolation_{key.lower()}{suffix.replace('-', '_')}",
                 email=email, password=hash_password(E2E_PASSWORD), is_active=True,
                 organisation_id=org.id, unit_id=unit.id, role_id=roles["admin"].id,
             )

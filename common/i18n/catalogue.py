@@ -13,6 +13,7 @@ import json
 import re
 import string
 import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -86,6 +87,25 @@ class _Missing(dict):
         return ""
 
 
+@dataclass(frozen=True)
+class Phrase:
+    """A message used inside another one, as a parameter: it is said in the
+    language the outer message is said in."""
+    code: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+
+    def __str__(self) -> str:
+        return text(self.code, DEFAULT_LOCALE, self.params) or self.code
+
+
+def _filled(value: Any, locale: Optional[str]) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, Phrase):
+        return text(value.code, locale, value.params) or value.code
+    return value
+
+
 def text(code: str, locale: Optional[str] = None, params: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """The message in `locale` (English when it has none), filled in; None
     for an unknown code."""
@@ -94,7 +114,7 @@ def text(code: str, locale: Optional[str] = None, params: Optional[Mapping[str, 
     if template is None:
         return None
     try:
-        return template.format_map(_Missing({k: "" if v is None else v for k, v in (params or {}).items()}))
+        return template.format_map(_Missing({k: _filled(v, locale) for k, v in (params or {}).items()}))
     except (ValueError, IndexError):
         return template
 

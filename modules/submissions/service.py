@@ -26,6 +26,7 @@ from modules.forms.dto import (
     read_question_scoring,
     read_scoring,
     respondent_config,
+    split_choices,
 )
 from modules.forms.model import Form, FormField
 from modules.forms import logic
@@ -43,6 +44,7 @@ from .dto import (
     GradingUpdate,
     SubmissionDetail,
     SubmissionDetailField,
+    SubmissionDetailSection,
     SubmissionRead,
 )
 from .model import Submission
@@ -173,7 +175,8 @@ def resolve_keeping_stored(
         for k in kept:
             file = attached.get(stored[k]["file_id"])
             if file is None:
-                raise AppError(422, "submissions.answer_invalid", question=k, problem="names a file that is gone")
+                titles = {str(f.id): f.question for f in form.fields}
+                raise AppError(422, "submissions.answer_file_gone", question=titles.get(k) or k)
             out[k] = stored[k]
             used.append(file)
     return out, used
@@ -195,11 +198,11 @@ def attach_answer_files(db: Session, submission: Submission, used: list, form: F
             files.discard(db, file)
 
 
-def _normalize_multi(value: Any) -> set[str]:
+def _normalize_multi(value: Any, options: Optional[list[str]] = None) -> set[str]:
     if value is None:
         return set()
     if isinstance(value, str):
-        return {part.strip() for part in value.split(",") if part.strip()}
+        return set(split_choices(value, options))
     if isinstance(value, (list, tuple, set)):
         return {str(v).strip() for v in value if str(v).strip()}
     return {str(value).strip()}
@@ -209,7 +212,8 @@ def _correctness_fraction(field: FormField, answer: Any) -> float:
     if field.right_answer is None:
         return 0.0
     if field.type == "multi_choice":
-        return 1.0 if _normalize_multi(answer) == _normalize_multi(field.right_answer) else 0.0
+        options = field.options or []
+        return 1.0 if _normalize_multi(answer, options) == _normalize_multi(field.right_answer, options) else 0.0
     if field.type == "boolean":
         return 1.0 if str(answer).strip().lower() == field.right_answer.strip().lower() else 0.0
     if field.type in ("single_choice", "dropdown"):
@@ -255,7 +259,7 @@ def _validate_required(
         if str(field.id) in not_shown:
             continue
         if _required_missing(field, answers):
-            raise AppError(422, "submissions.field_required", id=field.id, question=field.question)
+            raise AppError(422, "submissions.field_required", question=field.question)
 
 
 @dataclass
@@ -730,10 +734,12 @@ def _principal_ids(principal: Principal) -> tuple[Optional[int], Optional[int]]:
     return None, principal.id
 
 
-def _load(db: Session, submission_id: int, principal: Principal) -> Submission:
+def _load(db: Session, submission_id: int, principal: Principal, *, lock: bool = False) -> Submission:
     """The submission, or 404 when it doesn't exist or belongs to another
     organisation's form, checked before anything else so the answer never
-    shows whether it exists there."""
+    shows whether it exists there. `lock`: the caller is about to change it."""
+    if lock:
+        repository.lock_submission(db, submission_id)
     submission = repository.get_submission(db, submission_id)
     if submission is None:
         raise AppError(404, "submissions.not_found")
@@ -834,9 +840,17 @@ def _ensure_attempt_quota(
     user_id, customer_id = (None, None) if respondent_key else _principal_ids(principal)
     used = repository.count_finalized_attempts(
         db, form_id=form.id, user_id=user_id, customer_id=customer_id, respondent_key=respondent_key,
+        statuses=used_statuses(form),
     )
     raise_if_over_quota(form, used, prefix="submissions")
     return used + 1
+
+
+def used_statuses(form) -> tuple[str, ...]:
+    """The attempts that count against the form's limit. An exam's expired
+    attempt does: its questions were seen, and letting the time run out must
+    not buy another try."""
+    return (*FINALIZED, "expired") if form.type == "exam" else FINALIZED
 
 
 def raise_if_over_quota(form, used: int, *, prefix: str) -> None:
@@ -888,6 +902,8 @@ def start_submission(
     # an anonymous form stores no id, only the keyed stand-in (T2.2.8)
     key = _anonymous_key(form.id, principal) if behaviour.is_anonymous(form) else None
     user_id, customer_id = (None, None) if key else _principal_ids(principal)
+    # a second tab starting the same form waits, then carries on with this attempt
+    repository.lock_respondent(db, form.id, key or f"{principal.principal}:{principal.id}")
 
     open_sub = repository.find_open_submission(
         db, form_id=form.id, user_id=user_id, customer_id=customer_id, respondent_key=key,
@@ -930,6 +946,12 @@ def start_submission(
     )
 
 
+def _merged(saved: Optional[dict[str, Any]], sent: dict[str, Any]) -> dict[str, Any]:
+    """A draft's answers with those just sent. An answer sent as null was
+    cleared: it goes, instead of the saved one coming back."""
+    return {k: v for k, v in {**(saved or {}), **sent}.items() if v is not None}
+
+
 def save_draft(
     db: Session,
     *,
@@ -938,7 +960,7 @@ def save_draft(
     principal: Principal,
     subject: Optional[Any] = None,
 ) -> Submission:
-    submission = _load(db, submission_id, principal)
+    submission = _load(db, submission_id, principal, lock=True)
     _ensure_owner(submission, principal)
     if _check_and_apply_expiry(db, submission):
         raise AppError(409, "submissions.draft_expired")
@@ -949,8 +971,7 @@ def save_draft(
     known = _answerable_ids(form)
     incoming = {k: v for k, v in (answers or {}).items() if k in known}
     validate_answer_values(form, incoming, draft=True)
-    merged = dict(submission.answers or {})
-    merged.update(incoming)
+    merged = _merged(submission.answers, incoming)
     if subject is not None:
         change_subject(db, submission, employee_id=subject.employee_id, unit_id=subject.unit_id)
     merged, used = resolve_file_answers(db, form, merged, actor=principal, submission_id=submission.id)
@@ -1016,7 +1037,7 @@ def submit_submission(
     answers: Optional[dict[str, Any]],
     principal: Principal,
 ) -> Submission:
-    submission = _load(db, submission_id, principal)
+    submission = _load(db, submission_id, principal, lock=True)
     _ensure_owner(submission, principal)
     if _check_and_apply_expiry(db, submission):
         raise AppError(409, "submissions.expired")
@@ -1025,9 +1046,7 @@ def submit_submission(
     behaviour.ensure_taking_responses(submission.form, prefix="submissions", grace=GRACE)
 
     if answers:
-        merged = dict(submission.answers or {})
-        merged.update(answers)
-        submission.answers = merged
+        submission.answers = _merged(submission.answers, answers)
 
     form = as_answered(submission)
     answers = submission.answers or {}
@@ -1243,7 +1262,8 @@ def serialize_detail(
     fields: list[SubmissionDetailField] = []
     form_scored = form is not None and is_scored(form)
     if form is not None:
-        for f in form.fields:
+        # as the respondent met them: section by section
+        for f in logic.ordered_fields(form):
             data = SubmissionDetailField(
                 id=f.id,
                 order=f.order,
@@ -1289,6 +1309,11 @@ def serialize_detail(
         can_grade=bool(is_reviewer and not owner and form_scored and submission.status in FINALIZED
                        and not is_legacy_score(submission)),
         fields=fields,
+        # what the breakdown's section scores are called
+        sections=[
+            SubmissionDetailSection(id=s["id"], title=s.get("title") or "")
+            for s in logic.ordered_sections(form.sections or [])
+        ] if revealed and form is not None else [],
     )
 
 
@@ -1360,7 +1385,7 @@ def apply_edit(db: Session, submission: Submission, answers: dict[str, Any], *, 
 def edit_submission(
     db: Session, *, submission_id: int, answers: dict[str, Any], principal: Principal
 ) -> Submission:
-    submission = _load(db, submission_id, principal)
+    submission = _load(db, submission_id, principal, lock=True)
     _ensure_owner(submission, principal)
     apply_edit(db, submission, answers, actor=principal)
     return repository.save(db, submission)
@@ -1410,7 +1435,7 @@ def grade_by_hand(
     they have them."""
     if not isinstance(principal, EmployeePrincipal):
         raise AppError(403, "submissions.grade_denied")
-    submission = _load(db, submission_id, principal)
+    submission = _load(db, submission_id, principal, lock=True)
     if not form_access.can_review(principal, submission.form):
         raise AppError(403, "submissions.grade_denied")
     if is_owner(submission, principal):

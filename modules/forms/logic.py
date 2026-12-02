@@ -182,6 +182,13 @@ def ordered_sections(sections: Iterable[dict]) -> list[dict]:
     return sorted(sections or [], key=lambda s: (s.get("order", 0) or 0, s["id"]))
 
 
+def ordered_fields(form: Any) -> list[Any]:
+    """The form's fields as respondents meet them: section by section, each in
+    its own order (a field's order counts within its section)."""
+    position = {s["id"]: i for i, s in enumerate(ordered_sections(form.sections or []))}
+    return sorted(form.fields, key=lambda f: (position.get(f.section_id, -1), f.order or 0, f.id or 0))
+
+
 def _legacy_literal(field_type: str, key: Any) -> tuple[bool, Any]:
     text = str(key).strip()
     if field_type == "boolean":

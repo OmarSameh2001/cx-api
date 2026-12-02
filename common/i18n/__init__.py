@@ -21,11 +21,11 @@ from typing import Any, Mapping, Optional
 from starlette.requests import HTTPConnection
 
 from . import catalogue
-from .catalogue import codes, entries, match
+from .catalogue import Phrase, codes, entries, match
 from .locales import DEFAULT_LOCALE, LOCALES, Locale, from_accept_language, normalize
 
 __all__ = [
-    "DEFAULT_LOCALE", "LOCALES", "Locale", "codes", "entries", "from_accept_language", "match",
+    "DEFAULT_LOCALE", "LOCALES", "Locale", "Phrase", "codes", "entries", "from_accept_language", "match",
     "normalize", "request_locale", "t", "translate_detail",
 ]
 

@@ -21,6 +21,14 @@ FORM_LINK_SECRET = os.getenv("FORM_LINK_SECRET", AuthEnv.JWT_SECRET + ":forms")
 # many days after it was last saved.
 PUBLIC_DRAFT_TTL_DAYS = _int("PUBLIC_DRAFT_TTL_DAYS", "30")
 
+# Public forms take no sign-in, so they are limited per IP address and per
+# respondent (form + email, personal link or browser). Phones on one mobile
+# network, and everyone on a shop's Wi-Fi, share an address.
+PUBLIC_FORM_LOADS_PER_MINUTE_PER_IP = _int("PUBLIC_FORM_LOADS_PER_MINUTE_PER_IP", "120")
+PUBLIC_SUBMITS_PER_MINUTE_PER_IP = _int("PUBLIC_SUBMITS_PER_MINUTE_PER_IP", "30")
+PUBLIC_SUBMITS_PER_HOUR_PER_RESPONDENT = _int("PUBLIC_SUBMITS_PER_HOUR_PER_RESPONDENT", "10")
+PUBLIC_DRAFT_SAVES_PER_MINUTE_PER_IP = _int("PUBLIC_DRAFT_SAVES_PER_MINUTE_PER_IP", "30")
+
 # CAPTCHA on public forms: turnstile, hcaptcha or recaptcha (v2). Unset, no
 # form asks for one. The site key goes to the browser; the secret never does.
 CAPTCHA_PROVIDER = os.getenv("CAPTCHA_PROVIDER", "").strip().lower()

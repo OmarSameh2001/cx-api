@@ -58,8 +58,13 @@ def ensure_taking_responses(form, *, prefix: str, grace: timedelta = timedelta(0
     if s.closed_message:
         raise AppError(409, "forms.closed_message", message=s.closed_message)
     if state == NOT_YET_OPEN:
-        raise AppError(409, f"{prefix}.not_open_yet", opens_at=s.opens_at.isoformat())
-    raise AppError(409, f"{prefix}.closed_on", closes_at=s.closes_at.isoformat())
+        raise AppError(409, f"{prefix}.not_open_yet", opens_at=_readable(s.opens_at))
+    raise AppError(409, f"{prefix}.closed_on", closes_at=_readable(s.closes_at))
+
+
+def _readable(at: datetime) -> str:
+    # the server doesn't know the reader's time zone, so it says which one
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 # --- who answered ------------------------------------------------------------------

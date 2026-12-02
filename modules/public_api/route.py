@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
 from common.rate_limit import client_ip, enforce
-from config import FilesEnv
+from config import FilesEnv, FormsEnv
 from db import get_db
 
 from . import controller
@@ -34,10 +34,10 @@ router = APIRouter(prefix="/public", tags=["public"])
 # Public endpoints take no login, so they are rate limited instead: per
 # client IP, and per form + email (or browser, on anonymous forms) so one
 # identity can't be hammered (or have its attempts used up) from many addresses.
-FORM_LOADS_PER_MINUTE = 60
-SUBMITS_PER_MINUTE_PER_IP = 10
-SUBMITS_PER_HOUR_PER_EMAIL = 5
-DRAFT_SAVES_PER_MINUTE_PER_IP = 30
+FORM_LOADS_PER_MINUTE = FormsEnv.PUBLIC_FORM_LOADS_PER_MINUTE_PER_IP
+SUBMITS_PER_MINUTE_PER_IP = FormsEnv.PUBLIC_SUBMITS_PER_MINUTE_PER_IP
+SUBMITS_PER_HOUR_PER_EMAIL = FormsEnv.PUBLIC_SUBMITS_PER_HOUR_PER_RESPONDENT
+DRAFT_SAVES_PER_MINUTE_PER_IP = FormsEnv.PUBLIC_DRAFT_SAVES_PER_MINUTE_PER_IP
 
 
 @router.get("/forms/{token}", response_model=PublicForm)

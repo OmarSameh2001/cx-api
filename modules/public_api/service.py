@@ -129,7 +129,14 @@ def _invite_view(db: Session, form, invite: Optional[str]) -> Optional[PublicInv
         return None
     # only the respondent's browser loads the form: mail scanners don't run the page
     assignment = assignments.mark_opened(db, form_id=form.id, customer_id=customer.id)
-    return PublicInvite(first_name=customer.first_name, answered=bool(assignment and assignment.answered_at))
+    answered = bool(assignment and assignment.answered_at)
+    limit = behaviour.max_attempts(form)
+    used = submissions_repository.count_finalized_attempts(
+        db, form_id=form.id, user_id=None, customer_id=customer.id,
+    ) if answered and limit is not None else 0
+    return PublicInvite(
+        first_name=customer.first_name, answered=answered, can_answer=limit is None or used < limit,
+    )
 
 
 def public_form_read(
@@ -251,7 +258,7 @@ def submit_public(
     submission, the ending it earned and the live form."""
     live = _get_form_for_public(db, token)
     behaviour.ensure_taking_responses(live, prefix="public_forms", grace=GRACE)
-    draft = _load_draft(db, live, payload.resume_token) if payload.resume_token else None
+    draft = _load_draft(db, live, payload.resume_token, lock=True) if payload.resume_token else None
     # a draft is answered against the version it was started on
     form = as_answered(draft) if draft is not None else live
     anonymous = behaviour.is_anonymous(live)
@@ -296,14 +303,20 @@ def submit_public(
         )
 
     customer = None
+    limited = behaviour.max_attempts(live) is not None
     if anonymous:
         key = draft.respondent_key if draft is not None and draft.respondent_key else _anonymous_key(live, payload.device_id)
+        if limited:
+            submissions_repository.lock_respondent(db, live.id, key)
         used = submissions_repository.count_finalized_attempts(
             db, form_id=live.id, user_id=None, customer_id=None, respondent_key=key,
         )
     else:
         key = None
         customer = invited if invited is not None else _resolve_customer(db, live, payload.customer)
+        if limited:
+            # sent twice at once: the second one sees the first
+            submissions_repository.lock_respondent(db, live.id, f"customer:{customer.id}")
         used = submissions_repository.count_finalized_attempts(
             db, form_id=live.id, user_id=None, customer_id=customer.id
         )
@@ -373,11 +386,16 @@ def _draft_expiry() -> datetime:
     return _now() + timedelta(days=FormsEnv.PUBLIC_DRAFT_TTL_DAYS)
 
 
-def _load_by_token(db: Session, form, link_token: Optional[str], purpose: str) -> Submission:
+def _load_by_token(
+    db: Session, form, link_token: Optional[str], purpose: str, *, lock: bool = False
+) -> Submission:
     """The public submission a resume or edit link names, on this form only.
-    A token for another form, a forged one and a missing row all read the same."""
+    A token for another form, a forged one and a missing row all read the
+    same. `lock`: the caller is about to change it."""
     code = "public_forms.draft_not_found" if purpose == "resume" else "public_forms.response_not_found"
     submission_id = behaviour.token_submission_id(link_token)
+    if submission_id and lock:
+        submissions_repository.lock_submission(db, submission_id)
     submission = submissions_repository.get_submission(db, submission_id) if submission_id else None
     if (
         submission is None
@@ -389,8 +407,8 @@ def _load_by_token(db: Session, form, link_token: Optional[str], purpose: str) -
     return submission
 
 
-def _load_draft(db: Session, form, resume_token: Optional[str]) -> Submission:
-    draft = _load_by_token(db, form, resume_token, "resume")
+def _load_draft(db: Session, form, resume_token: Optional[str], *, lock: bool = False) -> Submission:
+    draft = _load_by_token(db, form, resume_token, "resume", lock=lock)
     if submissions_service._check_and_apply_expiry(db, draft) or draft.status == "expired":
         raise AppError(409, "public_forms.draft_expired")
     if draft.status != "in_progress":
@@ -460,10 +478,16 @@ def get_draft(db: Session, *, token: str, resume_token: str) -> PublicDraft:
     live = _get_form_for_public(db, token)
     _ensure_resume_allowed(live)
     draft = _load_draft(db, live, resume_token)
+    # outside the form's dates there is nothing to carry on with
+    behaviour.ensure_taking_responses(live, prefix="public_forms")
     view = as_answered(draft)
     contact = draft.contact if not behaviour.is_anonymous(live) else None
+    subject, missing = _subject_view(
+        db, live, subjects.Subject(draft.subject_employee_id, draft.subject_unit_id, draft.subject_source),
+    )
+    served = _serve(db, view, order=draft.question_order, hidden=draft.hidden_fields)
     return PublicDraft(
-        form=_serve(db, view, order=draft.question_order, hidden=draft.hidden_fields),
+        form=served.model_copy(update={"subject": subject, "subject_missing": missing}),
         answers=draft.answers or {},
         customer=PublicDraftCustomer(**contact) if contact else None,
         expires_at=draft.expires_at,
@@ -477,7 +501,7 @@ def update_draft(
     live = _get_form_for_public(db, token)
     _ensure_resume_allowed(live)
     behaviour.ensure_taking_responses(live, prefix="public_forms")
-    draft = _load_draft(db, live, resume_token)
+    draft = _load_draft(db, live, resume_token, lock=True)
     form = as_answered(draft)
     answers = _draft_answers(form, payload.answers)
     answers, used = submissions_service.resolve_keeping_stored(
@@ -496,8 +520,8 @@ def update_draft(
 # --- changing a submitted response (T2.2.11) ------------------------------------------
 
 
-def _load_editable(db: Session, form, edit_link: str) -> Submission:
-    submission = _load_by_token(db, form, edit_link, "edit")
+def _load_editable(db: Session, form, edit_link: str, *, lock: bool = False) -> Submission:
+    submission = _load_by_token(db, form, edit_link, "edit", lock=lock)
     if submission.status not in ("submitted", "late") or behaviour.editable_until(submission.form, submission) is None:
         raise AppError(409, "submissions.not_editable")
     if not behaviour.can_edit(submission.form, submission):
@@ -517,7 +541,7 @@ def get_response(db: Session, *, token: str, edit_token: str) -> PublicResponse:
 
 def edit_response(db: Session, *, token: str, edit_token: str, payload: PublicEditRequest) -> PublicSubmitResponse:
     live = _get_form_for_public(db, token)
-    submission = _load_editable(db, live, edit_token)
+    submission = _load_editable(db, live, edit_token, lock=True)
     submissions_service.apply_edit(db, submission, payload.answers, actor=PublicActor(form_id=live.id))
     db.commit()
     db.refresh(submission)

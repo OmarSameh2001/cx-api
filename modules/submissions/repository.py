@@ -1,3 +1,4 @@
+import zlib
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
@@ -24,6 +25,19 @@ def get_submission(db: Session, submission_id: int) -> Optional[Submission]:
         )
     )
     return db.execute(stmt).scalar_one_or_none()
+
+
+def lock_submission(db: Session, submission_id: int) -> None:
+    """Holds the submission until the transaction ends, so two requests about
+    it take turns: a second submit, or an autosave crossing one. Call it
+    before loading the submission."""
+    db.execute(select(Submission.id).where(Submission.id == submission_id).with_for_update())
+
+
+def lock_respondent(db: Session, form_id: int, who: str) -> None:
+    """Holds one respondent's place on one form until the transaction ends,
+    so counting their attempts and adding one can't cross with another tab."""
+    db.execute(select(func.pg_advisory_xact_lock(form_id, zlib.crc32(who.encode()) - 2**31)))
 
 
 def _apply_filters(
@@ -175,12 +189,13 @@ def count_finalized_attempts(
     user_id: Optional[int],
     customer_id: Optional[int],
     respondent_key: Optional[str] = None,
+    statuses: Sequence[str] = ("submitted", "late"),
 ) -> int:
     """Finished attempts by one respondent: by id, or on an anonymous form by
     respondent_key. Naming nobody counts nothing."""
     stmt = select(func.count()).select_from(Submission).where(
         Submission.form_id == form_id,
-        Submission.status.in_(("submitted", "late")),
+        Submission.status.in_(statuses),
     )
     if user_id is not None:
         stmt = stmt.where(Submission.user_id == user_id)

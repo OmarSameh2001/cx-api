@@ -104,6 +104,15 @@ def _no_customer_assignments(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_locks(monkeypatch):
+    # requests that change a response lock it first; the fake session has no rows
+    from modules.submissions import repository as submissions_repo
+
+    monkeypatch.setattr(submissions_repo, "lock_submission", lambda db, submission_id: None)
+    monkeypatch.setattr(submissions_repo, "lock_respondent", lambda db, form_id, who: None)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_rate_limits():
     limiter.reset()
     yield

@@ -18,7 +18,7 @@ from openpyxl.styles import Font
 
 from common import i18n
 from modules.forms import behaviour
-from modules.forms.dto import DISPLAY_TYPES, GRID_TYPES, read_config
+from modules.forms.dto import DISPLAY_TYPES, GRID_TYPES, read_config, split_choices
 from modules.forms.model import VersionField
 from modules.submissions.answer_rules import NOT_APPLICABLE, as_number
 
@@ -53,7 +53,8 @@ class _Question:
         if self.field.type in GRID_TYPES:
             answer = answer if isinstance(answer, dict) else {}
             return [_joined(answer.get(row)) for row in self.rows]
-        return [_answer((field or self.field).type, answer, locale)]
+        shown = field or self.field
+        return [_answer(shown.type, answer, locale, shown.options)]
 
 
 def _joined(value: Any) -> Any:
@@ -62,7 +63,7 @@ def _joined(value: Any) -> Any:
     return value if value is None else str(value)
 
 
-def _answer(field_type: str, value: Any, locale: str) -> Any:
+def _answer(field_type: str, value: Any, locale: str, options: Optional[Sequence[str]] = None) -> Any:
     if value is None or value == "" or value == []:
         return None
     if field_type == "boolean":
@@ -78,7 +79,7 @@ def _answer(field_type: str, value: Any, locale: str) -> Any:
     if field_type == "file" and isinstance(value, dict):
         return str(value.get("name") or "")
     if field_type == "multi_choice" and isinstance(value, str):
-        return _joined([v.strip() for v in value.split(",") if v.strip()])
+        return _joined(split_choices(value, list(options or [])))
     return _joined(value)
 
 

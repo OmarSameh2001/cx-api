@@ -276,6 +276,29 @@ QUESTION_CONFIG_SCHEMAS: dict[str, type[BaseModel]] = {
 }
 
 
+def split_choices(value: str, options: Optional[list[str]]) -> list[str]:
+    """The choices a comma-separated text names (how several correct answers
+    are stored). Options may hold commas themselves ("Yes, always"), so the
+    longest run that is an option is taken first; a part that is none is
+    returned as it is."""
+    known = {o.strip() for o in options or []}
+    parts = value.split(",")
+    out: list[str] = []
+    i = 0
+    while i < len(parts):
+        for j in range(len(parts), i, -1):
+            run = ",".join(parts[i:j]).strip()
+            if run and run in known:
+                out.append(run)
+                i = j
+                break
+        else:
+            if parts[i].strip():
+                out.append(parts[i].strip())
+            i += 1
+    return out
+
+
 def _error_text(exc: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(str(p) for p in e['loc']) or 'config'}: {e['msg']}" for e in exc.errors()
@@ -922,10 +945,10 @@ class FormFieldCreate(FormFieldBase):
             if v not in options:
                 raise ValueError(f"right_answer must be one of options for {type_}")
         elif type_ == "multi_choice":
-            parts = {p.strip() for p in v.split(",") if p.strip()}
+            parts = set(split_choices(v, options))
             if not parts:
                 raise ValueError("right_answer must list at least one option for multi_choice")
-            if not parts.issubset(set(options)):
+            if not parts.issubset({o.strip() for o in options}):
                 raise ValueError("right_answer values must all be in options for multi_choice")
         elif type_ == "boolean":
             if v.strip().lower() not in {"true", "false"}:
@@ -1154,6 +1177,12 @@ MyStatus = Literal["not_started", "in_progress", "submitted", "late", "expired"]
 class AssignedFormSummary(FormSummary):
     my_status: MyStatus = "not_started"
     attempts_used: int = 0
+    # whether it takes responses now, by its dates
+    availability: Literal["open", "not_yet_open", "closed"] = "open"
+    opens_at: Optional[datetime] = None
+    closes_at: Optional[datetime] = None
+    # the caller may start (or carry on with) an attempt now
+    can_start: bool = True
 
 
 # --- versions (E1.5) ---------------------------------------------------------

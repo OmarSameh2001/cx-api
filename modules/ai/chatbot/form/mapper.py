@@ -10,7 +10,7 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from modules.forms.dto import BRANCHABLE_TYPES, FormCreate
+from modules.forms.dto import BRANCHABLE_TYPES, FormCreate, split_choices
 from modules.forms.service import validate_branching
 
 from .dto import FormGenerateRequest
@@ -55,7 +55,7 @@ def _right_answer(type_: str, options: Optional[list[str]], value: Optional[str]
     if type_ in ("single_choice", "dropdown"):
         return value.strip() if value.strip() in opts else None
     if type_ == "multi_choice":
-        kept = list(dict.fromkeys(p.strip() for p in value.split(",") if p.strip() in opts))
+        kept = list(dict.fromkeys(p for p in split_choices(value, opts) if p in opts))
         return ",".join(kept) or None
     if type_ == "boolean":
         return _boolean_key(value)

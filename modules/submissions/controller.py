@@ -91,11 +91,14 @@ def get_respondent_form(
     read = logic.for_respondent(RespondentForm.model_validate(form), form, submission.hidden_fields)
     behaviour.apply_order(read.fields, submission.question_order)
     settings = behaviour.settings_of(form)
+    window = behaviour.edit_window(form)
     return read.model_copy(update={
         "media": forms_service.media_for(db, form),
         "show_progress": settings.show_progress,
         "anonymous": behaviour.is_anonymous(form),
         "subject": service.respondent_subject(submission),
+        "answers": submission.answers or {},
+        "edit_window_minutes": int(window.total_seconds() // 60) if window else None,
     })
 
 

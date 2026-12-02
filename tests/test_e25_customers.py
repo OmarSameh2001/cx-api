@@ -167,7 +167,7 @@ def test_a_personal_link_answers_without_typing_details(client, db, form, stored
     form["form"].scoring = {"enabled": True}
     token = assign(client).json()["items"][0]["invite_token"]
     shown = client.get(f"/public/forms/tok?invite={token}").json()
-    assert shown["invite"] == {"first_name": "Ann", "answered": False}
+    assert shown["invite"] == {"first_name": "Ann", "answered": False, "can_answer": True}
     res = client.post("/public/forms/tok/submit", json={"answers": {"101": "A"}, "invite": token})
     assert res.status_code == 201, res.text
     (sub,) = [o for o in db.added if isinstance(o, Submission)]

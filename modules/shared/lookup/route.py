@@ -51,6 +51,9 @@ def customers_lookup(
     db: Session = Depends(get_db),
     emp: EmployeePrincipal = Depends(current_employee),
 ):
+    # names and part of an email: for those who may see customers
+    if not (emp.is_admin or "customers:read" in (emp.permissions or [])):
+        raise AppError(403, "auth.permissions_any", needed="customers:read")
     return search_customers(db, organisation_id=emp.organisation_id, search=search, limit=limit)
 
 

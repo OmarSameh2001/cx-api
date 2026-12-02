@@ -10,6 +10,7 @@ import pytest
 from modules.customers import repository as customers_repo
 from modules.customers.model import Customer
 from modules.forms import repository as forms_repo
+from modules.public_api import route as public_route
 from modules.submissions import repository as subs_repo
 from modules.submissions.model import Submission
 from tests.conftest import make_form
@@ -135,15 +136,17 @@ def test_attempt_limit_rolls_back_the_new_customer(client, db, monkeypatch, publ
 
 
 def test_submits_are_rate_limited_per_ip(client, public_form, known_customer):
+    limit = public_route.SUBMITS_PER_MINUTE_PER_IP
     codes = [submit(client, {"101": "Z"}, details={**DETAILS, "email": f"u{i}@acme.io"}).status_code
-             for i in range(11)]
-    assert codes[:10] == [422] * 10
-    assert codes[10] == 429
+             for i in range(limit + 1)]
+    assert codes[:limit] == [422] * limit
+    assert codes[limit] == 429
 
 
 def test_submits_are_rate_limited_per_email_across_ips(client, public_form, known_customer):
-    codes = [submit(client, {"101": "Z"}, ip=f"198.51.100.{i}").status_code for i in range(6)]
-    assert codes[:5] == [422] * 5
+    limit = public_route.SUBMITS_PER_HOUR_PER_EMAIL
+    codes = [submit(client, {"101": "Z"}, ip=f"198.51.100.{i}").status_code for i in range(limit)]
+    assert codes == [422] * limit
     res = submit(client, {"101": "Z"}, ip="198.51.100.77")
     assert res.status_code == 429
     assert res.json()["error"] == "rate_limited"
@@ -176,7 +179,9 @@ def test_customer_lookup_is_scoped_to_the_callers_organisation(client, monkeypat
                          first_name="Ann", last_name="Lee")]
 
     monkeypatch.setattr(customers_repo, "search", search)
-    res = client.get("/lookups/customers", headers=employee_token(organisation_id=10))
+    refused = client.get("/lookups/customers", headers=employee_token(organisation_id=10))
+    assert refused.status_code == 403 and seen == {}
+    res = client.get("/lookups/customers", headers=employee_token(organisation_id=10, permissions=["customers:read"]))
     assert res.status_code == 200
     assert seen == {"org": 10}
     assert res.json() == [{"id": 1, "name": "Ann Lee", "email": "ann"}]

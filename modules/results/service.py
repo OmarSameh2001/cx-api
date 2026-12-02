@@ -24,6 +24,7 @@ from modules.forms import access as form_access
 from modules.forms import repository as forms_repository
 from modules.forms.dto import (
     DISPLAY_TYPES, GRID_TYPES, METRIC_TAG_TYPES, measures_metric, read_config, read_question_scoring,
+    split_choices,
 )
 from modules.units import repository as units_repository
 from modules.submissions.answer_rules import NOT_APPLICABLE, as_number, point_range
@@ -45,12 +46,12 @@ def _is_empty(value: Any) -> bool:
     return value is None or value == "" or value == [] or value == {}
 
 
-def _typed(field_type: str, value: Any) -> dict[str, Any]:
+def _typed(field_type: str, value: Any, options: Optional[list[str]] = None) -> dict[str, Any]:
     """The value columns for one answer. Answers were validated on submit;
     anything older that doesn't fit its type is kept in value_json."""
     try:
         if field_type == "multi_choice" or (field_type == "image_choice" and not isinstance(value, str)):
-            parts = value.split(",") if isinstance(value, str) else list(value)
+            parts = split_choices(value, options) if isinstance(value, str) else list(value)
             return {"value_json": [str(p).strip() for p in parts if str(p).strip()]}
         if field_type == "boolean":
             if isinstance(value, bool):
@@ -123,7 +124,7 @@ def build_values(
                 unit_id=unit_id,
                 submitted_at=submission.submitted_at,
                 duration_seconds=duration,
-                **_typed(field.type, value),
+                **_typed(field.type, value, field.options),
             )
         )
     return rows
@@ -348,11 +349,13 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery) 
     """Every question of the form's current version, summarised over the
     answers the caller may see. Answers are followed by question key, so
     earlier versions count too (unless the filters pick versions)."""
+    from modules.forms import logic
     from modules.forms.service import published
 
     form, units, scope = _scope(db, employee=employee, form_id=payload.form_id, filters=payload.filters)
     view = published(form) or form
-    fields = [f for f in view.fields if f.type not in DISPLAY_TYPES]
+    # as respondents meet them: section by section
+    fields = [f for f in logic.ordered_fields(view) if f.type not in DISPLAY_TYPES]
     if units is not None and not units:
         totals, counts, grid, samples = {}, {}, {}, {}
     else:

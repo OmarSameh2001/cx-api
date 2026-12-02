@@ -102,6 +102,8 @@ class PublicInvite(BaseModel):
     first_name: str
     # they already answered through it
     answered: bool = False
+    # False: they have used every response the form takes
+    can_answer: bool = True
 
 
 class CaptchaWidget(BaseModel):

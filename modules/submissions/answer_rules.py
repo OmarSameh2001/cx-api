@@ -15,7 +15,8 @@ from typing import Any, Optional
 from pydantic import EmailStr, TypeAdapter, ValidationError
 
 from common.errors import AppError
-from modules.forms.dto import DISPLAY_TYPES, GRID_TYPES, MAX_LONG_TEXT_LENGTH, read_config
+from common.i18n import Phrase
+from modules.forms.dto import DISPLAY_TYPES, GRID_TYPES, MAX_LONG_TEXT_LENGTH, read_config, split_choices
 from modules.forms.model import Form, FormField
 
 MAX_TEXT_LENGTH = 5000
@@ -83,32 +84,37 @@ def is_incomplete(field: Any, value: Any) -> bool:
     return False
 
 
-def _range_problem(number: float, low: Optional[float], high: Optional[float]) -> Optional[str]:
+def _says(name: str, **params: Any) -> Phrase:
+    """A problem, as the end of "Answer to ... " (submissions.problem_<name>)."""
+    return Phrase(f"submissions.problem_{name}", params)
+
+
+def _range_problem(number: float, low: Optional[float], high: Optional[float]) -> Optional[Phrase]:
     if low is not None and number < low:
-        return f"must be at least {low:g}"
+        return _says("min", min=f"{low:g}")
     if high is not None and number > high:
-        return f"must be at most {high:g}"
+        return _says("max", max=f"{high:g}")
     return None
 
 
-def _choice_problem(value: Any, options: list[str], *, multiple: bool) -> Optional[str]:
+def _choice_problem(value: Any, options: list[str], *, multiple: bool) -> Optional[Phrase]:
     if not multiple:
-        return None if isinstance(value, str) and value in options else "must be one of the options"
-    parts = value.split(",") if isinstance(value, str) else value
+        return None if isinstance(value, str) and value in options else _says("option")
+    parts = split_choices(value, options) if isinstance(value, str) else value
     if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
-        return "must be a list of options"
+        return _says("options_list")
     parts = [p.strip() for p in parts if p.strip()]
-    if len(parts) != len(set(parts)) or not set(parts) <= set(options):
-        return "must be distinct options"
+    if len(parts) != len(set(parts)) or not set(parts) <= {o.strip() for o in options}:
+        return _says("options_distinct")
     return None
 
 
-def _grid_problem(field: Any, value: Any) -> Optional[str]:
+def _grid_problem(field: Any, value: Any) -> Optional[Phrase]:
     config = read_config(field.type, field.config)
     if config is None:
-        return "can't be answered: the question has no rows and columns"
+        return _says("no_grid")
     if not isinstance(value, dict) or set(value) - set(config.rows):
-        return "must give answers for the question's rows"
+        return _says("grid_rows")
     for answer in value.values():
         if _is_empty(answer):
             continue
@@ -121,7 +127,7 @@ def _grid_problem(field: Any, value: Any) -> Optional[str]:
         else:
             ok = isinstance(answer, str) and answer in config.columns
         if not ok:
-            return "must pick columns of the question"
+            return _says("grid_columns")
     return None
 
 
@@ -135,12 +141,13 @@ def point_range(field: Any) -> tuple[int, int]:
     return (config.min, config.max) if config else (1, 5)
 
 
-def _problem(field: FormField, value: Any, *, draft: bool) -> str | None:
-    """Why `value` can't be an answer to `field`, or None if it can."""
+def _problem(field: FormField, value: Any, *, draft: bool) -> Optional[Phrase]:
+    """Why `value` can't be an answer to `field`, or None if it can. A draft
+    is saved mid-typing: formats and ranges wait for the submit."""
     options = field.options or []
     type_ = field.type
     if type_ in DISPLAY_TYPES:
-        return "can't be answered"
+        return _says("display")
     if type_ in ("single_choice", "dropdown"):
         return _choice_problem(value, options, multiple=False)
     if type_ == "multi_choice":
@@ -154,18 +161,18 @@ def _problem(field: FormField, value: Any, *, draft: bool) -> str | None:
         ok = isinstance(value, bool) or (
             isinstance(value, str) and value.strip().lower() in ("true", "false")
         )
-        return None if ok else "must be true or false"
+        return None if ok else _says("boolean")
     if type_ == "file":
         # {"file_id": 12} from the upload, plus "token" for public respondents;
         # stored answers also carry name, content_type and size
         if not isinstance(value, dict) or set(value) - _FILE_ANSWER_KEYS:
-            return "must be an uploaded file"
+            return _says("file")
         file_id = value.get("file_id")
         if not isinstance(file_id, int) or isinstance(file_id, bool) or file_id <= 0:
-            return "must be an uploaded file"
+            return _says("file")
         token = value.get("token")
         if token is not None and (not isinstance(token, str) or len(token) > 128):
-            return "has an invalid file token"
+            return _says("file_token")
         return None
     if type_ in ("scale", "nps", "rating"):
         low, high = point_range(field)
@@ -175,55 +182,54 @@ def _problem(field: FormField, value: Any, *, draft: bool) -> str | None:
                 return None
         point = _whole(value)
         ok = point is not None and low <= point <= high
-        return None if ok else f"must be a whole number from {low} to {high}"
+        return None if ok else _says("point", min=low, max=high)
     if type_ in ("number", "currency", "slider"):
         number = as_number(value)
         if number is None:
-            return "must be a number"
+            return _says("number")
         config = read_config(type_, field.config)
-        if config is None:
+        if config is None or draft:
             return None
         if type_ == "currency" and abs(number * 100 - round(number * 100)) > 1e-6:
-            return "must have at most 2 decimal places"
+            return _says("decimals")
         if type_ == "number" and config.integer_only and number != int(number):
-            return "must be a whole number"
+            return _says("whole")
         if type_ == "slider":
             steps = (number - config.min) / config.step
             if abs(steps - round(steps)) > 1e-6:
-                return f"must be a step of {config.step:g} from {config.min:g}"
+                return _says("step", step=f"{config.step:g}", min=f"{config.min:g}")
         low = config.min
         if type_ == "currency" and low is None:
             low = 0  # amounts are never negative
         return _range_problem(number, low, config.max)
     if not isinstance(value, str):
-        return "must be text"
+        return _says("text")
     if type_ == "text":
-        return None if len(value) <= MAX_TEXT_LENGTH else f"must be at most {MAX_TEXT_LENGTH} characters"
+        return None if len(value) <= MAX_TEXT_LENGTH else _says("length", max=MAX_TEXT_LENGTH)
     if type_ == "long_text":
         config = read_config(type_, field.config)
         limit = (config.max_length if config else None) or MAX_LONG_TEXT_LENGTH
-        return None if len(value) <= limit else f"must be at most {limit} characters"
+        return None if len(value) <= limit else _says("length", max=limit)
     if len(value) > MAX_SHORT_LENGTH:
-        return f"must be at most {MAX_SHORT_LENGTH} characters"
+        return _says("length", max=MAX_SHORT_LENGTH)
     if draft:
-        # autosave runs mid-typing; formats are checked on submit
         return None
     if type_ == "date":
         try:
             date.fromisoformat(value)
         except ValueError:
-            return "must be a date (YYYY-MM-DD)"
+            return _says("date")
     elif type_ == "email":
         try:
             _EMAIL.validate_python(value)
         except ValidationError:
-            return "must be an email address"
+            return _says("email")
     elif type_ == "phone_number":
         if not _PHONE.match(value):
-            return "must be a phone number"
+            return _says("phone")
     elif type_ == "time":
         if not _TIME.match(value):
-            return "must be a time (HH:MM, 24-hour)"
+            return _says("time")
     return None
 
 
