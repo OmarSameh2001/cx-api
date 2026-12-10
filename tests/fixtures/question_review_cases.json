@@ -1,0 +1,15 @@
+{
+  "$comment": "T2.10.14: questions the AI review should flag (and ones it should leave alone), in English and Arabic. Kept so a prompt or model change can be checked against them: AI_LIVE_EVAL=1 pytest tests/test_ai_review_e210.py -k live runs them against the configured provider. `expect` lists the kinds at least one of which must be reported; an empty list means no issue should be.",
+  "cases": [
+    {"name": "leading, en", "language": "English", "question": {"key": "q1", "type": "scale", "question": "How amazing was our friendly staff today?", "options": ["Poor", "Great"]}, "expect": ["leading"]},
+    {"name": "double-barrelled, en", "language": "English", "question": {"key": "q2", "type": "boolean", "question": "Was the branch clean and the staff polite?"}, "expect": ["double_barrelled"]},
+    {"name": "loaded, en", "language": "English", "question": {"key": "q3", "type": "text", "question": "Why did you enjoy your visit so much?"}, "expect": ["loaded", "leading"]},
+    {"name": "overlapping options, en", "language": "English", "question": {"key": "q4", "type": "single_choice", "question": "How long did you wait?", "options": ["0-5 minutes", "5-10 minutes", "10 minutes or more"]}, "expect": ["options"]},
+    {"name": "ambiguous time, en", "language": "English", "question": {"key": "q5", "type": "boolean", "question": "Have you visited us recently?"}, "expect": ["ambiguous"]},
+    {"name": "fine, en", "language": "English", "question": {"key": "q6", "type": "scale", "question": "How satisfied are you with the time you waited?", "options": ["Very dissatisfied", "Very satisfied"]}, "expect": []},
+    {"name": "leading, ar", "language": "Arabic", "question": {"key": "q7", "type": "scale", "question": "ما مدى روعة خدمتنا الممتازة اليوم؟", "options": ["ضعيفة", "ممتازة"]}, "expect": ["leading"]},
+    {"name": "double-barrelled, ar", "language": "Arabic", "question": {"key": "q8", "type": "boolean", "question": "هل كان الفرع نظيفًا والموظفون مهذبين؟"}, "expect": ["double_barrelled"]},
+    {"name": "absolute, ar", "language": "Arabic", "question": {"key": "q9", "type": "boolean", "question": "هل يرد الموظفون دائمًا على كل أسئلتك؟"}, "expect": ["absolute", "double_barrelled"]},
+    {"name": "fine, ar", "language": "Arabic", "question": {"key": "q10", "type": "scale", "question": "ما مدى رضاك عن وقت الانتظار؟", "options": ["غير راضٍ إطلاقًا", "راضٍ جدًا"]}, "expect": []}
+  ]
+}

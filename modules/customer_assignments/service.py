@@ -24,6 +24,7 @@ from common.errors import AppError
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.customers import repository as customers_repository
+from modules.custom_domains import service as custom_domains
 from modules.customers import service as customers_service
 from modules.forms import access as form_access
 from modules.forms import behaviour
@@ -176,9 +177,11 @@ def _ensure_taking_responses(form) -> None:
         raise AppError(409, "customer_assignments.form_closed")
 
 
-def _invitation_link(form, assignment: FormCustomerAssignment) -> str:
+def _invitation_link(form, assignment: FormCustomerAssignment, origin: Optional[str]) -> str:
+    """On the organisation's own domain once one is verified (T2.10.17), else
+    a path the app's address is put before when sent."""
     token = behaviour.invite_token(form.id, assignment.customer_id, assignment.id)
-    return f"/public/form/{quote(form.public_token, safe='')}?invite={quote(token, safe='')}"
+    return f"{origin or ''}/public/form/{quote(form.public_token, safe='')}?invite={quote(token, safe='')}"
 
 
 def send_invitations(
@@ -218,6 +221,7 @@ def send_invitations(
 
     organisation = _one_line(form.organisations.name if form.organisations is not None else "")
     queued = []
+    origin = custom_domains.public_origin(db, viewer.organisation_id) if sending else None
     for a in sending:
         params = {
             "form": _one_line(form.name), "organisation": organisation,
@@ -229,7 +233,7 @@ def send_invitations(
         queued.append(notifications.queue_direct(
             db, organisation_id=viewer.organisation_id, channel="email", address=a.customer.email,
             template=INVITATION_DUE if a.due_at is not None else INVITATION, params=params,
-            link=_invitation_link(form, a), locale=payload.locale,
+            link=_invitation_link(form, a, origin), locale=payload.locale,
         ))
     if queued:
         db.flush()  # the assignments point at their deliveries

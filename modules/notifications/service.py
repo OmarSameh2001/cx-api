@@ -111,8 +111,11 @@ def notify(
         if channel == "in_app" or not messaging.is_enabled(channel):
             continue
         if channel == "slack":
-            if people:
-                deliveries.append(delivery("slack", ""))
+            # the organisation's own channel, never one the platform shares:
+            # that would show one organisation's alerts to every other
+            target = slack_destination(db, organisation_id)
+            if people and target:
+                deliveries.append(delivery("slack", target))
             continue
         for person in people:
             address = _address(channel, person)
@@ -124,6 +127,13 @@ def notify(
 
 def channel_enabled(channel: str) -> bool:
     return messaging.is_enabled(channel)
+
+
+def slack_destination(db: Session, organisation_id: int) -> Optional[str]:
+    """Where the organisation's Slack alerts go: its own webhook URL or
+    channel. None means it has none, and then nothing is posted to Slack.
+    Organisations can't set one yet, so for now there is never one."""
+    return None
 
 
 def queue_direct(

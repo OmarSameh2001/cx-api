@@ -37,6 +37,16 @@
     {"name": "grid row with dots", "field": {"type": "likert", "config": {"rows": ["v1.2", "b"]}}, "raw": {"v1.2": "ok"}, "value": {"0": "ok"}},
     {"name": "file uploaded", "field": {"type": "file"}, "raw": {"file_id": 3, "name": "a.pdf"}, "value": true},
     {"name": "file other object", "field": {"type": "file"}, "raw": {"name": "a.pdf"}, "value": null},
+    {"name": "picker code", "field": {"type": "lookup", "config": {"source": "country"}}, "raw": "EG", "value": "EG"},
+    {"name": "ranking in order", "field": {"type": "ranking", "options": ["A", "B", "C"]}, "raw": ["C", "A", "B"], "value": ["C", "A", "B"]},
+    {"name": "ranking not a list", "field": {"type": "ranking", "options": ["A", "B"]}, "raw": "A", "value": null},
+    {"name": "several files", "field": {"type": "file"}, "raw": [{"file_id": 3}, {"file_id": 4}], "value": true},
+    {"name": "files without ids", "field": {"type": "file"}, "raw": [{"name": "a.pdf"}], "value": null},
+    {"name": "other text reads as other", "field": {"type": "single_choice", "options": ["A", "B"], "config": {"allow_other": true}}, "raw": "My own", "value": "__other__"},
+    {"name": "option with other on", "field": {"type": "single_choice", "options": ["A", "B"], "config": {"allow_other": true}}, "raw": "A", "value": "A"},
+    {"name": "other off keeps the text", "field": {"type": "single_choice", "options": ["A", "B"]}, "raw": "My own", "value": "My own"},
+    {"name": "checkboxes with other", "field": {"type": "multi_choice", "options": ["A", "B"], "config": {"allow_other": true}}, "raw": ["A", "mine"], "value": ["A", "__other__"]},
+    {"name": "dropdown never other", "field": {"type": "dropdown", "options": ["A", "B"], "config": {"allow_other": true}}, "raw": "zzz", "value": "zzz"},
     {"name": "date", "field": {"type": "date"}, "raw": "2026-03-01", "value": "2026-03-01"},
     {"name": "time", "field": {"type": "time"}, "raw": "09:30", "value": "09:30"},
     {"name": "text not text", "field": {"type": "text"}, "raw": 5, "value": null},
@@ -142,6 +152,18 @@
       "form": {"fields": [{"id": 1, "type": "likert", "config": {"rows": ["Price", "Speed"]}}, {"id": 2, "order": 1, "type": "text", "visible_if": {"==": [{"var": "q.k1.1"}, "Poor"]}}]},
       "answers": {"1": {"Price": "Good", "Speed": "Poor"}},
       "sections": null, "shown": [1, 2]
+    },
+    {
+      "name": "a ranking's first place",
+      "form": {"fields": [{"id": 1, "type": "ranking", "options": ["Price", "Staff"]}, {"id": 2, "order": 1, "type": "text", "visible_if": {"==": [{"var": "q.k1.0"}, "Staff"]}}]},
+      "answers": {"1": ["Staff", "Price"]},
+      "sections": null, "shown": [1, 2]
+    },
+    {
+      "name": "a ranking's first place, not met",
+      "form": {"fields": [{"id": 1, "type": "ranking", "options": ["Price", "Staff"]}, {"id": 2, "order": 1, "type": "text", "visible_if": {"==": [{"var": "q.k1.0"}, "Staff"]}}]},
+      "answers": {"1": ["Price", "Staff"]},
+      "sections": null, "shown": [1]
     },
     {
       "name": "default when unanswered",

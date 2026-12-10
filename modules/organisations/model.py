@@ -29,6 +29,11 @@ class Organisation(Base):
     industry: Mapped[Optional[str]] = mapped_column(String(120))
     contact_info: Mapped[Optional[str]] = mapped_column(Text)
     subscription_end: Mapped[Optional[date]] = mapped_column(Date)
+    # the colours respondent pages take (T2.10.16), see dto.OrganisationBranding;
+    # a form's own theme wins over them
+    branding: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default="{}", default=dict
+    )
     # who may sign in with Google, Microsoft...; see modules/sso/dto.SignInSettings
     sign_in_settings: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default="{}", default=dict

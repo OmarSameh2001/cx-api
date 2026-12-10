@@ -3,6 +3,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from modules.organisations.dto import RespondentBrand
 from modules.forms.dto import FormTheme, SectionTarget, respondent_config
 
 
@@ -113,6 +114,48 @@ class SubmissionFinalize(BaseModel):
     answers: Optional[dict[str, Any]] = None
 
 
+ReviewStatusT = Literal["in_review", "approved", "rejected"]
+# what the submissions list filters reviews by: "none" is not reviewed
+ReviewFilterT = Literal["none", "in_review", "approved", "rejected", "overdue"]
+REVIEW_FILTERS = ("none", "in_review", "approved", "rejected", "overdue")
+
+
+class ReviewRead(BaseModel):
+    """A finished response's review (T2.10.13), for the form's reviewers."""
+    status: Optional[ReviewStatusT] = None
+    assignee_id: Optional[int] = None
+    assignee_name: Optional[str] = None
+    due_at: Optional[datetime] = None
+    # due and still in review
+    overdue: bool = False
+    reviewed_at: Optional[datetime] = None
+    reviewed_by: Optional[int] = None
+    reason: Optional[str] = None
+
+
+class ReviewUpdate(BaseModel):
+    """A change to a response's review. Keys left out stay as they are; an
+    assignee or due date sent as null is taken off. Assigning someone to a
+    response nobody reviews yet puts it in review."""
+    status: Optional[ReviewStatusT] = None
+    assignee_id: Optional[int] = Field(default=None, gt=0)
+    due_at: Optional[datetime] = None
+    # needed to reject; kept with a reopening too
+    reason: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("due_at")
+    @classmethod
+    def _aware(cls, v):
+        if v is not None and v.tzinfo is None:
+            raise ValueError("due_at needs a time zone (e.g. 2026-12-10T17:00:00Z)")
+        return v
+
+    @field_validator("reason")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return v.strip() or None if v is not None else None
+
+
 class SubmissionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -145,6 +188,8 @@ class SubmissionRead(BaseModel):
     subject_unit_name: Optional[str] = None
     # the score means something; an unscored questionnaire's is 0 (T2.7.7)
     scored: bool = False
+    # its review (T2.10.13), for the form's reviewers only
+    review: Optional[ReviewRead] = None
 
 
 class SubmissionDetailField(BaseModel):
@@ -160,6 +205,8 @@ class SubmissionDetailField(BaseModel):
     question: Optional[str] = None
     options: Optional[list[str]] = None
     right_answer: Optional[str] = None
+    # a short answer's accepted answers (T2.10.5), shown with the key
+    accepted_answers: Optional[list[str]] = None
     help_text: Optional[str] = None
     # what the answer means: scale range, grid rows and columns, images
     config: Optional[dict[str, Any]] = None
@@ -186,6 +233,8 @@ class SubmissionContact(BaseModel):
 class SubmissionDetail(SubmissionRead):
     # public submissions: the contact details as given with this submission
     contact: Optional[SubmissionContact] = None
+    # pickers' answers (by field id): what each one shows (T2.10.10)
+    lookup_labels: dict[str, str] = {}
     # values from the prefilled link (reviewers only)
     hidden_fields: Optional[dict[str, Any]] = None
     answers: Optional[dict[str, Any]] = None
@@ -262,8 +311,12 @@ class RespondentForm(BaseModel):
     theme: Optional[FormTheme] = None
     # links to the images the questions and the theme use, by file id
     media: dict[str, str] = {}
+    # who the form is from: the organisation's name, logo and colours (T2.10.16)
+    brand: Optional[RespondentBrand] = None
     # E2.2: filled in from the form's settings by respondent_extras
     show_progress: bool = False
+    # one question per screen (T2.10.12)
+    layout: str = "classic"
     anonymous: bool = False
     # the prefilled link's hidden values that the form's rules read (E2.3)
     hidden: dict[str, Any] = {}

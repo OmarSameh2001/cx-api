@@ -60,6 +60,12 @@ def _get_form_for_public(db: Session, token: str) -> PublishedForm:
     form = forms_repository.get_form_by_token(db, token)
     if form is None:
         raise AppError(404, "forms.not_found")
+    # on an organisation's own domain only its forms exist (T2.10.17): asked
+    # first, so another's can't even be told apart from a closed one
+    from common import request_context
+    from modules.custom_domains import service as custom_domains
+
+    custom_domains.ensure_form_on_its_domain(db, request_context.current().origin, form.organisation_id)
     if form.is_archived or not form.is_active:
         raise AppError(409, "public_forms.closed")
     if form.type != "questionnaire":
@@ -90,13 +96,17 @@ def _serve(db: Session, view, *, order: Optional[dict] = None, hidden: Optional[
     behaviour.apply_order(read.fields, order)
     window = behaviour.edit_window(view)
     widget = captcha.widget() if s.captcha else None
+    from modules.organisations import service as organisations
+
     return read.model_copy(update={
         "media": media_for(db, view),
+        "brand": organisations.brand_for(db, view.organisation_id),
         "opens_at": s.opens_at,
         "closes_at": s.closes_at,
         "anonymous": behaviour.is_anonymous(view),
         "allow_resume": s.allow_resume,
         "show_progress": s.show_progress,
+        "layout": s.layout,
         "language": s.language,
         "edit_window_minutes": int(window.total_seconds() // 60) if window else None,
         "captcha": CaptchaWidget(**widget) if widget else None,
@@ -252,12 +262,18 @@ def _order_for(view, attempt: Optional[str]) -> Optional[dict]:
 
 
 def submit_public(
-    db: Session, *, token: str, payload: PublicSubmitRequest, ip: Optional[str] = None
+    db: Session, *, token: str, payload: PublicSubmitRequest, ip: Optional[str] = None,
+    kiosk=None, client_id: Optional[str] = None, answered_at: Optional[datetime] = None,
 ) -> tuple[Submission, Any]:
     """A finished response, new or from a saved draft. Returns the
-    submission, the ending it earned and the live form."""
+    submission, the ending it earned and the live form.
+
+    From a kiosk tablet (T2.10.18, modules.kiosks): the device's token stands
+    in for the CAPTCHA, every response is about the kiosk's branch and is a
+    new person's, and `answered_at` is when it was answered (it may have
+    waited offline, T2.10.19). The caller has cleared link-only fields."""
     live = _get_form_for_public(db, token)
-    behaviour.ensure_taking_responses(live, prefix="public_forms", grace=GRACE)
+    behaviour.ensure_taking_responses(live, prefix="public_forms", grace=GRACE, at=answered_at)
     draft = _load_draft(db, live, payload.resume_token, lock=True) if payload.resume_token else None
     # a draft is answered against the version it was started on
     form = as_answered(draft) if draft is not None else live
@@ -266,11 +282,13 @@ def submit_public(
     invited = None if anonymous else assignments.invited_customer(db, live, payload.invite)
     if not anonymous and payload.customer is None and invited is None:
         raise AppError(422, "public_forms.details_required")
-    if anonymous and behaviour.max_attempts(live) is not None and not payload.device_id and draft is None:
+    if anonymous and behaviour.max_attempts(live) is not None and not payload.device_id and draft is None \
+            and kiosk is None:
         raise AppError(422, "public_forms.device_required")
     if draft is None:
-        # a draft passed the check when it was saved
-        _check_captcha(live, payload.captcha_token, ip)
+        # a draft passed the check when it was saved; a kiosk proves itself
+        if kiosk is None:
+            _check_captcha(live, payload.captcha_token, ip)
         prefill = submissions_service.prefilled(live, form, payload.prefill, code="public_forms.prefill_invalid")
     else:
         prefill = None
@@ -280,18 +298,23 @@ def submit_public(
     # a rejected submission leaves nothing behind.
     hidden = draft.hidden_fields if draft is not None else (prefill.hidden if prefill else None)
     # who and which branch it is about: the draft's, or the link's (T2.5.1)
-    about = (
-        subjects.Subject(draft.subject_employee_id, draft.subject_unit_id, draft.subject_source)
-        if draft is not None else subjects.from_link(db, live, prefill)
-    )
+    if kiosk is not None:
+        about = subjects.Subject(None, kiosk.unit_id, subjects.KIOSK)
+    elif draft is not None:
+        about = subjects.Subject(draft.subject_employee_id, draft.subject_unit_id, draft.subject_source)
+    else:
+        about = subjects.from_link(db, live, prefill)
+    path = path_of(form, payload.answers, hidden)
+    answers = _prune_to_path(form, payload.answers, path)
+    validate_answer_values(form, answers)
+    submissions_service.check_lookup_answers(db, form, answers)
+    _validate_required(form, answers, path)
+    # a branch a question picked counts when nothing else says which (T2.10.10)
+    about = subjects.from_answers(db, form, answers, about)
     if (about.employee_id is None and subjects.modes(live)[0] == "required") or (
         about.unit_id is None and subjects.modes(live)[1] == "required"
     ):
         raise AppError(422, "public_forms.subject_required")
-    path = path_of(form, payload.answers, hidden)
-    answers = _prune_to_path(form, payload.answers, path)
-    validate_answer_values(form, answers)
-    _validate_required(form, answers, path)
     actor = PublicActor(form_id=live.id)
     if draft is not None:
         answers, files_used = submissions_service.resolve_keeping_stored(
@@ -327,7 +350,7 @@ def submit_public(
         raise
     result = grade_path(form, answers, path)
 
-    now = _now()
+    now = answered_at or _now()
     if draft is not None:
         submission = draft
         submission.expires_at = None
@@ -338,6 +361,8 @@ def submit_public(
             started_at=behaviour.started_from(live.id, payload.started, now),
             hidden_fields=(prefill.hidden or None) if prefill else None,
             question_order=_order_for(live, payload.attempt),
+            kiosk_id=kiosk.id if kiosk is not None else None,
+            client_id=client_id if kiosk is not None else None,
         )
         db.add(submission)
     submission.customer_id = customer.id if customer is not None else None
@@ -557,6 +582,21 @@ def start_upload(db: Session, *, token: str, payload):
 
     form = _get_form_for_public(db, token)
     return files_controller.start_public_upload(db, form.id, payload)
+
+
+def lookup_options(db: Session, *, token: str, field_id: int, search: str, country, locale: str, codes=None):
+    """A picker's options, for a form open to the public: its published
+    versions' questions only (a respondent's draft or edit may be on an
+    older one)."""
+    from modules.forms import service as forms_service
+
+    form = _get_form_for_public(db, token)
+    field = forms_service.find_published_field(db, form, field_id, include_draft=False)
+    if field is None:
+        raise AppError(404, "forms.lookup_not_found")
+    return forms_service.field_lookup_options(
+        db, field, form.organisation_id, search=search, country=country, locale=locale, codes=codes,
+    )
 
 
 def question_limits(db: Session, *, token: str, field_id: int):

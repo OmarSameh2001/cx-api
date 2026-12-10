@@ -287,8 +287,9 @@ def _changes(raw: Optional[dict[str, Any]]) -> list[Change]:
     return out
 
 
-def _refs_wanted(rows: list[AuditEvent]) -> dict[str, set[int]]:
-    """Ids the page mentions, by kind, so their names can be shown."""
+def _refs_wanted(rows: list[AuditEvent], actor_hidden: frozenset[str] = frozenset()) -> dict[str, set[int]]:
+    """Ids the page mentions, by kind, so their names can be shown. The
+    actors of `actor_hidden` actions are not."""
     wanted: dict[str, set[int]] = {"employee": set(), "role": set(), "unit": set(), "form": set()}
 
     def add(kind: Optional[str], value: Any) -> None:
@@ -298,7 +299,8 @@ def _refs_wanted(rows: list[AuditEvent]) -> dict[str, set[int]]:
                     wanted[kind].add(v)
 
     for row in rows:
-        add("employee", row.actor_id)
+        if row.action not in actor_hidden:
+            add("employee", row.actor_id)
         add(row.entity_type, row.entity_id)
         refs = REFS.get(row.entity_type or "", {})
         for key, value in (row.changes or {}).items():
@@ -320,6 +322,7 @@ REFS: dict[str, dict[str, str]] = {
     "employee": {"role_id": "role", "unit_id": "unit", "manager_id": "employee", "assigned_units": "unit"},
     "unit": {"parent_unit_id": "unit", "head_employee_id": "employee"},
     "form": {"assigned_to_units": "unit"},
+    "kiosk": {"form_id": "form", "unit_id": "unit"},
 }
 
 
@@ -334,10 +337,19 @@ def query(db: Session, *, organisation_id: Optional[int], payload: AuditQuery) -
     return _page(db, organisation_id, rows, next_cursor)
 
 
-def _page(db: Session, organisation_id: Optional[int], rows: list[AuditEvent], next_cursor: Optional[str]) -> AuditPage:
-    names = repository.names(db, organisation_id=organisation_id, wanted=_refs_wanted(rows))
+def _page(
+    db: Session, organisation_id: Optional[int], rows: list[AuditEvent], next_cursor: Optional[str],
+    actor_hidden: frozenset[str] = frozenset(),
+) -> AuditPage:
+    names = repository.names(db, organisation_id=organisation_id, wanted=_refs_wanted(rows, actor_hidden))
+    items = [_read(r) for r in rows]
+    for item in items:
+        if item.action in actor_hidden:
+            item.actor_id = None
+            item.ip = None
+            item.correlation_id = None
     return AuditPage(
-        items=[_read(r) for r in rows],
+        items=items,
         next_cursor=next_cursor,
         names={kind: {str(k): v for k, v in found.items()} for kind, found in names.items() if found},
     )
@@ -366,7 +378,7 @@ def record_history(
         )
     except ValueError as exc:
         raise AppError(422, "audit.invalid_cursor") from exc
-    page = _page(db, organisation_id, rows, next_cursor)
+    page = _page(db, organisation_id, rows, next_cursor, allowed.actor_hidden_actions)
     for item in page.items:
         if item.action in allowed.masked_actions:
             item.changes = [Change(field=c.field, kind="hidden") for c in item.changes]

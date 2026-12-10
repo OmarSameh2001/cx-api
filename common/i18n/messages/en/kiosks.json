@@ -1,0 +1,16 @@
+{
+  "not_found": "Kiosk not found",
+  "form_not_found": "Form not found",
+  "branch_not_found": "Branch not found",
+  "form_not_public": "A kiosk needs a questionnaire that customers answer through a public link",
+  "form_not_published": "Publish the form before putting it on a kiosk",
+  "file_questions": "Forms with file upload questions can't run on a kiosk",
+  "not_a_branch": "Pick an active branch",
+  "branch_closed": "This kiosk's branch is closed",
+  "code_invalid": "That code isn't valid. Ask for a new one",
+  "unpaired": "This tablet isn't paired with a kiosk",
+  "paused": "This kiosk is paused",
+  "answered_in_future": "The tablet's clock is ahead: check its date and time",
+  "answered_too_long_ago": "Answers kept offline for more than {days} days can't be sent",
+  "name_required": "a name is required"
+}

@@ -25,6 +25,8 @@ PUBLIC_DRAFT_TTL_DAYS = _int("PUBLIC_DRAFT_TTL_DAYS", "30")
 # respondent (form + email, personal link or browser). Phones on one mobile
 # network, and everyone on a shop's Wi-Fi, share an address.
 PUBLIC_FORM_LOADS_PER_MINUTE_PER_IP = _int("PUBLIC_FORM_LOADS_PER_MINUTE_PER_IP", "120")
+# picker searches (T2.10.10), counted apart from form loads
+PUBLIC_LOOKUPS_PER_MINUTE_PER_IP = _int("PUBLIC_LOOKUPS_PER_MINUTE_PER_IP", "600")
 PUBLIC_SUBMITS_PER_MINUTE_PER_IP = _int("PUBLIC_SUBMITS_PER_MINUTE_PER_IP", "30")
 PUBLIC_SUBMITS_PER_HOUR_PER_RESPONDENT = _int("PUBLIC_SUBMITS_PER_HOUR_PER_RESPONDENT", "10")
 PUBLIC_DRAFT_SAVES_PER_MINUTE_PER_IP = _int("PUBLIC_DRAFT_SAVES_PER_MINUTE_PER_IP", "30")

@@ -83,7 +83,7 @@ def test_good_configs_are_stored(type_, config):
 
 
 @pytest.mark.parametrize("type_, config", [
-    ("scale", {"max": 2}),
+    ("scale", {"max": 1}),
     ("scale", {"max": 11}),
     ("scale", {"min": 2}),
     ("rating", {"levels": 12}),
@@ -117,7 +117,7 @@ def test_grids_need_rows_even_when_no_config_is_sent():
 def test_defaults_are_not_stored_but_are_served():
     assert validate_question_config("scale", {"min": 1, "max": 5, "allow_na": False}) is None
     assert config_with_defaults("scale", None) == {"min": 1, "max": 5, "allow_na": False}
-    assert respondent_config("rating", None) == {"levels": 5}
+    assert respondent_config("rating", None) == {"levels": 5, "icon": "star"}
     assert respondent_config("likert", {"rows": ["Clean"]})["columns"][0] == "Strongly disagree"
     read = FormFieldRead.model_validate(field("scale", options=["Low", "High"]))
     assert read.config == {"min": 1, "max": 5, "allow_na": False}

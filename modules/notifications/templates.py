@@ -47,6 +47,11 @@ TEMPLATES: dict[str, dict[str, Text]] = {
         "en": Text("New response to {form}", "Someone answered {form}. The form is anonymous."),
         "ar": Text("رد جديد على {form}", "أجاب أحدهم على {form}. هذا النموذج بدون أسماء."),
     },
+    # a response to review (T2.10.13); {due} is a date, or "no due date"
+    "submission.review_assigned": {
+        "en": Text("Response to review: {form}", "You were asked to review a response to {form}. Due: {due}."),
+        "ar": Text("رد للمراجعة: {form}", "طُلب منك مراجعة رد على {form}. الموعد: {due}."),
+    },
     "form.assigned": {
         "en": Text("New form to answer: {form}", "{form} was assigned to you. Please answer it by {due}."),
         "ar": Text("نموذج جديد للإجابة: {form}", "تم إسناد {form} إليك. يرجى الإجابة عليه قبل {due}."),

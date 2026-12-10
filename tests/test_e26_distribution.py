@@ -304,3 +304,20 @@ def test_the_list_shows_how_far_each_invitation_got(client, rows, monkeypatch):
     items = client.get("/forms/7/customer-assignments", headers=ADMIN).json()["items"]
     assert items[0]["email_status"] == "sent" and items[0]["email_count"] == 2 and items[0]["opened_at"]
     assert items[1]["email_status"] is None and items[1]["opened_at"] is None
+
+
+def test_on_a_verified_domain_the_emailed_link_uses_it(client, db, rows, monkeypatch):
+    # T2.10.17: the organisation's own domain, asked for the caller's organisation
+    from modules.custom_domains import service as custom_domains_service
+
+    asked = []
+    monkeypatch.setattr(
+        custom_domains_service, "public_origin",
+        lambda db, organisation_id: asked.append(organisation_id) or "https://forms.acme.io",
+    )
+    client.post(URL, headers=ADMIN, json={"assignment_ids": [301]})
+    [row] = deliveries(db)
+    assert asked == [10]
+    assert row.link.startswith("https://forms.acme.io/public/form/") and "invite=" in row.link
+    # already whole, the app's address isn't put before it
+    assert row.link in notifications.message_for(row).text

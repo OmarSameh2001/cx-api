@@ -3,6 +3,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from common.dto import Page
+from common.errors import AppError
 from modules.auth.dto import EmployeePrincipal
 
 from . import access, service
@@ -19,6 +20,7 @@ from .dto import (
     FormVersionSummary,
     PrefillLinkCreate,
     PrefillLinkRead,
+    LookupOption,
 )
 from .model import Form, PublishedForm
 
@@ -62,6 +64,7 @@ def _read(db: Session, form: Form) -> FormRead:
             "has_submissions": service.has_submissions(db, form),
             "has_unpublished_changes": service.has_unpublished_changes(form),
             "media": service.media_for(db, form),
+            "draft_etag": service.draft_etag(form),
         }
     )
 
@@ -91,12 +94,36 @@ def duplicate_form(db: Session, form_id: int, employee: EmployeePrincipal) -> Fo
 
 
 def update_form(
-    db: Session, form_id: int, payload: FormUpdate, employee: EmployeePrincipal
+    db: Session, form_id: int, payload: FormUpdate, employee: EmployeePrincipal,
+    if_match: Optional[str] = None,
 ) -> FormRead:
     form = service.update_form(
-        db, form_id=form_id, payload=payload, employee=employee
+        db, form_id=form_id, payload=payload, employee=employee, if_match=if_match
     )
     return _read(db, form)
+
+
+def lookup_options(
+    db: Session, form_id: int, field_id: int, employee: EmployeePrincipal, *,
+    search: str, country: Optional[str], locale: str, codes: Optional[list[str]] = None,
+) -> list[LookupOption]:
+    """A picker's options, in the caller's organisation only. Someone who
+    reads the form (its builder, its reviewers) gets any version's question
+    or the draft's; anyone else only if they may answer the form, and only
+    a published version's (the one their attempt started on may be older)."""
+    from modules.submissions import service as submissions_service
+
+    form = service.get_form(db, form_id, organisation_id=employee.organisation_id)
+    if access.can_read_form(employee, form):
+        field = service.find_published_field(db, form, field_id)
+    else:
+        submissions_service.ensure_can_answer(form, employee)
+        field = service.find_published_field(db, form, field_id, include_draft=False)
+    if field is None:
+        raise AppError(404, "forms.lookup_not_found")
+    return service.field_lookup_options(
+        db, field, form.organisation_id, search=search, country=country, locale=locale, codes=codes,
+    )
 
 
 def delete_form(db: Session, form_id: int, employee: EmployeePrincipal) -> None:

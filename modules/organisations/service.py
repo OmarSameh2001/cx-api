@@ -10,7 +10,7 @@ from modules.auth.dto import EmployeePrincipal
 from modules.roles import service as roles_service
 
 from . import repository
-from .dto import OrganisationCreate, OrganisationUpdate
+from .dto import OrganisationBranding, OrganisationCreate, OrganisationUpdate, RespondentBrand
 from .model import Organisation
 
 # Billing and integration fields only the platform may change.
@@ -85,6 +85,9 @@ def update_organisation(
             raise AppError(403, "organisations.platform_fields", changed=', '.join(changed))
         for f in PLATFORM_ONLY_FIELDS:
             data.pop(f, None)
+    if "branding" in data:
+        # only the colours set; null or {} goes back to the app's own
+        data["branding"] = {k: v for k, v in (data["branding"] or {}).items() if v}
     before = audit.snapshot(org)
     if "logo_file_id" in data:
         _set_logo_file(db, org, data.pop("logo_file_id"), viewer)
@@ -133,6 +136,25 @@ def logo_links(db: Session, org: Organisation) -> Optional[tuple[str, Optional[s
     except HTTPException:
         return None  # storage down: show no logo rather than fail the page
     return url, thumb
+
+
+def brand_for(db: Session, organisation_id: int) -> Optional[RespondentBrand]:
+    """The organisation's name, logo and colours, for the respondent pages of
+    its own forms (T2.10.16). Respondents aren't signed in to it, so this is
+    only what the organisation shows them; called with the form's own
+    organisation id."""
+    org = repository.get_organisation(db, organisation_id)
+    if org is None:
+        return None
+    links = logo_links(db, org)
+    try:
+        colours = OrganisationBranding.model_validate(org.branding or {})
+    except ValueError:
+        colours = OrganisationBranding()
+    return RespondentBrand(
+        name=org.name, logo=links[0] if links else org.logo,
+        primary_color=colours.primary_color, background_color=colours.background_color,
+    )
 
 
 def delete_organisation(db: Session, org_id: int) -> None:

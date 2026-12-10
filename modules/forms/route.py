@@ -1,8 +1,9 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
+from common import i18n
 from common.decorator.permission import require_permission
 from common.dto import Page
 from db import get_db
@@ -20,6 +21,7 @@ from .dto import (
     FormVersionDiff,
     FormVersionRead,
     FormVersionSummary,
+    LookupOption,
     PrefillLinkCreate,
     PrefillLinkRead,
 )
@@ -96,14 +98,37 @@ def create_form(
     return controller.create_form(db, payload, employee)
 
 
+@router.get("/{form_id}/lookup-options/{field_id}", response_model=list[LookupOption])
+def lookup_options(
+    form_id: int,
+    field_id: int,
+    request: Request,
+    search: str = Query(default="", max_length=100),
+    # the country an earlier question picked, for a city picker that follows it
+    country: Optional[str] = Query(default=None, min_length=2, max_length=2),
+    # instead of searching: the labels of these codes (an answer already given)
+    codes: Optional[list[str]] = Query(default=None, max_length=50),
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """What a picker question offers (T2.10.10), for an employee answering
+    the form or reading it."""
+    return controller.lookup_options(
+        db, form_id, field_id, employee, search=search, country=country, locale=i18n.request_locale(request),
+        codes=codes,
+    )
+
+
 @router.patch("/{form_id}", response_model=FormRead)
 def update_form(
     form_id: int,
     payload: FormUpdate,
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
+    # the draft_etag the editor last read: a save over a newer draft is a 409
+    if_match: Optional[str] = Header(default=None),
 ):
-    return controller.update_form(db, form_id, payload, employee)
+    return controller.update_form(db, form_id, payload, employee, if_match=if_match)
 
 
 @router.post(

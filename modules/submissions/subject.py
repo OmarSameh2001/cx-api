@@ -23,6 +23,8 @@ from modules.forms import behaviour
 from modules.units import repository as units_repository
 
 LINK, PICKED = "link", "picked"
+# the branch of the kiosk tablet it was answered on (T2.10.18)
+KIOSK = "kiosk"
 
 
 @dataclass
@@ -108,6 +110,38 @@ def picked(
     if not subject.empty:
         subject.source = PICKED
     return subject
+
+
+ANSWER = "answer"
+
+
+def of(submission) -> Subject:
+    return Subject(
+        getattr(submission, "subject_employee_id", None), getattr(submission, "subject_unit_id", None),
+        getattr(submission, "subject_source", None),
+    )
+
+
+def from_answers(db: Session, form, answers: dict, about: Subject) -> Subject:
+    """The branch a picker question picked is the branch the response is
+    about (T2.10.10), when the question says so and nothing else (a signed
+    link, the respondent's own pick) already does."""
+    from modules.forms.dto import branch_id_of, read_config
+
+    if about.unit_id is not None:
+        return about
+    for f in getattr(form, "fields", []):
+        if f.type != "lookup":
+            continue
+        config = read_config("lookup", f.config)
+        if config is None or config.source != "branch" or not config.sets_subject:
+            continue
+        unit_id = branch_id_of(answers.get(str(f.id)))
+        unit = _unit(db, unit_id, form.organisation_id) if unit_id is not None else None
+        # an active branch, as a respondent's own pick must be (picked())
+        if unit is not None and unit.type == "branch" and unit.is_active:
+            return Subject(about.employee_id, unit.id, ANSWER)
+    return about
 
 
 def apply(submission, subject: Subject) -> None:

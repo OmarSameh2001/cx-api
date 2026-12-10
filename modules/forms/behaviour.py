@@ -16,7 +16,7 @@ from common.errors import AppError
 from common.services import signing
 from config import FormsEnv
 
-from .dto import CHOICE_TYPES, DISPLAY_TYPES, EndingScreen, FormSettingsRead
+from .dto import CHOICE_TYPES, DISPLAY_TYPES, GRID_TYPES, EndingScreen, FormSettingsRead
 
 
 def _now() -> datetime:
@@ -48,10 +48,13 @@ def availability(form, now: Optional[datetime] = None, *, grace: timedelta = tim
     return OPEN
 
 
-def ensure_taking_responses(form, *, prefix: str, grace: timedelta = timedelta(0)) -> None:
+def ensure_taking_responses(
+    form, *, prefix: str, grace: timedelta = timedelta(0), at: Optional[datetime] = None,
+) -> None:
     """Raises `<prefix>.not_open_yet` or `<prefix>.closed_on` (or the form's
-    own closed message) outside the form's dates."""
-    state = availability(form, grace=grace)
+    own closed message) outside the form's dates: now's, or `at`, when the
+    answers were given (a kiosk's offline answers, T2.10.19)."""
+    state = availability(form, at, grace=grace)
     if state == OPEN:
         return
     s = settings_of(form)
@@ -138,12 +141,20 @@ def new_seed() -> int:
     return secrets.randbits(31)
 
 
+def _config_flag(field, name: str) -> bool:
+    config = getattr(field, "config", None)
+    return bool(isinstance(config, dict) and config.get(name))
+
+
 def shuffled_order(form, seed: int) -> Optional[dict[str, Any]]:
     """The order one attempt is shown, from its seed: questions shuffled within
-    their section (display blocks stay where they are), and choice options
-    shuffled. None when the form shuffles nothing."""
+    their section (display blocks stay where they are), choice options
+    shuffled (on the whole form, or per question: T2.10.4), and the rows of
+    grids that ask for it. None when the form shuffles nothing."""
     s = settings_of(form)
-    if not (s.shuffle_questions or s.shuffle_options):
+    own_options = {f.id for f in form.fields if f.type in CHOICE_TYPES and _config_flag(f, "shuffle_options")}
+    own_rows = {f.id for f in form.fields if f.type in GRID_TYPES and _config_flag(f, "shuffle_rows")}
+    if not (s.shuffle_questions or s.shuffle_options or own_options or own_rows):
         return None
     rng = random.Random(seed)
     fields = sorted(form.fields, key=lambda f: (f.order, f.id))
@@ -159,25 +170,42 @@ def shuffled_order(form, seed: int) -> Optional[dict[str, Any]]:
             for i, fid in zip(positions, moved):
                 ids[i] = fid
     options: dict[str, list[str]] = {}
-    if s.shuffle_options:
-        for f in fields:
-            if f.type in CHOICE_TYPES and f.options and len(f.options) > 1:
-                shuffled = list(f.options)
-                rng.shuffle(shuffled)
-                options[str(f.id)] = shuffled
-    return {"seed": seed, "fields": ids, "options": options}
+    for f in fields:
+        if f.type in CHOICE_TYPES and (s.shuffle_options or f.id in own_options) and f.options and len(f.options) > 1:
+            shuffled = list(f.options)
+            rng.shuffle(shuffled)
+            options[str(f.id)] = shuffled
+    rows: dict[str, list[str]] = {}
+    for f in fields:
+        grid_rows = (f.config or {}).get("rows") if f.id in own_rows else None
+        if isinstance(grid_rows, list) and len(grid_rows) > 1:
+            shuffled = list(grid_rows)
+            rng.shuffle(shuffled)
+            rows[str(f.id)] = shuffled
+    order: dict[str, Any] = {"seed": seed, "fields": ids, "options": options}
+    if rows:
+        order["rows"] = rows
+    return order
 
 
 def apply_order(fields: list, order: Optional[dict[str, Any]]) -> None:
     """Puts respondent fields (RespondentField / PublicFormField) in an
     attempt's order, in place. Option pictures move with their options.
-    Anything the order doesn't cover keeps its own place."""
+    Anything the order doesn't cover keeps its own place.
+
+    A grid's shuffled rows go in `config.row_order`, for showing only:
+    `config.rows` keeps the form's order, which rules read rows by
+    (q.<key>.<n>) in the browser as on the server."""
     if not order:
         return
     position = {fid: i for i, fid in enumerate(order.get("fields") or [])}
     tail = len(position)
     for f in fields:
         f.order = position.get(f.id, tail + f.order)
+        rows = (order.get("rows") or {}).get(str(f.id))
+        own_rows = (f.config or {}).get("rows")
+        if rows and isinstance(own_rows, list) and sorted(rows) == sorted(own_rows):
+            f.config = {**f.config, "row_order": list(rows)}
         shuffled = (order.get("options") or {}).get(str(f.id))
         if not shuffled or not f.options or sorted(shuffled) != sorted(f.options):
             continue
@@ -310,7 +338,10 @@ def token_submission_id(token: Any) -> Optional[int]:
     if not isinstance(token, str) or "." not in token or len(token) > 200:
         return None
     head = token.split(".", 1)[0]
-    return int(head) if head.isdigit() else None
+    # plain digits that fit an id ("²" is a digit to Python, not to int())
+    if not (head.isascii() and head.isdigit() and len(head) <= 10) or int(head) >= 2**31:
+        return None
+    return int(head)
 
 
 def resume_token(submission) -> str:

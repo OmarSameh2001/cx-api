@@ -2,7 +2,7 @@ import zlib
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import cast, func, or_, select, update
+from sqlalchemy import and_, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session, defer, selectinload
 
@@ -105,6 +105,20 @@ _SORT_COLUMNS = {
 }
 
 
+def review_conditions(review_in: Sequence[str], now: datetime) -> list[Any]:
+    """Responses whose review is one of `review_in` (T2.10.13): "none" (not
+    reviewed), a status, or "overdue" (in review past its due date)."""
+    wanted = []
+    if "none" in review_in:
+        wanted.append(Submission.review_status.is_(None))
+    statuses = [s for s in review_in if s in ("in_review", "approved", "rejected")]
+    if statuses:
+        wanted.append(Submission.review_status.in_(statuses))
+    if "overdue" in review_in:
+        wanted.append(and_(Submission.review_status == "in_review", Submission.review_due_at < now))
+    return [or_(*wanted)] if wanted else []
+
+
 def list_submissions(
     db: Session,
     *,
@@ -133,6 +147,8 @@ def list_submissions(
             selectinload(Submission.customer),
             selectinload(Submission.subject_employee),
             selectinload(Submission.subject_unit),
+            # the review column names who reviews it (T2.10.13)
+            selectinload(Submission.review_assignee),
         )
     )
     stmt = _apply_filters(

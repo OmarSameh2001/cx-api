@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 
 from modules.forms.dto import FormType, SubmitterType
 
+from .dto import ReviewIssue
+
 
 SectionRef = Union[int, Literal["end"]]
 
@@ -90,3 +92,9 @@ class GeneratedForm(BaseModel):
     sections: list[GeneratedSection] = Field(
         default_factory=list, description="Use for a form WITH sections; leave empty otherwise."
     )
+
+
+class ReviewResult(BaseModel):
+    """What the model returns when reviewing questions (T2.10.14): issues in
+    the API's own shape."""
+    issues: list[ReviewIssue] = Field(default_factory=list)

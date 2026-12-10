@@ -169,7 +169,8 @@ def test_file_config_is_validated_and_stored(client, created):
     assert res.status_code == 201, res.text
     stored = {"max_mb": 2.0, "allowed_types": ["application/pdf"], "image": {"quality": 70}}
     assert created[0].fields[0].config == stored
-    assert res.json()["fields"][0]["config"] == stored
+    # served with its defaults (T2.10.6 added max_files)
+    assert res.json()["fields"][0]["config"] == {**stored, "max_files": 1}
 
 
 def test_empty_config_is_stored_as_none(client, created):
@@ -271,7 +272,7 @@ def test_respondents_get_the_question_config(client, monkeypatch, with_file_ques
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
     res = client.get("/submissions/500/form", headers=employee_token(id=2))
     assert res.status_code == 200, res.text
-    assert res.json()["fields"][-1]["config"] == {"max_mb": 1.0}
+    assert res.json()["fields"][-1]["config"] == {"max_mb": 1.0, "max_files": 1}
 
 
 def test_respondents_never_get_undeclared_config_keys(client, monkeypatch, with_file_question):

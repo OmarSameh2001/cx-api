@@ -1,0 +1,11 @@
+{
+  "not_found": "Custom domain not found",
+  "admin_only": "Only the organisation's admin can change its domains",
+  "unavailable": "Custom domains aren't available right now",
+  "reserved": "{hostname} can't be used: it is the app's own",
+  "taken": "{hostname} is already in use",
+  "too_many": "An organisation can have up to {limit} domains",
+  "hostname_only": "a domain name only, like forms.example.com",
+  "not_hostname": "not a domain name",
+  "not_ip": "a domain name, not an IP address"
+}

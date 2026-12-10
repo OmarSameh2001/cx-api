@@ -11,6 +11,10 @@ class PermissionKey:
         "assignments",
         "roles",
         "audit",
+        # answer lists for picker questions (T2.10.10)
+        "lookup_lists",
+        # kiosk tablets at branches (T2.10.18)
+        "kiosks",
     ]
 
     ACTIONS = [

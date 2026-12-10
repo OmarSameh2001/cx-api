@@ -49,6 +49,10 @@ EXCEPTIONS = {
     ("DELETE", "/roles/{role_id}/permissions/{permission_id}"): "roles:update",
     # drafting a form with AI is part of creating one
     ("POST", "/ai/forms/generate"): "forms:create",
+    # and so is having AI review its questions (T2.10.14)
+    ("POST", "/ai/forms/review"): "forms:create",
+    # a new pairing code changes the kiosk: the old tablet stops working (T2.10.18)
+    ("POST", "/kiosks/{kiosk_id}/pairing"): "kiosks:update",
     # assigning a form to customers (T2.5.7) means seeing them; changing the
     # assignments also needs the right to manage the form (checked in the service)
     ("GET", "/forms/{form_id}/customer-assignments"): "customers:read",

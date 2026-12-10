@@ -24,6 +24,8 @@ EVENT_TYPES = (
     "submission.expired",
     # the respondent changed a submitted response (T2.2.11)
     "submission.edited",
+    # its review moved on: in review, approved, rejected (T2.10.13)
+    "submission.status_changed",
     "form.published",
     "file.uploaded",
 )

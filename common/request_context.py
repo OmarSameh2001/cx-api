@@ -20,6 +20,9 @@ class RequestContext:
     # the signed-in employee, from the access token
     actor_id: Optional[int] = None
     organisation_id: Optional[int] = None
+    # the browser's Origin header: on an organisation's own domain only its
+    # forms open (custom_domains, T2.10.17)
+    origin: Optional[str] = None
 
 
 _EMPTY = RequestContext()
@@ -44,11 +47,11 @@ def current() -> RequestContext:
     return _current.get() or _EMPTY
 
 
-def start(correlation_id: uuid.UUID, ip: Optional[str]) -> object:
+def start(correlation_id: uuid.UUID, ip: Optional[str], origin: Optional[str] = None) -> object:
     """Begins a request's context; returns the token `end()` takes. The
     context object is shared by reference, so middleware further in (auth)
     can fill in the actor and code anywhere below sees it."""
-    return _current.set(RequestContext(correlation_id=correlation_id, ip=ip))
+    return _current.set(RequestContext(correlation_id=correlation_id, ip=ip, origin=origin))
 
 
 def end(token: object) -> None:

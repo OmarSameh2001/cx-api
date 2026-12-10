@@ -16,6 +16,13 @@ def get_form(db: Session, form_id: int) -> Optional[Form]:
     return db.execute(stmt).scalar_one_or_none()
 
 
+def lock_form(db: Session, form_id: int) -> None:
+    """Holds the form until the transaction ends, so two saves of its draft
+    take turns: the second compares its If-Match with what the first saved.
+    Call it before loading the form."""
+    db.execute(select(Form.id).where(Form.id == form_id).with_for_update())
+
+
 def get_form_by_token(db: Session, token: str) -> Optional[Form]:
     stmt = (
         select(Form)

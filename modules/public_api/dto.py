@@ -3,6 +3,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from modules.organisations.dto import RespondentBrand
 from modules.forms.dto import FormTheme, respondent_config
 from modules.submissions.answer_rules import plain_digits
 from modules.submissions.dto import EndingRead, RespondentSection, _theme_or_none
@@ -123,6 +124,8 @@ class PublicForm(BaseModel):
     theme: Optional[FormTheme] = None
     # links to the images the questions and the theme use, by file id
     media: dict[str, str] = {}
+    # who the form is from: the organisation's name, logo and colours (T2.10.16)
+    brand: Optional[RespondentBrand] = None
 
     # --- E2.2, filled in by the service ---
     # outside the form's dates no questions are served (T2.2.1)
@@ -134,6 +137,8 @@ class PublicForm(BaseModel):
     anonymous: bool = False
     allow_resume: bool = False
     show_progress: bool = False
+    # one question per screen (T2.10.12)
+    layout: str = "classic"
     # the language to show the page in; "auto": the respondent's own (T2.8.1)
     language: str = "auto"
     # how long a response can be changed after submitting, if at all

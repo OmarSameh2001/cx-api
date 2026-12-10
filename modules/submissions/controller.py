@@ -16,6 +16,7 @@ from .dto import (
     SubmissionDetail,
     EndingRead,
     GradingUpdate,
+    ReviewUpdate,
     SubmissionDraftUpdate,
     SubmissionEdit,
     SubmissionFinalize,
@@ -38,6 +39,7 @@ def list_submissions(
     limit: int,
     offset: int,
     filters: Optional[ResultsFilters] = None,
+    review_in: Optional[list[str]] = None,
 ) -> Page[SubmissionRead]:
     items, total = service.list_submissions(
         db,
@@ -51,6 +53,7 @@ def list_submissions(
         limit=limit,
         offset=offset,
         filters=filters,
+        review_in=review_in,
     )
     return Page(
         items=[service.serialize_read(i, principal=principal) for i in items],
@@ -70,7 +73,7 @@ def get_submission(
 
 
 def get_submission_detail(
-    db: Session, submission_id: int, principal: Principal
+    db: Session, submission_id: int, principal: Principal, locale: str = "en"
 ) -> SubmissionDetail:
     submission = service.get_submission(
         db, submission_id=submission_id, principal=principal
@@ -79,6 +82,13 @@ def get_submission_detail(
     if detail.fields and detail.fields[0].question is not None and submission.form is not None:
         # questions are shown (revealed): so are their pictures
         detail.media = forms_service.media_for(db, as_answered(submission), with_theme=False)
+    if detail.answers and submission.form is not None:
+        # a picker's answer is a code: its name, in the reader's language (T2.10.10)
+        label = forms_service.lookup_labeller(db, submission.form.organisation_id, locale)
+        for f in as_answered(submission).fields:
+            code = detail.answers.get(str(f.id))
+            if f.type == "lookup" and isinstance(code, str) and code:
+                detail.lookup_labels[str(f.id)] = str(label(f, code))
     return detail
 
 
@@ -92,9 +102,13 @@ def get_respondent_form(
     behaviour.apply_order(read.fields, submission.question_order)
     settings = behaviour.settings_of(form)
     window = behaviour.edit_window(form)
+    from modules.organisations import service as organisations
+
     return read.model_copy(update={
         "media": forms_service.media_for(db, form),
+        "brand": organisations.brand_for(db, form.organisation_id),
         "show_progress": settings.show_progress,
+        "layout": settings.layout,
         "anonymous": behaviour.is_anonymous(form),
         "subject": service.respondent_subject(submission),
         "answers": submission.answers or {},
@@ -165,12 +179,20 @@ def edit_submission(
 
 
 def grade_submission(
-    db: Session, submission_id: int, payload: GradingUpdate, principal: Principal
+    db: Session, submission_id: int, payload: GradingUpdate, principal: Principal, locale: str = "en"
 ) -> SubmissionDetail:
     submission = service.grade_by_hand(
         db, submission_id=submission_id, payload=payload, principal=principal
     )
-    return get_submission_detail(db, submission.id, principal)
+    # in the reader's language, as the detail they graded from (picker labels)
+    return get_submission_detail(db, submission.id, principal, locale)
+
+
+def change_review(
+    db: Session, submission_id: int, payload: ReviewUpdate, principal: Principal
+) -> SubmissionRead:
+    submission = service.change_review(db, submission_id=submission_id, payload=payload, principal=principal)
+    return service.serialize_read(submission, principal=principal)
 
 
 def reveal_submission(

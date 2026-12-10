@@ -103,10 +103,39 @@ def _no_customer_assignments(monkeypatch):
     monkeypatch.setattr(assignments_repo, "find", lambda db, **kw: None)
 
 
+from modules.organisations import service as _organisations_service  # noqa: E402
+
+REAL_BRAND_FOR = _organisations_service.brand_for
+
+from modules.custom_domains import service as _custom_domains_service  # noqa: E402
+
+REAL_PUBLIC_ORIGIN = _custom_domains_service.public_origin
+
+
+@pytest.fixture(autouse=True)
+def _no_brand(monkeypatch):
+    # respondent pages carry the organisation's brand (T2.10.16), read from
+    # its row; tests of it put the real one back (REAL_BRAND_FOR)
+    from modules.organisations import service as organisations_service
+
+    monkeypatch.setattr(organisations_service, "brand_for", lambda db, organisation_id: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_custom_domain(monkeypatch):
+    # emailed links go on the organisation's verified domain (T2.10.17); none
+    # unless a test sets one
+    monkeypatch.setattr(_custom_domains_service, "public_origin", lambda db, organisation_id: None)
+
+
 @pytest.fixture(autouse=True)
 def _no_locks(monkeypatch):
-    # requests that change a response lock it first; the fake session has no rows
+    # requests that change a response (or a form's draft) lock it first; the
+    # fake session has no rows
+    from modules.forms import repository as forms_repo
     from modules.submissions import repository as submissions_repo
+
+    monkeypatch.setattr(forms_repo, "lock_form", lambda db, form_id: None)
 
     monkeypatch.setattr(submissions_repo, "lock_submission", lambda db, submission_id: None)
     monkeypatch.setattr(submissions_repo, "lock_respondent", lambda db, form_id, who: None)

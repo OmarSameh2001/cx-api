@@ -3,7 +3,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
+from common import i18n
 from common.rate_limit import client_ip, enforce
+from modules.forms.dto import LookupOption
 from config import FilesEnv, FormsEnv
 from db import get_db
 
@@ -35,6 +37,7 @@ router = APIRouter(prefix="/public", tags=["public"])
 # client IP, and per form + email (or browser, on anonymous forms) so one
 # identity can't be hammered (or have its attempts used up) from many addresses.
 FORM_LOADS_PER_MINUTE = FormsEnv.PUBLIC_FORM_LOADS_PER_MINUTE_PER_IP
+LOOKUPS_PER_MINUTE = FormsEnv.PUBLIC_LOOKUPS_PER_MINUTE_PER_IP
 SUBMITS_PER_MINUTE_PER_IP = FormsEnv.PUBLIC_SUBMITS_PER_MINUTE_PER_IP
 SUBMITS_PER_HOUR_PER_EMAIL = FormsEnv.PUBLIC_SUBMITS_PER_HOUR_PER_RESPONDENT
 DRAFT_SAVES_PER_MINUTE_PER_IP = FormsEnv.PUBLIC_DRAFT_SAVES_PER_MINUTE_PER_IP
@@ -123,6 +126,26 @@ def edit_public_response(
 
 
 # --- uploads ----------------------------------------------------------------------
+
+
+@router.get("/forms/{token}/lookup-options/{field_id}", response_model=list[LookupOption])
+def public_lookup_options(
+    token: str,
+    field_id: int,
+    request: Request,
+    search: str = Query(default="", max_length=100),
+    country: Optional[str] = Query(default=None, min_length=2, max_length=2),
+    # instead of searching: the labels of these codes (an answer already given)
+    codes: Optional[list[str]] = Query(default=None, max_length=50),
+    db: Session = Depends(get_db),
+):
+    """What a picker question offers (T2.10.10): countries, cities, the
+    form's organisation's branches (their names and ids) or its own list."""
+    # a bucket of its own: typing in pickers mustn't stop forms loading for
+    # everyone behind the same address (a branch kiosk, an office network)
+    enforce(f"public-lookup:{client_ip(request)}", LOOKUPS_PER_MINUTE, 60)
+    return controller.lookup_options(db, token, field_id, search=search, country=country,
+                                     locale=i18n.request_locale(request), codes=codes)
 
 
 @router.get("/forms/{token}/fields/{field_id}/limits", response_model=EffectiveLimitsRead)

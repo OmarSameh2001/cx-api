@@ -265,6 +265,20 @@ def _value_conditions(
     return out
 
 
+def json_answers(db: Session, *, limit: int, **filters: Any) -> dict[str, list[Any]]:
+    """The JSON answers (lists, objects) per question key, newest first, at
+    most `limit` in all: what a ranking's summary is worked out from."""
+    out: dict[str, list[Any]] = {}
+    for key, value in db.execute(
+        select(SV.question_key, SV.value_json)
+        .where(*_value_conditions(**filters), SV.value_json.is_not(None))
+        .order_by(SV.submitted_at.desc(), SV.id.desc())
+        .limit(limit)
+    ).all():
+        out.setdefault(key, []).append(value)
+    return out
+
+
 def latest_texts(db: Session, *, per_question: int, max_chars: int, **filters: Any) -> dict[str, list[str]]:
     """The latest text answers per question key."""
     rank = func.row_number().over(

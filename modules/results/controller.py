@@ -13,8 +13,8 @@ def query_results(db: Session, payload: ResultsQuery, employee: EmployeePrincipa
     return service.query(db, employee=employee, payload=payload)
 
 
-def summary(db: Session, payload: SummaryQuery, employee: EmployeePrincipal) -> SummaryResponse:
-    return service.summary(db, employee=employee, payload=payload)
+def summary(db: Session, payload: SummaryQuery, employee: EmployeePrincipal, locale: str = "en") -> SummaryResponse:
+    return service.summary(db, employee=employee, payload=payload, locale=locale)
 
 
 def overview(db: Session, payload: OverviewQuery, employee: EmployeePrincipal) -> OverviewResponse:

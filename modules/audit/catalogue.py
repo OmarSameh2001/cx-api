@@ -72,6 +72,19 @@ ACTIONS: dict[str, Action] = {
     "unit.created": Action(S.INFO, "Unit added"),
     "unit.updated": Action(S.INFO, "Unit changed"),
     "unit.deleted": Action(S.NOTICE, "Unit removed"),
+    "lookup_list.created": Action(S.INFO, "Answer list added"),
+    "lookup_list.updated": Action(S.INFO, "Answer list changed"),
+    "lookup_list.deleted": Action(S.NOTICE, "Answer list removed"),
+    # the organisation's own domains for respondent pages (T2.10.17)
+    "custom_domain.added": Action(S.NOTICE, "Custom domain added"),
+    "custom_domain.status_changed": Action(S.NOTICE, "Custom domain verified or unverified"),
+    "custom_domain.removed": Action(S.NOTICE, "Custom domain removed"),
+    # kiosk tablets at branches (T2.10.18)
+    "kiosk.created": Action(S.INFO, "Kiosk added"),
+    "kiosk.updated": Action(S.INFO, "Kiosk changed"),
+    "kiosk.deleted": Action(S.NOTICE, "Kiosk removed"),
+    "kiosk.pairing_started": Action(S.NOTICE, "Kiosk pairing code made"),
+    "kiosk.paired": Action(S.NOTICE, "Kiosk tablet paired"),
     "customer.created": Action(S.INFO, "Customer added"),
     "customer.updated": Action(S.INFO, "Customer changed"),
     "customer.deleted": Action(S.NOTICE, "Customer removed"),
@@ -109,6 +122,7 @@ ACTIONS: dict[str, Action] = {
     "submission.score_changed": Action(S.WARNING, "Score changed by a regrade"),
     "submission.graded": Action(S.INFO, "Response graded by hand"),
     "submission.score_overridden": Action(S.WARNING, "Score overridden by hand"),
+    "submission.review_changed": Action(S.INFO, "Response review changed"),
     # --- the audit log itself --------------------------------------------------
     "audit.purged": Action(S.INFO, "Old audit entries removed"),
 }
@@ -172,9 +186,19 @@ TRACKED: dict[str, Tracked] = {
     ),
     "Organisation": Tracked(
         "organisation",
-        fields=("name", "industry", "logo_file_id", "contact_info", "subscription_plan_id", "subscription_end"),
+        fields=("name", "industry", "logo_file_id", "branding", "contact_info", "subscription_plan_id",
+                "subscription_end"),
         hidden=frozenset({"contact_info"}),
         organisation_attr="id",
+        title_attr="name",
+    ),
+    # an organisation's answer list for picker questions (T2.10.10)
+    # items are logged as codes added and removed (lookup_lists.service), not
+    # as the whole list, which may hold 2000 of them
+    "LookupList": Tracked("lookup_list", fields=("name",), title_attr="name"),
+    # a kiosk tablet (T2.10.18); its code and token hashes are never logged
+    "Kiosk": Tracked(
+        "kiosk", fields=("name", "form_id", "unit_id", "reset_seconds", "idle_seconds", "is_active"),
         title_attr="name",
     ),
     "Form": Tracked(
@@ -204,4 +228,4 @@ def tracked_for(obj: object) -> Tracked:
     return spec
 
 
-ENTITY_TYPES = sorted({t.entity_type for t in TRACKED.values()} | {"submission", "permission"})
+ENTITY_TYPES = sorted({t.entity_type for t in TRACKED.values()} | {"submission", "permission", "custom_domain"})

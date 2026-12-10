@@ -1,4 +1,6 @@
 import copy
+import hashlib
+import json
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -22,6 +24,10 @@ from .dto import (
     FormCreate,
     FormFieldCreate,
     FormSettings,
+    LookupConfig,
+    branch_id_of,
+    LookupOption,
+    read_config,
     FormSettingsPatch,
     FormSettingsRead,
     FormUpdate,
@@ -215,8 +221,29 @@ def _apply_logic(
                 s["routes"] = legacy
     for row in fields:
         row["branching"] = None
+    _check_city_pickers(sections, fields)
     logic.validate_logic(form_type, sections, fields, _hidden_keys(settings))
     return sections
+
+
+def _check_city_pickers(sections: Optional[list[dict]], fields: list[dict]) -> None:
+    """A city picker that follows a country question (country_key) names a
+    country picker before it: one that points nowhere would leave the city
+    waiting for a country that is never asked."""
+    position = {s["id"]: i for i, s in enumerate(ordered_sections(sections or []))}
+    ranked = sorted(
+        enumerate(fields),
+        key=lambda p: (position.get(p[1].get("section_id"), -1) if sections else 0, p[1].get("order") or 0, p[0]),
+    )
+    countries: set[str] = set()
+    for _, row in ranked:
+        if row.get("type") != "lookup":
+            continue
+        config = row.get("config") or {}
+        if config.get("source", "country") == "country" and row.get("key"):
+            countries.add(row["key"])
+        elif config.get("source") == "city" and config.get("country_key") and config["country_key"] not in countries:
+            raise AppError(422, "forms.lookup_country_key", question=row.get("question") or "")
 
 
 def has_submissions(db: Session, form: Form) -> bool:
@@ -357,6 +384,137 @@ def _comparable(snapshot: dict) -> dict:
     }
 
 
+# --- picker questions (T2.10.10) -------------------------------------------------
+
+LOOKUP_LIMIT = 50
+
+
+def _lookup_field(view, field_id: int):
+    field = next((f for f in view.fields if f.id == field_id and f.type == "lookup"), None)
+    if field is None:
+        raise AppError(404, "forms.lookup_not_found")
+    return field
+
+
+def lookup_options(
+    db: Session, view, field_id: int, *, search: str = "", country: Optional[str] = None, locale: str = "en",
+    codes: Optional[list[str]] = None,
+) -> list[LookupOption]:
+    """What a picker question of `view` offers; see field_lookup_options."""
+    return field_lookup_options(
+        db, _lookup_field(view, field_id), view.organisation_id,
+        search=search, country=country, locale=locale, codes=codes,
+    )
+
+
+def field_lookup_options(
+    db: Session, field, organisation_id: int, *, search: str = "", country: Optional[str] = None,
+    locale: str = "en", codes: Optional[list[str]] = None,
+) -> list[LookupOption]:
+    """What a picker question offers, matching `search`, in the reader's
+    language. Branches (active ones) and answer lists are the form's own
+    organisation's only. `country`: the country an earlier question picked,
+    for a city picker that follows one. `codes`: instead of searching, the
+    labels of these codes (an answer already given), the ones that still
+    exist."""
+    from common.services import places
+    from modules.lookup_lists import service as lookup_lists
+    from modules.units import repository as units_repository
+
+    if getattr(field, "type", None) != "lookup":
+        raise AppError(404, "forms.lookup_not_found")
+    config = read_config("lookup", field.config) or LookupConfig()
+    wanted = search.strip().casefold()
+    asked = list(dict.fromkeys(c for c in (codes or []) if c))[:LOOKUP_LIMIT] if codes is not None else None
+    if config.source in ("country", "city"):
+        if asked is not None:
+            labelled = ((c, places.label(config.source, c, locale)) for c in asked)
+            return [LookupOption(code=c, label=n) for c, n in labelled if n]
+        place_country = config.country or (country if country and len(country) == 2 and country.isalpha() else None)
+        rows = places.search(config.source, search, country=place_country.upper() if place_country else None,
+                             locale=locale, limit=LOOKUP_LIMIT)
+        return [LookupOption(code=c, label=n) for c, n in rows]
+    if config.source == "branch":
+        ids = None
+        if asked is not None:
+            ids = [i for i in (branch_id_of(c) for c in asked) if i is not None]
+            if not ids:
+                return []
+        units = units_repository.active_branches(
+            db, organisation_id=organisation_id, search=search.strip(), ids=ids, limit=LOOKUP_LIMIT,
+        )
+        return [LookupOption(code=str(u.id), label=u.name) for u in units]
+    items = lookup_lists.items_of(db, config.list_id, organisation_id)
+    if asked is not None:
+        chosen = set(asked)
+        return [LookupOption(code=i["code"], label=i.get(locale) or i["en"]) for i in items if i["code"] in chosen]
+    found = [
+        LookupOption(code=i["code"], label=i.get(locale) or i["en"])
+        for i in items
+        if not wanted or any(wanted in str(i.get(k) or "").casefold() for k in ("code", "en", "ar"))
+    ]
+    return found[:LOOKUP_LIMIT]
+
+
+def lookup_labeller(db: Session, organisation_id: int, locale: str = "en"):
+    """(field, code) -> the label a picker answer shows, in `locale`; the code
+    itself when it is gone (a branch removed, a list item renamed)."""
+    from common.services import places
+    from modules.lookup_lists import service as lookup_lists
+    from modules.units import repository as units_repository
+
+    lists: dict[Optional[int], dict[str, dict]] = {}
+    units: dict[int, Optional[str]] = {}
+
+    def label(field, code: Any) -> Any:
+        if not isinstance(code, str) or not code:
+            return code
+        config = read_config("lookup", getattr(field, "config", None))
+        source = config.source if config is not None else "country"
+        if source in ("country", "city"):
+            return places.label(source, code, locale) or code
+        if source == "branch":
+            unit_id = branch_id_of(code)
+            if unit_id is None:
+                return code
+            if unit_id not in units:
+                unit = units_repository.get_unit(db, unit_id)
+                units[unit_id] = unit.name if unit is not None and unit.organisation_id == organisation_id else None
+            return units[unit_id] or code
+        list_id = config.list_id if config is not None else None
+        if list_id not in lists:
+            lists[list_id] = {i["code"]: i for i in lookup_lists.items_of(db, list_id, organisation_id)}
+        item = lists[list_id].get(code)
+        return (item.get(locale) or item.get("en")) if item else code
+
+    return label
+
+
+def draft_etag(form: Form) -> str:
+    """A short fingerprint of everything the builder edits (T2.10.11): a
+    save sent with an older one was made over a newer draft, e.g. from
+    another tab, and is refused instead of overwriting it."""
+    state = {
+        **snapshot_of(form),
+        "name": form.name,
+        "description": form.description,
+        "submitter_type": list(form.submitter_type or []),
+        "assigned_to_units": list(form.assigned_to_units or []),
+        "settings": form.settings,
+    }
+    text = json.dumps(state, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
+
+
+def ensure_draft_unchanged(form: Form, if_match: Optional[str]) -> None:
+    """409 when the save was made over another draft than the one stored."""
+    if if_match is None:
+        return
+    wanted = if_match.strip().strip('"')
+    if wanted and wanted != "*" and wanted != draft_etag(form):
+        raise AppError(409, "forms.draft_changed")
+
+
 def has_unpublished_changes(form: Form) -> bool:
     version = form.current_version
     if version is None:
@@ -379,10 +537,11 @@ def as_answered(submission) -> "Form | PublishedForm":
     return published(submission.form) or submission.form
 
 
-def find_published_field(db: Session, form: Form, field_id: int):
+def find_published_field(db: Session, form: Form, field_id: int, *, include_draft: bool = True):
     """A question by id, as respondents may be answering it: the current
     version first, then older ones (an attempt started before a publish),
-    then the draft (the builder previewing a question's limits)."""
+    then, with include_draft, the draft (the builder previewing a question's
+    limits)."""
     view = published(form)
     for f in view.fields if view else []:
         if f.id == field_id:
@@ -393,6 +552,8 @@ def find_published_field(db: Session, form: Form, field_id: int):
         for f in (version.snapshot or {}).get("fields") or []:
             if f.get("id") == field_id:
                 return VersionField.from_snapshot(f)
+    if not include_draft:
+        return None
     return next((f for f in form.fields if f.id == field_id), None)
 
 
@@ -563,7 +724,7 @@ def diff_version(
             scoring_changed=_scoring_changed(version.snapshot, draft),
         )
     if against is not None:
-        if not against.isdigit():
+        if not (against.isascii() and against.isdigit() and len(against) <= 9):
             raise AppError(422, "forms.bad_compare_target")
         base = repository.get_version(db, form.id, int(against))
         if base is None:
@@ -888,13 +1049,19 @@ def _check_kept_config_scoring(form: Form, rows: list[dict]) -> None:
 
 
 def update_form(
-    db: Session, *, form_id: int, payload: FormUpdate, employee: EmployeePrincipal
+    db: Session, *, form_id: int, payload: FormUpdate, employee: EmployeePrincipal,
+    if_match: Optional[str] = None,
 ) -> Form:
     """Edits the draft. Respondents keep the published version until the
     draft is published (or the form is activated), so responses lock nothing:
-    their submissions stay tied to the version they answered."""
+    their submissions stay tied to the version they answered. With
+    `if_match`, only the draft it fingerprints is overwritten (T2.10.11)."""
+    # two tabs saving at once take turns, so the second one's If-Match is
+    # compared with the draft the first one saved
+    repository.lock_form(db, form_id)
     form = get_form(db, form_id, organisation_id=employee.organisation_id)
     _ensure_creator(form, employee.id)
+    ensure_draft_unchanged(form, if_match)
     _ensure_known_field_ids(form, payload)
     if payload.type is not None and payload.type != form.type and form.current_version_id is not None:
         raise CodedHTTPException(

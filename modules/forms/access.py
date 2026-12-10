@@ -34,6 +34,12 @@ def can_review(employee: EmployeePrincipal, form: Form) -> bool:
     return form.created_by == employee.id or can_review_all(employee)
 
 
+def could_review(form: Form, *, employee_id: int, is_admin: bool, permissions: list[str]) -> bool:
+    """can_review for someone other than the caller (their role's claims),
+    e.g. the person a response's review is given to."""
+    return form.created_by == employee_id or is_admin or bool(_REVIEW_PERMISSIONS & set(permissions or []))
+
+
 def can_see_answers(employee: EmployeePrincipal, form: Form) -> bool:
     return form.created_by == employee.id or _holds(employee, _ANSWER_PERMISSIONS)
 

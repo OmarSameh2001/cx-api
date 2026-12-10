@@ -46,8 +46,10 @@ _BLANKS = " \t\n\r"
 MAX_ROUTES = 50
 
 NUMBER_TYPES = {"number", "currency", "slider", "scale", "nps", "rating"}
-TEXT_TYPES = {"text", "long_text", "email", "phone_number", "date", "time", "single_choice", "dropdown"}
+TEXT_TYPES = {"text", "long_text", "email", "phone_number", "date", "time", "single_choice", "dropdown", "lookup"}
 NOT_APPLICABLE = "na"
+# how rules read an "Other" answer's own text (T2.10.2)
+OTHER = "__other__"
 
 
 # --- answers as rules read them --------------------------------------------------
@@ -75,22 +77,42 @@ def _grid_rows(field: Any) -> list[str]:
     return [r for r in rows if isinstance(r, str)] if isinstance(rows, list) else []
 
 
+def _other_reader(field: Any):
+    """For a question with an "Other" choice (T2.10.2): reads its own text as
+    OTHER, so a rule can ask whether "Other" was picked. None otherwise."""
+    if field.type not in ("single_choice", "multi_choice"):
+        return None
+    config = getattr(field, "config", None) or {}
+    if not (isinstance(config, dict) and config.get("allow_other")):
+        return None
+    options = {o for o in (getattr(field, "options", None) or []) if isinstance(o, str)}
+    return lambda v: v if v in options else OTHER
+
+
 def answer_value(field: Any, raw: Any) -> Any:
     """An answer as rules see it: null when unanswered; choices and text as
-    strings, several choices as a list; yes/no as true or false; numbers,
-    scales and ratings as numbers ("na" for a scale's N/A); a grid as
-    {row index: column(s)}; a file as true."""
+    strings, several choices as a list ("__other__" for an "Other" text);
+    yes/no as true or false; numbers, scales and ratings as numbers ("na"
+    for a scale's N/A); a grid as {row index: column(s)}; a file (or
+    several) as true."""
     type_ = field.type
     if type_ in DISPLAY_TYPES or _empty(raw):
         return None
+    other = _other_reader(field)
     if type_ in TEXT_TYPES:
-        return raw if isinstance(raw, str) else None
+        if not isinstance(raw, str):
+            return None
+        return other(raw) if other else raw
+    if type_ == "ranking":
+        # the options in order: q.<key>.0 is the one ranked first (T2.10.9)
+        ranked = [v for v in raw if isinstance(v, str)] if isinstance(raw, list) else []
+        return ranked or None
     if type_ in ("multi_choice", "image_choice"):
         if isinstance(raw, str):
-            return raw if type_ == "image_choice" else [raw]
+            return raw if type_ == "image_choice" else [other(raw) if other else raw]
         if isinstance(raw, list):
             chosen = [v for v in raw if isinstance(v, str)]
-            return chosen or None
+            return ([other(v) for v in chosen] if other else chosen) or None
         return None
     if type_ == "boolean":
         if isinstance(raw, bool):
@@ -116,7 +138,8 @@ def answer_value(field: Any, raw: Any) -> Any:
                     out[str(i)] = columns
         return out or None
     if type_ == "file":
-        return True if isinstance(raw, dict) and raw.get("file_id") is not None else None
+        items = raw if isinstance(raw, list) else [raw]
+        return True if any(isinstance(v, dict) and v.get("file_id") is not None for v in items) else None
     return raw if isinstance(raw, (str, bool, int, float)) else None
 
 
@@ -429,7 +452,8 @@ def check_rule(rule: Any, *, where: str, readable: dict[str, dict], hidden_keys:
         target = readable.get(ref.name)
         if target is None:
             _fail("forms.rule_reads_later_question", where=where, key=ref.name)
-        if ref.row is not None and target.get("type") not in GRID_TYPES:
+        # a grid's row, or a ranking's place
+        if ref.row is not None and target.get("type") not in GRID_TYPES | {"ranking"}:
             _fail("forms.rule_unknown_reference", where=where, ref=f"q.{ref.name}.{ref.row}")
 
 

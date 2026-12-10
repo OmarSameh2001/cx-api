@@ -373,6 +373,9 @@ def test_a_record_the_caller_cannot_open_has_no_history_for_them(client, history
     monkeypatch.setattr(roles_repo, "get_role", lambda db, rid, org: None)  # another organisation's
     assert client.get("/audit/records/role/2", headers=employee_token(permissions=["roles:read"])).status_code == 404
     assert client.get("/audit/records/role/1", headers=employee_token(permissions=["forms:read"])).status_code == 403
+    # a response that isn't there (or is another organisation's) has no history either (T2.10.13)
+    from modules.submissions import repository as subs_repo
+    monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: None)
     assert client.get("/audit/records/submission/1", headers=employee_token(permissions=["audit:read"])).status_code == 404
     assert history == {}
 

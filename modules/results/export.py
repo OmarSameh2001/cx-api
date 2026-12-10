@@ -49,11 +49,14 @@ class _Question:
         title = self.field.question or self.key
         return [f"{title} [{row}]" for row in self.rows] if self.field.type in GRID_TYPES else [title]
 
-    def cells(self, field: Optional[VersionField], answer: Any, locale: str) -> list[Any]:
+    def cells(self, field: Optional[VersionField], answer: Any, locale: str, labeller=None) -> list[Any]:
         if self.field.type in GRID_TYPES:
             answer = answer if isinstance(answer, dict) else {}
             return [_joined(answer.get(row)) for row in self.rows]
         shown = field or self.field
+        if shown.type == "lookup" and labeller is not None:
+            # the picked item's name, not its code (T2.10.10)
+            return [labeller(shown, answer)]
         return [_answer(shown.type, answer, locale, shown.options)]
 
 
@@ -76,8 +79,13 @@ def _answer(field_type: str, value: Any, locale: str, options: Optional[Sequence
         number = as_number(value)
         if number is not None:
             return int(number) if number == int(number) else number
-    if field_type == "file" and isinstance(value, dict):
-        return str(value.get("name") or "")
+    if field_type == "file" and isinstance(value, (dict, list)):
+        # one file, or several (T2.10.6)
+        items = value if isinstance(value, list) else [value]
+        return _joined([str(v.get("name") or "") for v in items if isinstance(v, dict)])
+    if field_type == "ranking" and isinstance(value, list):
+        # first to last (T2.10.9)
+        return " > ".join(str(v) for v in value)
     if field_type == "multi_choice" and isinstance(value, str):
         return _joined(split_choices(value, list(options or [])))
     return _joined(value)
@@ -113,7 +121,7 @@ def _questions(form, versions: Sequence[Any]) -> tuple[list[_Question], dict[tup
     return list(questions.values()), fields
 
 
-def _rows(form, versions, submissions: Iterable[Any], *, locale: str, question_keys) -> Iterable[list[Any]]:
+def _rows(form, versions, submissions: Iterable[Any], *, locale: str, question_keys, labeller=None) -> Iterable[list[Any]]:
     """The header, then one list of cells per response."""
     from modules.results import service as results_service
     from modules.submissions import service as submissions_service
@@ -161,7 +169,7 @@ def _rows(form, versions, submissions: Iterable[Any], *, locale: str, question_k
         ]
         for q in questions:
             field, answer_id = mine.get(q.key, (None, None))
-            cells += q.cells(field, answers.get(answer_id) if answer_id else None, locale)
+            cells += q.cells(field, answers.get(answer_id) if answer_id else None, locale, labeller)
         yield cells
 
 
@@ -187,9 +195,9 @@ def _safe_csv(value: Any) -> Any:
 
 def build(
     form, versions: Sequence[Any], submissions: Iterable[Any], *, locale: str, format: str,
-    question_keys: Optional[Sequence[str]] = None,
+    question_keys: Optional[Sequence[str]] = None, labeller=None,
 ) -> tuple[bytes, str]:
-    rows = _rows(form, versions, submissions, locale=locale, question_keys=question_keys)
+    rows = _rows(form, versions, submissions, locale=locale, question_keys=question_keys, labeller=labeller)
     if format == "csv":
         out = io.StringIO(newline="")
         writer = csv.writer(out)

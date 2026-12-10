@@ -349,6 +349,26 @@ def test_a_reload_with_the_attempt_token_keeps_the_order(client, db, stub_public
     assert added(db, Submission)[0].question_order["fields"] == order(first)
 
 
+def test_shuffled_grid_rows_come_as_a_display_order(client, stub_public, monkeypatch):
+    """Rules read a grid's rows by place (q.<key>.<n>) on the server and in
+    the browser alike, so the served rows stay in the form's order and the
+    shuffled ones come apart, to show (E2.10 review)."""
+    from modules.forms import service as forms_service
+
+    monkeypatch.setattr(forms_service, "media_for", lambda db, form, **kw: {})
+    rows = [f"R{i}" for i in range(10)]
+    form = make_form(type="questionnaire", sections=None)
+    form.fields = [FormField(id=10, key="g", question="Grid", type="choice_grid", order=0, score_weight=0,
+                             is_required=False,
+                             config={"rows": rows, "columns": ["Yes", "No"], "shuffle_rows": True})]
+    republish(form)
+    stub_public["form"] = form
+    form.public_token = "tok"
+    (grid,) = client.get("/public/forms/tok").json()["fields"]
+    assert grid["config"]["rows"] == rows
+    assert sorted(grid["config"]["row_order"]) == sorted(rows) and grid["config"]["row_order"] != rows
+
+
 def test_a_forged_attempt_token_is_ignored():
     assert behaviour.seed_from_attempt(7, "x.y") is None
     assert behaviour.seed_from_attempt(8, behaviour.attempt_token(7, 5)) is None

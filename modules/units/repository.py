@@ -93,6 +93,29 @@ def list_units(
     return list(db.execute(stmt).scalars().all())
 
 
+def active_branches(
+    db: Session,
+    *,
+    organisation_id: int,
+    search: str = "",
+    ids: Optional[list[int]] = None,
+    limit: int = 50,
+) -> list[Unit]:
+    """One organisation's active branches by name: those whose name contains
+    `search` (any case), or those of `ids`. For picker questions (T2.10.10)."""
+    stmt = select(Unit).where(
+        Unit.organisation_id == organisation_id,
+        Unit.type == "branch",
+        Unit.is_active.is_(True),
+    )
+    if ids is not None:
+        stmt = stmt.where(Unit.id.in_(ids))
+    elif search:
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        stmt = stmt.where(Unit.name.ilike(f"%{escaped}%", escape="\\"))
+    return list(db.execute(stmt.order_by(Unit.name, Unit.id).limit(limit)).scalars().all())
+
+
 def count_units(db: Session, *, organisation_id: int, type: Optional[str] = None) -> int:
     stmt = select(func.count()).select_from(Unit).where(Unit.organisation_id == organisation_id)
     if type is not None:

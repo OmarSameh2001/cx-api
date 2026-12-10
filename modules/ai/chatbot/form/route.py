@@ -7,7 +7,7 @@ from modules.auth.route import current_employee
 from modules.forms.dto import FormCreate
 
 from . import controller
-from .dto import FormGenerateRequest
+from .dto import FormGenerateRequest, FormReviewRequest, FormReviewResponse
 
 
 router = APIRouter(prefix="/forms")
@@ -23,3 +23,15 @@ async def generate_form(
     """A complete form draft from a description, in the exact shape
     POST /forms accepts. Nothing is saved."""
     return await controller.generate_form(payload=payload, employee=employee)
+
+
+@router.post("/review", response_model=FormReviewResponse, responses=AI_ERROR_RESPONSES)
+# reviewing questions is part of writing a form, and each call costs model usage
+@require_permission("forms:create")
+async def review_form(
+    payload: FormReviewRequest,
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Problems with the wording and options of the questions sent (T2.10.14):
+    leading, loaded, double-barrelled, duplicate... Nothing is changed or saved."""
+    return await controller.review_form(payload=payload, employee=employee)

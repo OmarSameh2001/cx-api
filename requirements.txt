@@ -15,6 +15,7 @@ fastembed==0.8.0
 filelock==3.29.4
 flatbuffers==25.12.19
 fsspec==2026.6.0
+google-re2==1.1.20251105
 greenlet==3.4.0
 h11==0.16.0
 hf-xet==1.5.1

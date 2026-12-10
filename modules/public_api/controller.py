@@ -50,6 +50,11 @@ def edit_response(db: Session, token: str, edit_token: str, payload: PublicEditR
     return service.edit_response(db, token=token, edit_token=edit_token, payload=payload)
 
 
+def lookup_options(db: Session, token: str, field_id: int, *, search: str, country, locale: str, codes=None):
+    return service.lookup_options(db, token=token, field_id=field_id, search=search, country=country,
+                                  locale=locale, codes=codes)
+
+
 def question_limits(db: Session, token: str, field_id: int):
     return service.question_limits(db, token=token, field_id=field_id)
 

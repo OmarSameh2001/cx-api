@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     func,
     text,
 )
@@ -93,8 +94,24 @@ class Submission(Base):
     form_version_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("form_versions.id"), index=True
     )
+    # the review of a finished response (T2.10.13): None (not reviewed),
+    # "in_review", "approved" or "rejected"; status above is left alone
+    review_status: Mapped[Optional[str]] = mapped_column(String(16))
+    review_assignee_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("employees.id", ondelete="SET NULL"), index=True
+    )
+    review_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reviewed_by: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
+    # why it was rejected or reopened
+    review_reason: Mapped[Optional[str]] = mapped_column(Text)
+    # sent from a kiosk tablet (T2.10.18), under an id the tablet made for it
+    # (T2.10.19): the same id twice is the same response
+    kiosk_id: Mapped[Optional[int]] = mapped_column(ForeignKey("kiosks.id", ondelete="SET NULL"), index=True)
+    client_id: Mapped[Optional[str]] = mapped_column(String(64))
 
     customer: Mapped[Optional["Customer"]] = relationship(back_populates="submissions")
+    review_assignee: Mapped[Optional["Employee"]] = relationship(foreign_keys=[review_assignee_id])
     employee: Mapped[Optional["Employee"]] = relationship(
         back_populates="submissions", foreign_keys=[user_id]
     )
@@ -106,6 +123,8 @@ class Submission(Base):
     __table_args__ = (
         Index("ix_submissions_form_user_status", "form_id", "user_id", "status"),
         Index("ix_submissions_form_customer_status", "form_id", "customer_id", "status"),
+        # the submissions list's review filter (T2.10.13)
+        Index("ix_submissions_form_review_status", "form_id", "review_status"),
         Index(
             "ix_submissions_form_respondent_key", "form_id", "respondent_key",
             postgresql_where=text("respondent_key IS NOT NULL"),
@@ -122,6 +141,13 @@ class Submission(Base):
             "user_id",
             unique=True,
             postgresql_where=text("status = 'in_progress' AND user_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_submissions_kiosk_client",
+            "kiosk_id",
+            "client_id",
+            unique=True,
+            postgresql_where=text("client_id IS NOT NULL"),
         ),
         Index(
             "uq_submissions_one_open_customer",

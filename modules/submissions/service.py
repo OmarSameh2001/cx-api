@@ -9,6 +9,7 @@ from common.errors import AppError
 from config import GradingEnv
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal, Principal
+from modules.employees import repository as employees_repository
 from modules.events import service as events
 from modules.forms import access as form_access
 from modules.forms import behaviour
@@ -16,15 +17,19 @@ from modules.forms import repository as forms_repository
 from modules.forms.dto import (
     AUTO_GRADABLE_TYPES,
     DISPLAY_TYPES,
+    KEYED_GRID_TYPES,
     MANUAL_TYPES,
     POINT_TYPES,
     EndingScreen,
     FormScoring,
     default_points,
     is_scored as forms_is_scored,
+    parse_grid_key,
+    parse_ranking_key,
     read_config,
     read_question_scoring,
     read_scoring,
+    read_text_scoring,
     respondent_config,
     split_choices,
 )
@@ -32,6 +37,7 @@ from modules.forms.model import Form, FormField
 from modules.forms import logic
 from modules.forms.logic import Path
 from modules.forms.service import as_answered, published
+from modules.notifications import service as notifications
 from modules.results import repository as results_repository
 from modules.results import service as results_service
 from modules.results.dto import ResultsFilters
@@ -39,9 +45,18 @@ from modules.results.dto import ResultsFilters
 from . import repository
 from . import subject as subjects
 from . import text_grading
-from .answer_rules import NOT_APPLICABLE, as_number, is_incomplete, tidy_answer, validate_answer_values
+from .answer_rules import (
+    NOT_APPLICABLE,
+    as_number,
+    file_items,
+    is_incomplete,
+    tidy_answer,
+    validate_answer_values,
+)
 from .dto import (
     GradingUpdate,
+    ReviewRead,
+    ReviewUpdate,
     SubmissionDetail,
     SubmissionDetailField,
     SubmissionDetailSection,
@@ -74,8 +89,16 @@ def grade_kind(field) -> Optional[str]:
     if field.type in AUTO_GRADABLE_TYPES:
         return "key"
     if field.type == "text":
-        # scored against its reference answer, or by hand without one
-        return "key" if field.right_answer else "manual"
+        # scored against its accepted answers or its reference answer, or
+        # by hand without either
+        accepted = read_text_scoring(getattr(field, "scoring", None)).accepted
+        return "key" if field.right_answer or accepted else "manual"
+    if field.type in KEYED_GRID_TYPES:
+        # each row against its correct column(s) (T2.10.5)
+        return "key" if parse_grid_key(field.type, field.right_answer) else None
+    if field.type == "ranking":
+        # against the right order (T2.10.9)
+        return "key" if parse_ranking_key(field.type, field.right_answer) else None
     if field.type in POINT_TYPES:
         return "points"
     if field.type in MANUAL_TYPES:
@@ -135,19 +158,25 @@ def resolve_file_answers(
 
     out = dict(answers)
     used = []
+    # one file, or a list of them (T2.10.6)
     file_answers = [
         (field, out.get(str(field.id)))
         for field in form.fields
-        if field.type == "file" and isinstance(out.get(str(field.id)), dict)
+        if field.type == "file" and isinstance(out.get(str(field.id)), (dict, list))
     ]
-    preloaded = files.load_answer_files(db, [value for _, value in file_answers])
+    preloaded = files.load_answer_files(
+        db, [item for _, value in file_answers for item in file_items(value) if isinstance(item, dict)],
+    )
     for field, value in file_answers:
-        file, stored = files.resolve_answer_file(
-            db, form_id=form.id, organisation_id=form.organisation_id, field_id=field.id,
-            value=value, actor=actor, submission_id=submission_id, preloaded=preloaded,
-        )
-        out[str(field.id)] = stored
-        used.append(file)
+        stored_items = []
+        for item in file_items(value):
+            file, stored = files.resolve_answer_file(
+                db, form_id=form.id, organisation_id=form.organisation_id, field_id=field.id,
+                value=item, actor=actor, submission_id=submission_id, preloaded=preloaded,
+            )
+            stored_items.append(stored)
+            used.append(file)
+        out[str(field.id)] = stored_items if isinstance(value, list) else stored_items[0]
     return out, used
 
 
@@ -162,23 +191,45 @@ def resolve_keeping_stored(
     from modules.files import repository as files_repository
 
     stored = stored or {}
-    kept = {
-        k for k, v in answers.items()
-        if isinstance(v, dict) and "token" not in v and isinstance(stored.get(k), dict)
-        and stored[k].get("file_id") == v.get("file_id")
-    }
-    out, used = resolve_file_answers(
-        db, form, {k: v for k, v in answers.items() if k not in kept}, actor=actor, submission_id=submission_id,
-    )
+    file_ids = {str(f.id) for f in form.fields if f.type == "file"}
+    # per answer: the positions of files sent back as stored (same file, no token)
+    kept: dict[str, dict[int, dict]] = {}
+    for k, v in answers.items():
+        if k not in file_ids or not isinstance(v, (dict, list)):
+            continue
+        before = {
+            item.get("file_id"): item for item in file_items(stored.get(k)) if isinstance(item, dict)
+        }
+        same = {
+            i: before[item["file_id"]]
+            for i, item in enumerate(file_items(v))
+            if isinstance(item, dict) and "token" not in item and item.get("file_id") in before
+        }
+        if same:
+            kept[k] = same
+    # the rest goes through the file service, as new uploads
+    fresh = {}
+    for k, v in answers.items():
+        if k not in kept:
+            fresh[k] = v
+        elif isinstance(v, list):
+            fresh[k] = [item for i, item in enumerate(v) if i not in kept[k]]
+    out, used = resolve_file_answers(db, form, fresh, actor=actor, submission_id=submission_id)
     if kept:
         attached = {f.id: f for f in files_repository.attached_files(db, "submission", [submission_id])}
-        for k in kept:
-            file = attached.get(stored[k]["file_id"])
-            if file is None:
-                titles = {str(f.id): f.question for f in form.fields}
-                raise AppError(422, "submissions.answer_file_gone", question=titles.get(k) or k)
-            out[k] = stored[k]
-            used.append(file)
+        titles = {str(f.id): f.question for f in form.fields}
+        for k, same in kept.items():
+            for item in same.values():
+                file = attached.get(item["file_id"])
+                if file is None:
+                    raise AppError(422, "submissions.answer_file_gone", question=titles.get(k) or k)
+                used.append(file)
+            if isinstance(answers[k], list):
+                # back in the order sent: kept files where they were, new ones between
+                new_items = iter(out.get(k) or [])
+                out[k] = [same[i] if i in same else next(new_items) for i in range(len(answers[k]))]
+            else:
+                out[k] = same[0]
     return out, used
 
 
@@ -208,7 +259,95 @@ def _normalize_multi(value: Any, options: Optional[list[str]] = None) -> set[str
     return {str(value).strip()}
 
 
+def check_lookup_answers(db: Session, form, answers: dict[str, Any]) -> None:
+    """Branch and answer-list pickers' answers are the form's own
+    organisation's (T2.10.10), and a branch is an active one; a city that
+    follows an earlier country question is one of that country's. Countries,
+    and cities of a fixed country, were checked with the other answers
+    (answer_rules). On submit and on every edit."""
+    from common.i18n import Phrase
+    from common.services import places
+    from modules.forms.dto import branch_id_of
+    from modules.lookup_lists import service as lookup_lists
+    from modules.units import repository as units_repository
+
+    by_key = {f.key: f for f in form.fields if getattr(f, "key", None)}
+    for f in form.fields:
+        value = answers.get(str(f.id))
+        if f.type != "lookup" or not isinstance(value, str) or not value:
+            continue
+        config = read_config("lookup", f.config)
+        if config is None or config.source == "country":
+            continue
+        if config.source == "city":
+            if not config.country_key:
+                continue
+            country_field = by_key.get(config.country_key)
+            country = answers.get(str(country_field.id)) if country_field is not None else None
+            ok = isinstance(country, str) and places.is_country(country) and places.is_city(value, country)
+        elif config.source == "branch":
+            unit_id = branch_id_of(value)
+            unit = units_repository.get_unit(db, unit_id) if unit_id is not None else None
+            ok = (unit is not None and unit.organisation_id == form.organisation_id and unit.type == "branch"
+                  and unit.is_active)
+        else:
+            ok = value in {i["code"] for i in lookup_lists.items_of(db, config.list_id, form.organisation_id)}
+        if not ok:
+            raise AppError(422, "submissions.answer_invalid", question=f.question, problem=Phrase("submissions.problem_option"))
+
+
+def _grid_fraction(field: FormField, answer: Any) -> float:
+    """The share of a grid's keyed rows answered right; every keyed row
+    counts the same."""
+    key = parse_grid_key(field.type, field.right_answer) or {}
+    if not key or not isinstance(answer, dict):
+        return 0.0
+    right = 0
+    for row, wanted in key.items():
+        given = answer.get(row)
+        if field.type == "checkbox_grid":
+            want = {wanted} if isinstance(wanted, str) else set(wanted or [])
+            got = {given} if isinstance(given, str) else set(given) if isinstance(given, list) else set()
+            right += want == got
+        else:
+            right += isinstance(given, str) and given == wanted
+    return right / len(key)
+
+
+def _ranking_fraction(field: FormField, answer: Any) -> float:
+    """How close a ranking is to its key. A full ranking: 1 minus its
+    footrule distance (how far each option is from its right place) over the
+    largest an order of that many can have. A top-N ranking: the share of
+    places right."""
+    key = parse_ranking_key(field.type, field.right_answer) or []
+    given = [a for a in answer if isinstance(a, str)] if isinstance(answer, list) else []
+    if not key or not given:
+        return 0.0
+    if len(key) < len(field.options or []):
+        return sum(1 for i, k in enumerate(key) if i < len(given) and given[i] == k) / len(key)
+    n = len(key)
+    place = {option: i for i, option in enumerate(given)}
+    distance = sum(abs(place.get(option, n) - i) for i, option in enumerate(key))
+    most = n * n // 2
+    return max(0.0, 1 - distance / most) if most else 1.0
+
+
+def same_text(a: str, b: str) -> bool:
+    """Two short answers say the same thing as written: case, spaces and
+    the ways Arabic letters and digits are typed aside (T2.10.5)."""
+    from common.services.text_scoring.normalise import normalise
+
+    def tidy(text: str) -> str:
+        return " ".join(normalise(text).split())
+
+    return tidy(a) == tidy(b)
+
+
 def _correctness_fraction(field: FormField, answer: Any) -> float:
+    if field.type in KEYED_GRID_TYPES:
+        return _grid_fraction(field, answer)
+    if field.type == "ranking":
+        return _ranking_fraction(field, answer)
     if field.right_answer is None:
         return 0.0
     if field.type == "multi_choice":
@@ -461,6 +600,12 @@ def grade(
             continue
         # questions worth nothing never get here: marking a text answer runs
         # the similarity model
+        accepted = read_text_scoring(getattr(f, "scoring", None)).accepted if f.type == "text" else []
+        if accepted:
+            # Google Forms' accepted answers: right or wrong as written
+            share = 1.0 if any(same_text(str(answer), a) for a in accepted) else 0.0
+            questions[f.id] = (weight * share, weight)
+            continue
         if f.type == "text":
             found = (kept or {}).get(f.id)
             if found is None:
@@ -725,6 +870,14 @@ def _ensure_user_can_access_form(form: Form, principal: Principal) -> None:
         # customer: no unit gating, only submitter_type gates them
         if form.assigned_to_units:
             raise AppError(403, "submissions.not_assigned")
+
+
+def ensure_can_answer(form: Form, employee: EmployeePrincipal) -> None:
+    """An employee may answer this form: it is open to employees and to their
+    units. What a respondent may ask about a form's questions (picker
+    options) before or while answering it."""
+    _ensure_submitter_allowed(form, "employee")
+    _ensure_user_can_access_form(form, employee)
 
 
 def _principal_ids(principal: Principal) -> tuple[Optional[int], Optional[int]]:
@@ -1054,7 +1207,10 @@ def submit_submission(
     final_answers = _prune_to_path(form, answers, path)
     submission.answers = final_answers
     validate_answer_values(form, final_answers)
+    check_lookup_answers(db, form, final_answers)
     _validate_required(form, final_answers, path)
+    # a branch a question picked, when nothing else says which (T2.10.10)
+    subjects.apply(submission, subjects.from_answers(db, form, final_answers, subjects.of(submission)))
     subjects.ensure_complete(submission.form, submission, prefix="submissions")
     # files on skipped branches and hidden questions were pruned above, so
     # they are released here
@@ -1095,6 +1251,7 @@ def list_submissions(
     limit: int,
     offset: int,
     filters: Optional[ResultsFilters] = None,
+    review_in: Optional[list[str]] = None,
 ) -> tuple[list[Submission], int]:
     customer_id: Optional[int] = None
     user_id: Optional[int] = None
@@ -1128,6 +1285,9 @@ def list_submissions(
         conditions = results_repository.submission_conditions(
             **{**results_service.submission_args(filters, units), "statuses": None},
         )
+    if review_in and reviewing:
+        # reviews are for reviewers: a respondent's own list isn't filtered by them
+        conditions = [*conditions, *repository.review_conditions(review_in, _now())]
 
     items = repository.list_submissions(
         db,
@@ -1202,11 +1362,132 @@ def serialize_read(submission: Submission, *, principal: Principal) -> Submissio
     read.subject_unit_name = named["subject_unit_name"]
     read.anonymous = is_anonymous_row(submission)
     read.scored = has_score(submission)
+    if is_reviewer:
+        read.review = review_view(submission)
     if not revealed:
         read.score = None
     if owner and form is not None:
         read.editable_until = behaviour.editable_until(form, submission)
     return read
+
+
+# ── review status (T2.10.13) ───────────────────────────────────────────────────
+
+# where a review can go from where it is (None: not reviewed)
+REVIEW_MOVES: dict[Optional[str], set[str]] = {
+    None: {"in_review"},
+    "in_review": {"approved", "rejected"},
+    "approved": {"in_review"},
+    "rejected": {"in_review"},
+}
+
+
+def review_view(submission: Submission) -> ReviewRead:
+    assignee = getattr(submission, "review_assignee", None)
+    due = submission.review_due_at
+    return ReviewRead(
+        status=submission.review_status,
+        assignee_id=submission.review_assignee_id,
+        assignee_name=f"{assignee.first_name} {assignee.last_name}".strip() if assignee is not None else None,
+        due_at=due,
+        overdue=bool(submission.review_status == "in_review" and due is not None and due < _now()),
+        reviewed_at=submission.reviewed_at,
+        reviewed_by=submission.reviewed_by,
+        reason=submission.review_reason,
+    )
+
+
+def _may_review(db: Session, form: Form, person) -> bool:
+    from modules.auth import repository as auth_repository
+
+    claims = auth_repository.get_role_claims(db, person.role_id) if person.role_id is not None else None
+    _, is_admin, permissions = claims or (None, False, [])
+    return form_access.could_review(form, employee_id=person.id, is_admin=is_admin, permissions=permissions)
+
+
+def change_review(
+    db: Session, *, submission_id: int, payload: ReviewUpdate, principal: Principal,
+) -> Submission:
+    """Moves a finished response's review on (T2.10.13): in review, then
+    approved or rejected (with a reason), and back to review to reopen it;
+    who reviews it and by when. The form's reviewers only, like grading.
+    The change goes to the audit log and out as submission.status_changed,
+    in the same transaction; a new assignee is told in the app. Workflows
+    (M4) are meant to call this too."""
+    if not isinstance(principal, EmployeePrincipal):
+        raise AppError(403, "submissions.review_denied")
+    submission = _load(db, submission_id, principal, lock=True)
+    form = submission.form
+    if not form_access.can_review(principal, form):
+        raise AppError(403, "submissions.review_denied")
+    if submission.status not in FINALIZED:
+        raise AppError(409, "submissions.not_finalized")
+
+    sent = payload.model_fields_set
+    before = {
+        "status": submission.review_status,
+        "assignee": submission.review_assignee_id,
+        "due": submission.review_due_at.isoformat() if submission.review_due_at else None,
+    }
+    status = submission.review_status
+    if "assignee_id" in sent and payload.assignee_id is not None:
+        person = employees_repository.get_employee(db, payload.assignee_id)
+        if person is None or person.organisation_id != form.organisation_id or not person.is_active:
+            raise AppError(422, "submissions.review_assignee_invalid")
+        # someone who could open the response: they are told, with a link to it
+        if not _may_review(db, form, person):
+            raise AppError(422, "submissions.review_assignee_invalid")
+        # someone to review a response nobody reviews yet puts it in review
+        if status is None and payload.status is None:
+            status = "in_review"
+    if payload.status is not None and payload.status != submission.review_status:
+        if payload.status not in REVIEW_MOVES[submission.review_status]:
+            raise AppError(
+                409, "submissions.review_move", from_status=submission.review_status or "none", to=payload.status,
+            )
+        if payload.status == "rejected" and not payload.reason:
+            raise AppError(422, "submissions.review_reason_required")
+        status = payload.status
+
+    submission.review_status = status
+    if "assignee_id" in sent:
+        submission.review_assignee_id = payload.assignee_id
+    if "due_at" in sent:
+        submission.review_due_at = payload.due_at
+    if status != before["status"]:
+        if status in ("approved", "rejected"):
+            submission.reviewed_at = _now()
+            submission.reviewed_by = principal.id
+        submission.review_reason = payload.reason if status in ("rejected", "in_review") else None
+    elif "reason" in sent:
+        submission.review_reason = payload.reason
+
+    after = {
+        "status": submission.review_status,
+        "assignee": submission.review_assignee_id,
+        "due": submission.review_due_at.isoformat() if submission.review_due_at else None,
+    }
+    changes = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
+    if not changes and "reason" not in sent:
+        return submission
+    audit.record(
+        db, "submission.review_changed", entity_type="submission", entity_id=submission.id,
+        organisation_id=form.organisation_id, changes=changes or None,
+        # the reason is the reviewer's own words about the response, kept like a grader's comment
+        data={"form_id": submission.form_id, "reason": submission.review_reason},
+    )
+    if "status" in changes:
+        emit_submission_event(db, "submission.status_changed", submission, organisation_id=form.organisation_id)
+    new_assignee = submission.review_assignee_id
+    if "assignee" in changes and new_assignee is not None and new_assignee != principal.id:
+        due = submission.review_due_at
+        notifications.notify(
+            db, organisation_id=form.organisation_id, recipient_ids=[new_assignee],
+            template="submission.review_assigned",
+            params={"form": form.name, "due": due.date().isoformat() if due else "-"},
+            link=f"/submissions/{submission.id}",
+        )
+    return repository.save(db, submission)
 
 
 def has_score(submission: Submission) -> bool:
@@ -1277,6 +1558,8 @@ def serialize_detail(
                 data.question = f.question
                 data.options = f.options
                 data.right_answer = f.right_answer
+                if f.type == "text":
+                    data.accepted_answers = read_text_scoring(f.scoring).accepted or None
                 data.help_text = f.help_text
                 data.config = respondent_config(f.type, f.config)
             fields.append(data)
@@ -1357,6 +1640,9 @@ def apply_edit(db: Session, submission: Submission, answers: dict[str, Any], *, 
     path = path_of(form, answers or {}, submission.hidden_fields)
     final_answers = _prune_to_path(form, answers or {}, path)
     validate_answer_values(form, final_answers)
+    # branches and list items, as on submit: an edit link mustn't store another
+    # organisation's branch or a code its list doesn't have
+    check_lookup_answers(db, form, final_answers)
     _validate_required(form, final_answers, path)
     final_answers, used = resolve_keeping_stored(
         db, form, final_answers, stored=submission.answers, actor=actor, submission_id=submission.id,
@@ -1373,11 +1659,16 @@ def apply_edit(db: Session, submission: Submission, answers: dict[str, Any], *, 
     submission.scores = result.as_json(form)
     results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
     changed = before is None or abs(before - result.total) > 1e-9
+    # the one changing an anonymous response is its respondent: who and from
+    # where stay out of the log, which the form's reviewers can read
+    anonymous = is_anonymous_row(submission) or behaviour.is_anonymous(submission.form)
+    hidden = {"actor_id": None, "ip": None} if anonymous else {}
     audit.record(
         db, "submission.edited", entity_type="submission", entity_id=submission.id,
         organisation_id=form.organisation_id,
         changes={"score": [before, result.total]} if changed else None,
         data={"form_id": submission.form_id, "version_id": submission.form_version_id},
+        **hidden,
     )
     emit_submission_event(db, "submission.edited", submission, organisation_id=form.organisation_id)
 

@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
@@ -32,6 +33,9 @@ FieldType = Literal[
     "slider",
     "image_choice",
     "time",
+    # E2.10
+    "ranking",
+    "lookup",
     # display blocks: shown to respondents, never answered
     "heading",
     "paragraph",
@@ -47,11 +51,12 @@ POINT_TYPES = {"scale", "rating", "nps", "likert"}
 # graded by a person (E2.4): no answer key to compare with. A short answer
 # without a reference answer is graded by hand too.
 MANUAL_TYPES = {"long_text", "file"}
-# every question type a weight can count for
-GRADABLE_TYPES = AUTO_GRADABLE_TYPES | POINT_TYPES | MANUAL_TYPES | {"text"}
+# every question type a weight can count for; grids and rankings count once
+# they have an answer key (T2.10.5, T2.10.9)
+GRADABLE_TYPES = AUTO_GRADABLE_TYPES | POINT_TYPES | MANUAL_TYPES | {"text", "choice_grid", "checkbox_grid", "ranking"}
 BRANCHABLE_TYPES = {"single_choice", "boolean", "dropdown"}
-# questions answered by picking one or more of `options`
-CHOICE_TYPES = {"single_choice", "multi_choice", "dropdown", "image_choice"}
+# questions answered from `options`: picking one or more, or putting them in order
+CHOICE_TYPES = {"single_choice", "multi_choice", "dropdown", "image_choice", "ranking"}
 # rows x columns, answered with {row: column} ({row: [columns]} for checkboxes)
 GRID_TYPES = {"likert", "choice_grid", "checkbox_grid"}
 # content between questions: no answer, no score, never required
@@ -65,6 +70,8 @@ MAX_GRID_ROWS = 50
 MAX_GRID_COLUMNS = 10
 MAX_LONG_TEXT_LENGTH = 20000
 CURRENCIES = ("SAR", "EGP", "AED", "USD")
+# a ranking puts at most this many options in order (T2.10.9)
+MAX_RANKING_OPTIONS = 20
 
 # A jump target: a section id, or "end" to finish the form.
 SectionTarget = Union[int, Literal["end"]]
@@ -102,29 +109,221 @@ class NoConfig(BaseModel):
     image: Optional[MediaRef] = None
 
 
+MAX_FILES_CHOICES = (1, 5, 10)
+
+
 class FileQuestionConfig(LimitWrite):
     """Limits for this question's uploads. Like an organisation's limits they
     can only tighten size and types; image settings override. (`image` here
     is the upload's image policy, so the question's picture is `image_ref`.)"""
     model_config = ConfigDict(extra="forbid")
     image_ref: Optional[MediaRef] = None
+    # how many files one answer may hold (T2.10.6); above 1 the answer is a list
+    max_files: Literal[1, 5, 10] = 1
+
+
+# --- response validation (T2.10.1) ----------------------------------------------
+# Rules a typed answer must meet, as Google Forms offers them. The API is the
+# judge: patterns run on RE2, which can't take exponential time on any input.
+
+MAX_PATTERN_LENGTH = 200
+MAX_VALIDATION_MESSAGE = 200
+ValidationMessage = Optional[Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=MAX_VALIDATION_MESSAGE)
+]]
+_RE2_OPTIONS = None
+
+
+def compile_pattern(pattern: str):
+    """An RE2 pattern for answers; ValueError when RE2 can't compile it."""
+    import re2
+
+    global _RE2_OPTIONS
+    if _RE2_OPTIONS is None:
+        _RE2_OPTIONS = re2.Options()
+        _RE2_OPTIONS.log_errors = False
+    try:
+        return re2.compile(pattern, options=_RE2_OPTIONS)
+    except re2.error:
+        raise ValueError("the pattern isn't a valid regular expression") from None
+
+
+class _Validation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # shown to a respondent whose answer fails the rule; None: the standard text
+    message: ValidationMessage = None
+
+    @field_validator("message")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return v or None
+
+
+class NumberValidation(_Validation):
+    """The answer is a number (Arabic digits count) meeting `op`."""
+    kind: Literal["number"]
+    op: Literal["gt", "gte", "lt", "lte", "eq", "ne", "between", "not_between", "is_number", "whole"]
+    value: Optional[float] = None
+    # the upper end for between and not_between
+    value2: Optional[float] = None
+
+    @model_validator(mode="after")
+    def _values(self):
+        if self.op in ("is_number", "whole"):
+            self.value = self.value2 = None
+        elif self.value is None:
+            raise ValueError(f"the number rule {self.op} needs a value")
+        elif self.op in ("between", "not_between"):
+            if self.value2 is None:
+                raise ValueError(f"the number rule {self.op} needs value2")
+            if self.value > self.value2:
+                raise ValueError("value must not be greater than value2")
+        else:
+            self.value2 = None
+        return self
+
+
+class TextValidation(_Validation):
+    kind: Literal["text"]
+    op: Literal["contains", "not_contains", "email", "url"]
+    # the text to look for (case and spaces at the ends aside)
+    value: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]] = None
+
+    @model_validator(mode="after")
+    def _values(self):
+        if self.op in ("contains", "not_contains"):
+            if not self.value:
+                raise ValueError(f"the text rule {self.op} needs a value")
+        else:
+            self.value = None
+        return self
+
+
+class LengthValidation(_Validation):
+    """At least (`min`) or at most (`max`) this many characters."""
+    kind: Literal["length"]
+    op: Literal["min", "max"]
+    value: int = Field(ge=1, le=MAX_LONG_TEXT_LENGTH)
+
+
+class PatternValidation(_Validation):
+    kind: Literal["regex"]
+    op: Literal["contains", "not_contains", "matches", "not_matches"]
+    value: Annotated[str, StringConstraints(min_length=1, max_length=MAX_PATTERN_LENGTH)]
+
+    @field_validator("value")
+    @classmethod
+    def _compiles(cls, v):
+        compile_pattern(v)
+        return v
+
+
+AnswerValidation = Annotated[
+    Union[NumberValidation, TextValidation, LengthValidation, PatternValidation],
+    Field(discriminator="kind"),
+]
+LongAnswerValidation = Annotated[Union[LengthValidation, PatternValidation], Field(discriminator="kind")]
+
+
+class TextConfig(NoConfig):
+    validation: Optional[AnswerValidation] = None
 
 
 class ChoiceConfig(NoConfig):
     # one image per option, by position; null where an option has none
     option_images: Optional[list[Optional[MediaRef]]] = Field(default=None, max_length=MAX_OPTIONS)
+    # a new option order per attempt, for this question alone (T2.10.4)
+    shuffle_options: bool = False
 
 
-class ImageChoiceConfig(ChoiceConfig):
+class _Selection(BaseModel):
+    """How many options a several-answer question takes (T2.10.3); the same
+    number for both means exactly that many."""
+    min_selected: Optional[int] = Field(default=None, ge=1, le=MAX_OPTIONS)
+    max_selected: Optional[int] = Field(default=None, ge=1, le=MAX_OPTIONS)
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.min_selected and self.max_selected and self.min_selected > self.max_selected:
+            raise ValueError("min_selected must not be greater than max_selected")
+        return self
+
+
+class SingleChoiceConfig(ChoiceConfig):
+    # an "Other" choice with the respondent's own text (T2.10.2): an answer
+    # that isn't one of the options is that text
+    allow_other: bool = False
+
+
+class MultiChoiceConfig(SingleChoiceConfig, _Selection):
+    pass
+
+
+class ImageChoiceConfig(ChoiceConfig, _Selection):
     # pick several pictures instead of one
     multiple: bool = False
+
+
+class DropdownConfig(NoConfig):
+    shuffle_options: bool = False
+
+
+LookupSource = Literal["country", "city", "branch", "list"]
+
+
+class LookupConfig(NoConfig):
+    """A picker (T2.10.10): a country, a city (of one country, or of the
+    country an earlier question picked), one of the organisation's branches,
+    or an item of one of its own answer lists. The answer is the item's code;
+    a branch answer may count as the branch the response is about."""
+    source: LookupSource = "country"
+    # "list": which of the organisation's lists (lookup_lists)
+    list_id: Optional[int] = Field(default=None, gt=0)
+    # "city": the cities of this country (ISO 3166 alpha-2)...
+    country: Optional[Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]] = None
+    # ...or of the country an earlier question picked (its key)
+    country_key: Optional[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,32}$")]] = None
+    # "branch": the branch picked is the one the response is about, unless a
+    # signed link already says (T2.5.1)
+    sets_subject: bool = False
+
+    @model_validator(mode="after")
+    def _fits_source(self):
+        if self.source == "list" and self.list_id is None:
+            raise ValueError("a list picker needs list_id")
+        if self.source != "list" and self.list_id is not None:
+            raise ValueError("list_id is only for list pickers")
+        if self.source != "city" and (self.country or self.country_key):
+            raise ValueError("country and country_key are only for city pickers")
+        if self.country and self.country_key:
+            raise ValueError("a city picker takes country or country_key, not both")
+        if self.source != "branch" and self.sets_subject:
+            raise ValueError("sets_subject is only for branch pickers")
+        return self
+
+
+def branch_id_of(code: Any) -> Optional[int]:
+    """The unit id a branch picker's answer (its code) names, or None for
+    anything that isn't one: plain ASCII digits that fit a database id
+    ("²" is a digit to Python, but not to int())."""
+    if not isinstance(code, str) or not code.isascii() or not code.isdigit() or len(code) > 10:
+        return None
+    value = int(code)
+    return value if 0 < value < 2**31 else None
+
+
+class RankingConfig(NoConfig):
+    """The options put in order (T2.10.9): all of them, or only the first
+    `top_n`. The answer is the options in the order given."""
+    top_n: Optional[int] = Field(default=None, ge=2, le=MAX_RANKING_OPTIONS)
+    shuffle_options: bool = False
 
 
 class ScaleConfig(NoConfig):
     """A linear scale from `min` to `max`; the endpoint labels stay in
     `options` ([low label, high label]). Defaults: 1 to 5, as before."""
     min: Literal[0, 1] = 1
-    max: int = Field(default=5, ge=3, le=10)
+    max: int = Field(default=5, ge=2, le=10)
     # respondents may answer "na" instead of a point
     allow_na: bool = False
 
@@ -137,10 +336,25 @@ class NpsConfig(NoConfig):
 
 class RatingConfig(NoConfig):
     levels: int = Field(default=5, ge=3, le=10)
+    # how a level looks (T2.10.8); the points don't change
+    icon: Literal["star", "heart", "thumb"] = "star"
 
 
 class LongTextConfig(NoConfig):
     max_length: Optional[int] = Field(default=None, ge=1, le=MAX_LONG_TEXT_LENGTH)
+    validation: Optional[LongAnswerValidation] = None
+
+
+class DateConfig(NoConfig):
+    """T2.10.7: without the year an answer is --MM-DD; with the time it is
+    YYYY-MM-DDTHH:MM (the respondent's own time, no zone)."""
+    include_year: bool = True
+    include_time: bool = False
+
+
+class TimeConfig(NoConfig):
+    # a time of day (HH:MM), or how long something took (HH:MM:SS)
+    mode: Literal["time_of_day", "duration"] = "time_of_day"
 
 
 class NumberConfig(NoConfig):
@@ -210,6 +424,20 @@ class GridConfig(NoConfig):
     def _distinct_columns(cls, v):
         return _distinct(v, "columns")
 
+    # a new row order per attempt (T2.10.4)
+    shuffle_rows: bool = False
+
+
+class ChoiceGridConfig(GridConfig):
+    # no two rows may take the same column (T2.10.5)
+    one_per_column: bool = False
+
+    @model_validator(mode="after")
+    def _enough_columns(self):
+        if self.one_per_column and len(self.rows) > len(self.columns):
+            raise ValueError("one response per column needs at least as many columns as rows")
+        return self
+
 
 class LikertConfig(GridConfig):
     """A grid whose columns are an ordered agreement scale, left to right."""
@@ -248,27 +476,29 @@ class VideoBlockConfig(BaseModel):
 
 
 QUESTION_CONFIG_SCHEMAS: dict[str, type[BaseModel]] = {
-    "single_choice": ChoiceConfig,
-    "multi_choice": ChoiceConfig,
+    "single_choice": SingleChoiceConfig,
+    "multi_choice": MultiChoiceConfig,
     "boolean": NoConfig,
-    "text": NoConfig,
-    "date": NoConfig,
+    "text": TextConfig,
+    "date": DateConfig,
     "phone_number": NoConfig,
     "email": NoConfig,
     "file": FileQuestionConfig,
     "scale": ScaleConfig,
     "long_text": LongTextConfig,
-    "dropdown": NoConfig,
+    "dropdown": DropdownConfig,
     "number": NumberConfig,
     "nps": NpsConfig,
     "rating": RatingConfig,
     "likert": LikertConfig,
-    "choice_grid": GridConfig,
-    "checkbox_grid": GridConfig,
+    "choice_grid": ChoiceGridConfig,
+    "checkbox_grid": ChoiceGridConfig,
     "currency": CurrencyConfig,
     "slider": SliderConfig,
     "image_choice": ImageChoiceConfig,
-    "time": NoConfig,
+    "time": TimeConfig,
+    "ranking": RankingConfig,
+    "lookup": LookupConfig,
     "heading": ParagraphConfig,
     "paragraph": ParagraphConfig,
     "image": ImageBlockConfig,
@@ -468,6 +698,106 @@ class QuestionScoring(BaseModel):
         return _distinct(v, "reverse_rows")
 
 
+MAX_ACCEPTED_ANSWERS = 50
+
+
+class TextScoring(BaseModel):
+    """A short answer's accepted answers, as a Google Forms quiz has them
+    (T2.10.5): the answer is right when it is one of them, ignoring case,
+    spaces and Arabic spelling variants. Without any, the reference answer
+    (right_answer) grades it by meaning."""
+    model_config = ConfigDict(extra="forbid")
+    accepted: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]] = Field(
+        default_factory=list, max_length=MAX_ACCEPTED_ANSWERS,
+    )
+
+    @field_validator("accepted")
+    @classmethod
+    def _unique(cls, v):
+        return list(dict.fromkeys(v))
+
+
+def read_text_scoring(scoring: Any) -> TextScoring:
+    try:
+        return TextScoring.model_validate(scoring or {})
+    except ValidationError:
+        return TextScoring()
+
+
+# grids whose rows can each have a correct column (T2.10.5)
+KEYED_GRID_TYPES = {"choice_grid", "checkbox_grid"}
+
+
+def parse_grid_key(field_type: Any, value: Any) -> Optional[dict[str, Any]]:
+    """A grid's answer key, {row: column} ({row: [columns]} for checkboxes),
+    stored as JSON in right_answer. None when there's none or it doesn't parse."""
+    if field_type not in KEYED_GRID_TYPES or not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        key = json.loads(value)
+    except ValueError:
+        return None
+    return key if isinstance(key, dict) else None
+
+
+def checked_grid_key(field_type: str, config: Any, value: Optional[str]) -> Optional[str]:
+    """A grid answer key as stored: rows and columns of the question, rows
+    without a column dropped, None when no row has one."""
+    if value is None or not value.strip():
+        return None
+    key = parse_grid_key(field_type, value)
+    if key is None:
+        raise ValueError("right_answer for a grid must be a JSON object of row: column")
+    parsed = read_config(field_type, config)
+    rows = list(parsed.rows) if parsed is not None else []
+    columns = set(parsed.columns) if parsed is not None else set()
+    out: dict[str, Any] = {}
+    for row, answer in key.items():
+        if row not in rows:
+            raise ValueError(f"right_answer names a row the grid doesn't have: {row!r}")
+        if field_type == "checkbox_grid":
+            picked = [answer] if isinstance(answer, str) else answer
+            if not isinstance(picked, list) or not all(isinstance(c, str) and c in columns for c in picked):
+                raise ValueError(f"right_answer must pick the grid's columns (row {row!r})")
+            if picked:
+                out[row] = list(dict.fromkeys(picked))
+        else:
+            if not isinstance(answer, str) or answer not in columns:
+                raise ValueError(f"right_answer must pick one of the grid's columns (row {row!r})")
+            out[row] = answer
+    if not out:
+        return None
+    ordered = {row: out[row] for row in rows if row in out}
+    return json.dumps(ordered, ensure_ascii=False)
+
+
+def parse_ranking_key(field_type: Any, value: Any) -> Optional[list[str]]:
+    """A ranking's answer key, the options in their right order, stored as
+    JSON in right_answer. None when there's none or it doesn't parse."""
+    if field_type != "ranking" or not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        key = json.loads(value)
+    except ValueError:
+        return None
+    return key if isinstance(key, list) and all(isinstance(k, str) for k in key) else None
+
+
+def checked_ranking_key(config: Any, options: Optional[list[str]], value: Optional[str]) -> Optional[str]:
+    """A ranking key as stored: distinct options, as many as the question ranks."""
+    if value is None or not value.strip():
+        return None
+    key = parse_ranking_key("ranking", value)
+    if key is None:
+        raise ValueError("right_answer for a ranking must be a JSON list of its options in order")
+    options = options or []
+    parsed = read_config("ranking", config)
+    wanted = min(parsed.top_n, len(options)) if parsed is not None and parsed.top_n else len(options)
+    if len(set(key)) != len(key) or not set(key) <= set(options) or len(key) != wanted:
+        raise ValueError(f"right_answer for this ranking must put {wanted} different options in order")
+    return json.dumps(key, ensure_ascii=False)
+
+
 def validate_question_scoring(
     field_type: str, config: Any, scoring: Optional[dict], *, check_config: bool = True,
 ) -> Optional[dict]:
@@ -475,8 +805,16 @@ def validate_question_scoring(
     defaults dropped, None when empty."""
     if not scoring:
         return None
+    if field_type == "text":
+        try:
+            parsed_text = TextScoring.model_validate(scoring)
+        except ValidationError as exc:
+            raise ValueError(f"invalid scoring: {_error_text(exc)}") from None
+        return parsed_text.model_dump(exclude_defaults=True) or None
     if field_type not in POINT_TYPES:
-        raise ValueError("scoring (points per answer) is only for scale, rating, NPS and Likert questions")
+        raise ValueError(
+            "scoring is only for scale, rating, NPS and Likert questions (points) and short answers (accepted answers)"
+        )
     try:
         parsed = QuestionScoring.model_validate(scoring)
     except ValidationError as exc:
@@ -690,6 +1028,9 @@ class FormSettings(BaseModel):
     shuffle_questions: bool = False
     shuffle_options: bool = False
     show_progress: bool = False
+    # how respondents go through it (T2.10.12): every question of a page at
+    # once, or one question per screen
+    layout: Literal["classic", "one_per_screen"] = "classic"
     # the language and direction of the public page (T2.8.1); "auto": the
     # respondent's own
     language: FormLanguage = "auto"
@@ -976,6 +1317,29 @@ class FormFieldCreate(FormFieldBase):
             self.tags = None
         elif self.type in GRID_TYPES:
             self.options = None
+            if self.type not in KEYED_GRID_TYPES:
+                self.right_answer = None
+            elif self.id is None or "config" in self.model_fields_set:
+                self.right_answer = checked_grid_key(self.type, self.config, self.right_answer)
+            elif self.right_answer is not None and parse_grid_key(self.type, self.right_answer) is None:
+                raise ValueError("right_answer for a grid must be a JSON object of row: column")
+        if self.type == "ranking" and self.options is not None:
+            if len(self.options) > MAX_RANKING_OPTIONS:
+                raise ValueError(f"a ranking has at most {MAX_RANKING_OPTIONS} options")
+            if len(set(self.options)) != len(self.options):
+                raise ValueError("a ranking's options must be distinct")
+            top_n = (self.config or {}).get("top_n")
+            if top_n and top_n > len(self.options):
+                raise ValueError("top_n can't be more than the options there are")
+            if self.id is None or "config" in self.model_fields_set:
+                self.right_answer = checked_ranking_key(self.config, self.options, self.right_answer)
+            elif self.right_answer is not None and parse_ranking_key(self.type, self.right_answer) is None:
+                raise ValueError("right_answer for a ranking must be a JSON list of its options in order")
+        if self.type in ("multi_choice", "image_choice") and self.options is not None:
+            cfg = self.config or {}
+            limit = max(cfg.get("min_selected") or 0, cfg.get("max_selected") or 0)
+            if limit > len(self.options) + (1 if cfg.get("allow_other") else 0):
+                raise ValueError("min_selected and max_selected can't be more than the options there are")
         if self.scoring is not None:
             # an existing field sent without its config keeps the stored one,
             # which this payload can't check the points against
@@ -1063,7 +1427,8 @@ class FormCreate(FormBase):
             # question graded by hand (E2.4)
             if not any(
                 f.type in AUTO_GRADABLE_TYPES or f.type in POINT_TYPES
-                or (f.type == "text" and f.right_answer)
+                or (f.type in ("text", "choice_grid", "checkbox_grid", "ranking") and f.right_answer)
+                or (f.type == "text" and read_text_scoring(f.scoring).accepted)
                 or (f.type in GRADABLE_TYPES and f.score_weight > 0)
                 for f in self.fields
             ):
@@ -1152,6 +1517,9 @@ class FormRead(FormBase):
     # links to the images the draft and the theme use, by file id (E2.1);
     # filled in by the controller. Links expire: reload the form for new ones.
     media: dict[str, str] = {}
+    # a fingerprint of the draft (T2.10.11): send it back as If-Match on a
+    # save, so a save over a newer draft (another tab) is refused
+    draft_etag: Optional[str] = None
 
 
 class FormSummary(BaseModel):
@@ -1247,6 +1615,12 @@ class FormVersionDiff(BaseModel):
             getattr(part, kind) for part in (self.questions, self.sections)
             for kind in ("added", "removed", "changed")
         )
+
+
+class LookupOption(BaseModel):
+    """An answer a picker offers (T2.10.10): what is stored, and what is shown."""
+    code: str
+    label: str
 
 
 class PrefillLinkCreate(BaseModel):

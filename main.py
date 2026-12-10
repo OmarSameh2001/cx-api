@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from common.middleware.custom_domain_cors import CustomDomainCorsMiddleware
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -28,6 +29,9 @@ from modules.roles.route import router as roles_router
 from modules.shared.lookup.route import router as lookups_router
 from modules.submissions.route import router as submissions_router
 from modules.units.route import router as units_router
+from modules.lookup_lists.route import router as lookup_lists_router
+from modules.custom_domains.route import router as custom_domains_router
+from modules.kiosks.route import public_router as kiosk_public_router, router as kiosks_router
 from modules.ai.route import router as ai_router
 from modules.sso.route import PUBLIC_PATTERNS as SSO_PUBLIC_PATTERNS, router as sso_router
 
@@ -56,14 +60,18 @@ app.add_middleware(
     max_bytes=256 * 1024,
     path_prefixes=["/public/", "/submissions"],
 )
+APP_ORIGINS = ["http://localhost:3000", "https://cx-front-azure.vercel.app"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://cx-front-azure.vercel.app"],
+    allow_origins=APP_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Request-ID", "Content-Language"],
 )
+# respondent pages on an organisation's own domain (T2.10.17): public paths,
+# no cookies
+app.add_middleware(CustomDomainCorsMiddleware, app_origins=APP_ORIGINS)
 # outermost: every request, refused ones included, gets a correlation ID
 app.add_middleware(RequestContextMiddleware)
 
@@ -78,6 +86,10 @@ app.include_router(assignments_router)
 app.include_router(roles_router)
 app.include_router(organisations_router)
 app.include_router(units_router)
+app.include_router(lookup_lists_router)
+app.include_router(custom_domains_router)
+app.include_router(kiosks_router)
+app.include_router(kiosk_public_router)
 app.include_router(customers_router)
 app.include_router(customer_assignments_router)
 app.include_router(lookups_router)

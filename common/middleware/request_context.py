@@ -33,7 +33,10 @@ class RequestContextMiddleware:
         sent = headers.get(HEADER.encode())
         correlation_id = request_context.parse_correlation_id(sent.decode("latin-1") if sent else None)
         correlation_id = correlation_id or uuid.uuid4()
-        token = request_context.start(correlation_id, _ip(scope, headers))
+        origin = headers.get(b"origin")
+        token = request_context.start(
+            correlation_id, _ip(scope, headers), origin.decode("latin-1")[:300] if origin else None,
+        )
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":

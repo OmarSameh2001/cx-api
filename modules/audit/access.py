@@ -23,6 +23,9 @@ class RecordAccess:
     organisation_id: int
     # entries of these actions are listed, but their values are not shown
     masked_actions: frozenset[str] = frozenset()
+    # entries of these actions are listed without who made them or from where
+    # (an anonymous respondent's own changes)
+    actor_hidden_actions: frozenset[str] = frozenset()
 
 
 def _require(employee: EmployeePrincipal, permission: str) -> None:
@@ -62,6 +65,25 @@ def _form(db: Session, employee: EmployeePrincipal, record_id: int) -> RecordAcc
     return RecordAccess(form.organisation_id, masked)
 
 
+def _submission(db: Session, employee: EmployeePrincipal, record_id: int) -> RecordAccess:
+    """A response's history (grading, overrides, its review: T2.10.13), for
+    the form's reviewers. Another organisation's response is a 404."""
+    from modules.forms import access, behaviour
+    from modules.submissions import repository, service
+
+    submission = repository.get_submission(db, record_id)
+    form = submission.form if submission is not None else None
+    if form is None or form.organisation_id != employee.organisation_id:
+        raise AppError(404, "submissions.not_found")
+    if not access.can_review(employee, form):
+        raise AppError(403, "submissions.view_denied")
+    # an anonymous response's edits are its respondent's: entries written
+    # before edits stopped naming them must not name them either
+    anonymous = service.is_anonymous_row(submission) or behaviour.is_anonymous(form)
+    hidden = frozenset({"submission.edited"}) if anonymous else frozenset()
+    return RecordAccess(form.organisation_id, actor_hidden_actions=hidden)
+
+
 def _organisation(db: Session, employee: EmployeePrincipal, record_id: int) -> RecordAccess:
     from modules.organisations import service
 
@@ -74,6 +96,7 @@ CHECKS: dict[str, Callable[[Session, EmployeePrincipal, int], RecordAccess]] = {
     "unit": _unit,
     "form": _form,
     "organisation": _organisation,
+    "submission": _submission,
 }
 
 

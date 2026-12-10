@@ -130,6 +130,17 @@ class GridRowSummary(BaseModel):
     counts: dict[str, int]
 
 
+class RankSummary(BaseModel):
+    """One option of a ranking question (T2.10.9)."""
+    option: str
+    # responses that ranked it (a top-N ranking leaves some out)
+    ranked: int = 0
+    # its average place, 1 = first; None when nobody ranked it
+    average: Optional[float] = None
+    # responses that put it first
+    first: int = 0
+
+
 class QuestionSummary(BaseModel):
     key: str
     field_id: int
@@ -149,6 +160,10 @@ class QuestionSummary(BaseModel):
     tags: list[str] = []
     # the latest answers of a text question
     samples: Optional[list[str]] = None
+    # a ranking's options, as respondents placed them
+    ranking: Optional[list[RankSummary]] = None
+    # a picker's answers by code: what each one shows (T2.10.10)
+    labels: Optional[dict[str, str]] = None
 
 
 class SummaryResponse(BaseModel):

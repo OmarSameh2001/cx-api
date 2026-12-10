@@ -26,13 +26,14 @@ from modules.forms.dto import (
     DISPLAY_TYPES, GRID_TYPES, METRIC_TAG_TYPES, measures_metric, read_config, read_question_scoring,
     split_choices,
 )
+from modules.forms.logic import OTHER
 from modules.units import repository as units_repository
-from modules.submissions.answer_rules import NOT_APPLICABLE, as_number, point_range
+from modules.submissions.answer_rules import DURATION_PATTERN, NOT_APPLICABLE, as_number, point_range
 
 from . import repository
 from .dto import (
     CesMetric, CsatMetric, ExportQuery, FilterOption, FilterOptions, GridRowSummary, Metrics, NpsMetric,
-    NpsSummary, OverviewQuery, OverviewResponse, QuestionSummary, ResultsFilters, ResultsQuery,
+    NpsSummary, OverviewQuery, OverviewResponse, QuestionSummary, RankSummary, ResultsFilters, ResultsQuery,
     ResultsResponse, SummaryQuery, SummaryResponse, ValueCount,
 )
 from .model import SubmissionValue
@@ -70,8 +71,13 @@ def _typed(field_type: str, value: Any, options: Optional[list[str]] = None) -> 
             if isinstance(value, dict):
                 return {"value_json": value}
         elif field_type == "date":
+            # a day without its year (--MM-DD) or with a time is kept as written
             if isinstance(value, str):
-                return {"value_date": date.fromisoformat(value)}
+                return {"value_date": date.fromisoformat(value)} if len(value) == 10 else {"value_text": value}
+        elif field_type == "time" and isinstance(value, str) and DURATION_PATTERN.match(value):
+            # a duration (T2.10.7): as written, and in seconds for averages
+            h, m, sec = (int(p) for p in value.split(":"))
+            return {"value_text": value, "value_number": float(h * 3600 + m * 60 + sec)}
         elif field_type == "file":
             if isinstance(value, dict):
                 return {"value_json": value}
@@ -249,6 +255,7 @@ def query(db: Session, *, employee: EmployeePrincipal, payload: ResultsQuery) ->
 
 # answers whose distribution is counted per value
 _COUNTED_TYPES = {
+    "lookup",
     "single_choice", "multi_choice", "dropdown", "image_choice", "boolean",
     "scale", "nps", "rating",
 }
@@ -309,10 +316,33 @@ def _choices(field) -> list[str]:
     return []
 
 
-def summarize_question(field, totals: dict[str, Any], counts: dict[str, int], grid: dict) -> QuestionSummary:
+def ranking_summary(options: list[str], rankings: list[Any]) -> list[RankSummary]:
+    """Each option's average place (1 = first) and how often it came first,
+    over the rankings given (T2.10.9)."""
+    places: dict[str, list[int]] = {o: [] for o in options}
+    for ranking in rankings:
+        if not isinstance(ranking, list):
+            continue
+        for i, option in enumerate(ranking):
+            if isinstance(option, str):
+                places.setdefault(option, []).append(i + 1)
+    return [
+        RankSummary(
+            option=o, ranked=len(p), first=sum(1 for x in p if x == 1),
+            average=round(sum(p) / len(p), 2) if p else None,
+        )
+        for o, p in places.items()
+    ]
+
+
+def summarize_question(
+    field, totals: dict[str, Any], counts: dict[str, int], grid: dict, earlier_options: frozenset[str] = frozenset(),
+) -> QuestionSummary:
     """One question's summary from its aggregates: `totals` (count,
     submissions, avg/min/max_number), `counts` (answers per value) and
-    `grid` ({row: {column: count}})."""
+    `grid` ({row: {column: count}}). `earlier_options`: what the question
+    offered in earlier versions, so an option renamed since isn't taken for
+    an "Other" answer."""
     summary = QuestionSummary(
         key=field.key or str(field.id),
         field_id=field.id,
@@ -329,6 +359,15 @@ def summarize_question(field, totals: dict[str, Any], counts: dict[str, int], gr
         offered = _choices(field)
         seen = {_value_key(field.type, v): int(c) for v, c in counts.items() if v is not None}
         merged = {value: seen.pop(value, 0) for value in offered}
+        config = read_config(field.type, field.config)
+        if getattr(config, "allow_other", False):
+            # "Other" answers count as one value; their texts, most given
+            # first, are listed with it (T2.10.2). Options an earlier version
+            # offered (renamed or removed since) stay apart, as below.
+            other = {v: c for v, c in seen.items() if v not in earlier_options}
+            merged[OTHER] = sum(other.values())
+            summary.samples = [t for t, _ in sorted(other.items(), key=lambda tc: -tc[1])][:MAX_SAMPLES]
+            seen = {v: c for v, c in seen.items() if v in earlier_options}
         # answers the version no longer offers (renamed options) stay visible
         merged.update(seen)
         summary.distribution = [ValueCount(value=v, count=c) for v, c in merged.items()]
@@ -345,7 +384,26 @@ def summarize_question(field, totals: dict[str, Any], counts: dict[str, int], gr
     return summary
 
 
-def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery) -> SummaryResponse:
+def _earlier_options(db: Session, form, fields) -> dict[str, frozenset[str]]:
+    """The options each question that takes "Other" answers offered in every
+    version of the form, by question key."""
+    from modules.forms import repository as forms_repository
+
+    wanted = {
+        f.key for f in fields
+        if f.key and f.type in _COUNTED_TYPES and getattr(read_config(f.type, f.config), "allow_other", False)
+    }
+    if not wanted:
+        return {}
+    found: dict[str, set[str]] = {k: set() for k in wanted}
+    for version in forms_repository.list_versions(db, form.id):
+        for f in (version.snapshot or {}).get("fields") or []:
+            if f.get("key") in wanted:
+                found[f["key"]].update(str(o) for o in f.get("options") or [])
+    return {k: frozenset(v) for k, v in found.items()}
+
+
+def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery, locale: str = "en") -> SummaryResponse:
     """Every question of the form's current version, summarised over the
     answers the caller may see. Answers are followed by question key, so
     earlier versions count too (unless the filters pick versions)."""
@@ -357,7 +415,7 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery) 
     # as respondents meet them: section by section
     fields = [f for f in logic.ordered_fields(view) if f.type not in DISPLAY_TYPES]
     if units is not None and not units:
-        totals, counts, grid, samples = {}, {}, {}, {}
+        totals, counts, grid, samples, rankings = {}, {}, {}, {}, {}
     else:
         args = {
             "organisation_id": employee.organisation_id,
@@ -389,6 +447,12 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery) 
         texts = {f.key or str(f.id) for f in fields if f.type in _TEXT_TYPES}
         if payload.filters.question_keys is not None:
             texts &= set(payload.filters.question_keys)
+        rankings: dict[str, list[Any]] = {}
+        ranked = {f.key or str(f.id) for f in fields if f.type == "ranking"}
+        if payload.filters.question_keys is not None:
+            ranked &= set(payload.filters.question_keys)
+        if ranked:
+            rankings = repository.json_answers(db, limit=limit, **{**args, "question_keys": sorted(ranked)})
         samples = {}
         if texts:
             samples = repository.latest_texts(
@@ -396,12 +460,22 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery) 
                 **{**args, "question_keys": sorted(texts)},
             )
 
+    from modules.forms.service import lookup_labeller
+
+    labeller = lookup_labeller(db, form.organisation_id, locale)
+    earlier = _earlier_options(db, form, fields)
     questions = []
     for f in fields:
         key = f.key or str(f.id)
-        one = summarize_question(f, totals.get(key, {}), counts.get(key, {}), grid.get(key, {}))
+        one = summarize_question(
+            f, totals.get(key, {}), counts.get(key, {}), grid.get(key, {}), earlier.get(key, frozenset()),
+        )
         if f.type in _TEXT_TYPES:
             one.samples = samples.get(key, [])
+        if f.type == "ranking":
+            one.ranking = ranking_summary(list(f.options or []), rankings.get(key, []))
+        if f.type == "lookup" and one.distribution:
+            one.labels = {d.value: str(labeller(f, d.value)) for d in one.distribution}
         questions.append(one)
     return SummaryResponse(form_id=form.id, scope=scope, questions=questions)
 
@@ -609,9 +683,11 @@ def export(
             yield from batch
             after = batch[-1].id
 
+    from modules.forms.service import lookup_labeller
+
     content, media_type = writer.build(
         form, forms_repository.list_versions(db, form.id), batches(), locale=locale, format=payload.format,
-        question_keys=filters.question_keys,
+        question_keys=filters.question_keys, labeller=lookup_labeller(db, form.organisation_id, locale),
     )
     # respondents' details leave the app: who exported what is kept
     audit.record(db, "form.results_exported", entity=form, data={

@@ -35,10 +35,12 @@ def query_results(
 @router.post("/summary", response_model=SummaryResponse)
 def summarize_form(
     payload: SummaryQuery,
+    request: Request,
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.summary(db, payload, employee)
+    # pickers' answers are named in the reader's language (T2.10.10)
+    return controller.summary(db, payload, employee, i18n.request_locale(request))
 
 
 # Responses, completion rate, average score and time, and NPS, CSAT and CES
