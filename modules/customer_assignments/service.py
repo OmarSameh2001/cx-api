@@ -210,18 +210,20 @@ def send_invitations(
     _ensure_assignable(form)
     _ensure_taking_responses(db, form)
     channel = payload.channel
-    if not notifications.channel_enabled(channel):
-        raise AppError(409, "customer_assignments.email_off" if channel == "email" else "customer_assignments.channel_off")
 
     now = _now()
     cutoff = now - RESEND_AFTER
     scope = dict(organisation_id=viewer.organisation_id, form_id=form.id)
     more = False
+    # what isn't this organisation's is answered not found before anything
+    # else (the channel being off included) says whether it exists
     if payload.assignment_ids is not None:
         picked = repository.lock_by_ids(db, assignment_ids=payload.assignment_ids, **scope)
         if len(picked) != len(payload.assignment_ids):
             raise AppError(404, "customer_assignments.not_found")
-    else:
+    if not notifications.channel_enabled(channel):
+        raise AppError(409, "customer_assignments.email_off" if channel == "email" else "customer_assignments.channel_off")
+    if payload.assignment_ids is None:
         picked = repository.lock_to_invite(
             db, emailed_before=cutoff, limit=MAX_INVITATIONS_PER_CALL + 1, **scope,
         )

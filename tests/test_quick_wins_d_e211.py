@@ -312,3 +312,13 @@ def test_another_organisations_assignments_are_not_found(client, db, invites, mo
 
 def test_unknown_channels_are_refused(client, invites):
     assert client.post(INVITE, headers=ADMIN, json={"channel": "telegram"}).status_code == 422
+
+
+def test_unknown_assignments_are_not_found_even_with_the_channel_off(client, db, invites, monkeypatch):
+    # not found comes first: a channel being off mustn't answer for ids that aren't ours
+    monkeypatch.delenv("SMS_PROVIDERS", raising=False)
+    monkeypatch.delenv("EMAIL_PROVIDERS", raising=False)
+    for channel in ("sms", "email"):
+        res = client.post(INVITE, headers=ADMIN, json={"channel": channel, "assignment_ids": [999]})
+        assert res.status_code == 404 and res.json()["error"] == "customer_assignments.not_found"
+    assert deliveries(db) == []

@@ -73,7 +73,7 @@
   "regrade_denied": "Not allowed to regrade this form's responses",
   "regrade_unpublished": "Publish the form before regrading its responses",
   "regrade_not_scored": "Only a scored form's responses can be regraded",
-  "scoring_wrong_type": "scoring is only for scale, rating, NPS and Likert questions (points) and short answers (accepted answers)",
+  "scoring_wrong_type": "scoring is only for choice questions (feedback), scale, rating, NPS and Likert questions (points) and short answers (accepted answers)",
   "scoring_reverse_rows_likert_only": "reverse_rows is only for Likert questions",
   "scoring_points_count": "points needs one value per answer ({count})",
   "scoring_no_points": "at least one answer must earn points",
@@ -114,5 +114,8 @@
   "lookup_sets_subject": "sets_subject is only for branch pickers",
   "lookup_country_key": "The city question \"{question}\" follows a country question that isn't before it",
   "dry_run_denied": "Only those who may see this form's answer key can try it out",
-  "dry_run_unpublished": "This form hasn't been published yet: try its draft instead"
+  "dry_run_unpublished": "This form hasn't been published yet: try its draft instead",
+  "ending_link_or_form": "an ending sends the respondent to a link or to a form, not both",
+  "consent_text_blank": "the notice can't be blank",
+  "exclusive_option_unknown": "exclusive_option must be one of the options"
 }
