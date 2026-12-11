@@ -464,16 +464,15 @@ def validate_logic(
     hidden_keys: Iterable[str] = (),
 ) -> None:
     """Show/hide rules and section routes (field and section rows as saved).
-    Rules read only earlier questions, routes go only forward, and both are
-    for questionnaires."""
+    Rules read only earlier questions and routes go only forward, on
+    questionnaires and exams alike (T2.10.23: an exam's timer and score follow
+    the path taken)."""
     sections = sections or []
     hidden_keys = set(hidden_keys)
     with_rules = [f for f in fields if f.get("visible_if") is not None]
     routed = [s for s in sections if s.get("routes")]
     if not with_rules and not routed:
         return
-    if form_type == "exam":
-        _fail("forms.branching_questionnaires_only" if routed else "forms.logic_questionnaires_only")
 
     keys = [f.get("key") for f in fields if f.get("key")]
     if len(keys) != len(set(keys)):

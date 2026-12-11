@@ -638,17 +638,19 @@ def grade(
         sections = [s for s in form.sections if sum(p for _, p in by_section.get(s["id"], [])) > 0]
         total_sw = sum(s.get("score_weight", 1.0) for s in sections)
         marks = {m.section_id: m.min_score for m in rules.section_pass_marks}
-        computed = 0.0
+        weighted = 0.0
         for section in sections:
             rows = by_section[section["id"]]
             score = sum(e for e, _ in rows) / sum(p for _, p in rows) * 100
             weight = section.get("score_weight", 1.0)
-            if total_sw:
-                computed += (weight / total_sw) * score
+            weighted += weight * score
             entry = {"id": section["id"], "score": _rounded(score, rules.decimals), "weight": weight}
             if section["id"] in marks:
                 entry["passed"] = entry["score"] >= marks[section["id"]] - 1e-9
             breakdown.append(entry)
+        # one division at the end: (50 + 100 + 0) / 3 is 50, where adding
+        # thirds of each leaves 49.99999999999999
+        computed = weighted / total_sw if total_sw else 0.0
     computed = _rounded(computed, rules.decimals)
 
     override = _override_score(grading)
@@ -1716,17 +1718,16 @@ def _entry(new: dict[str, Any], old: Optional[dict[str, Any]], by: int, at: str)
     return {**new, "by": by, "at": at}
 
 
-def grade_by_hand(
-    db: Session, *, submission_id: int, payload: GradingUpdate, principal: Principal,
-) -> Submission:
-    """Replaces what graders entered on a finished submission (T2.4.6):
-    points and a comment per question, and an override of the total with its
-    reason. The submission is graded again with it straight away. Points go
-    up to the question's weight; questions answered by hand count only once
-    they have them."""
+def gradable(
+    db: Session, submission_id: int, principal: Principal, *, lock: bool = False,
+) -> tuple[Submission, Form]:
+    """The submission a grader may mark, and its form as answered: another
+    organisation's is a 404 (_load), then the form's reviewers only, never
+    on their own response, once it's finished and scored. Grading by hand and
+    AI suggestions (T2.10.25) both start here."""
     if not isinstance(principal, EmployeePrincipal):
         raise AppError(403, "submissions.grade_denied")
-    submission = _load(db, submission_id, principal, lock=True)
+    submission = _load(db, submission_id, principal, lock=lock)
     if not form_access.can_review(principal, submission.form):
         raise AppError(403, "submissions.grade_denied")
     if is_owner(submission, principal):
@@ -1740,6 +1741,18 @@ def grade_by_hand(
     if is_legacy_score(submission):
         # kept from older rules (E1.6): grading would replace it
         raise AppError(409, "submissions.legacy_score")
+    return submission, form
+
+
+def grade_by_hand(
+    db: Session, *, submission_id: int, payload: GradingUpdate, principal: Principal,
+) -> Submission:
+    """Replaces what graders entered on a finished submission (T2.4.6):
+    points and a comment per question, and an override of the total with its
+    reason. The submission is graded again with it straight away. Points go
+    up to the question's weight; questions answered by hand count only once
+    they have them."""
+    submission, form = gradable(db, submission_id, principal, lock=True)
 
     graded = {f.id: f for f in form.fields if grade_kind(f) is not None}
     previous = submission.grading or {}

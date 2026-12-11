@@ -109,7 +109,7 @@ def test_deliveries_go_to_people_with_an_address_and_slack_once(db, people, monk
     )
     got = sorted((d.channel, d.address, d.recipient_id) for d in deliveries)
     # Slack: once, to the organisation's own channel
-    assert got == [("email", "sara@x.co", 2), ("slack", "https://hooks.slack.com/services/org10", None),
+    assert got == [("email", "sara@x.co", 2), ("slack", service.SLACK_ADDRESS, None),
                    ("sms", "+201001234567", 2)]
     by_person = {n.recipient_id: n.id for n in notes}
     assert all(d.notification_id == by_person[2] for d in deliveries if d.recipient_id == 2)
@@ -311,7 +311,9 @@ def test_a_network_error_is_worth_retrying(monkeypatch):
     def boom(*a, **kw):
         raise requests.ConnectionError("no route")
 
-    monkeypatch.setattr(requests, "post", boom)
+    from common.services import safe_http
+    monkeypatch.setattr(safe_http, "post_json", lambda *a, **kw: (_ for _ in ()).throw(
+        safe_http.HttpFailure("unreachable", retryable=True)))
     with pytest.raises(MessagingError) as exc:
         messaging.send(Message(channel="slack", to="https://hooks.slack.com/services/x", text="hi"),
                        providers=["webhook"])
@@ -325,6 +327,8 @@ def test_an_organisation_without_its_own_slack_channel_posts_nothing(db, people,
     monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/shared")
     monkeypatch.setenv("SLACK_DEFAULT_CHANNEL", "#shared")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-1")
+    from modules.slack import repository as slack_repo
+    monkeypatch.setattr(slack_repo, "get_organisation", lambda db, organisation_id: None)
     _, deliveries = service.notify(db, organisation_id=10, recipient_ids=[2], template="task.assigned",
                                    channels=["slack"])
     assert deliveries == []

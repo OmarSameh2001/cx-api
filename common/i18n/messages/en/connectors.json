@@ -1,0 +1,17 @@
+{
+  "unavailable": "Connectors aren't set up on this server",
+  "not_found": "Connection not found",
+  "link_not_found": "That response isn't queued for this connection",
+  "link_not_failed": "Only a failed response can be sent again",
+  "unknown_provider": "Unknown system: {provider}",
+  "config_invalid": "These settings are not valid: {fields}",
+  "too_many": "An organisation can have at most {limit} connections",
+  "form_not_found": "Form not found",
+  "secret_required_for_new_address": "Enter the credential again when you change the address",
+  "secret_unreadable": "The stored credential can't be read: enter it again",
+  "url_https_only": "The address must start with https://",
+  "url_private_address": "The address points to a private or internal network, which isn't allowed",
+  "url_unresolvable": "The address can't be found",
+  "url_credentials_in_url": "Leave the user name and password out of the address",
+  "url_invalid_url": "That isn't a valid web address"
+}

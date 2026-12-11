@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from common.errors import AppError
 from common.services import messaging
@@ -38,6 +38,7 @@ from .dto import (
 from .model import DELIVERY_CHANNELS, Notification, NotificationDelivery
 
 _MAX_ERROR = 500
+SLACK_ADDRESS = "organisation-slack"  # what a Slack delivery stores instead of the webhook
 
 
 def _now() -> datetime:
@@ -115,7 +116,7 @@ def notify(
             # that would show one organisation's alerts to every other
             target = slack_destination(db, organisation_id)
             if people and target:
-                deliveries.append(delivery("slack", target))
+                deliveries.append(delivery("slack", SLACK_ADDRESS))  # the webhook is a secret: not copied here
             continue
         for person in people:
             address = _address(channel, person)
@@ -130,10 +131,13 @@ def channel_enabled(channel: str) -> bool:
 
 
 def slack_destination(db: Session, organisation_id: int) -> Optional[str]:
-    """Where the organisation's Slack alerts go: its own webhook URL or
-    channel. None means it has none, and then nothing is posted to Slack.
-    Organisations can't set one yet, so for now there is never one."""
-    return None
+    """Where the organisation's Slack alerts go: its own webhook URL, read from
+    its own row. None means it has none (or it can't be read), and then
+    nothing is posted to Slack. Never a platform-wide fallback."""
+    from modules.slack import service as slack
+    from modules.slack.repository import get_organisation
+
+    return slack.webhook_for(get_organisation(db, organisation_id))
 
 
 def queue_direct(
@@ -209,7 +213,13 @@ def _absolute(link: Optional[str]) -> Optional[str]:
 def message_for(row: NotificationDelivery) -> messaging.Message:
     text = templates.render(row.template, row.params, row.locale)
     link = _absolute(row.link)
-    common = dict(channel=row.channel, to=row.address, locale=row.locale, reference=f"delivery-{row.id}")
+    address = row.address
+    if row.channel == "slack":
+        # looked up now, from the delivery's own organisation: a webhook
+        # cleared since is not used, and one is never read from another row
+        session = object_session(row)
+        address = (slack_destination(session, row.organisation_id) if session is not None else None) or ""
+    common = dict(channel=row.channel, to=address, locale=row.locale, reference=f"delivery-{row.id}")
     if row.channel == "email":
         return messaging.Message(
             **common, subject=text.title, text=templates.plain_text(text, link=link),

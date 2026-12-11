@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session
 
 from common import i18n
 from common.decorator.permission import require_permission
+from common.rate_limit import enforce
 from common.dto import Page
+from config import FormsEnv
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -13,6 +15,8 @@ from modules.auth.route import current_employee
 from . import controller
 from .dto import (
     AssignedFormSummary,
+    DryRunRead,
+    DryRunRequest,
     FormCreate,
     FormRead,
     FormRegradeRead,
@@ -262,6 +266,22 @@ def restore_version(
 ):
     """Makes the draft match this version; publish to make it live again."""
     return controller.restore_version(db, form_id, number, employee)
+
+
+@router.post("/{form_id}/dry-run", response_model=DryRunRead)
+@require_permission("forms:read")
+def dry_run_form(
+    form_id: int,
+    payload: DryRunRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Tries the form with these answers (T2.10.26): the path, the questions
+    shown, the score and the ending a submit would give, and what it would
+    refuse. Nothing is saved. Only those who may see the answer key."""
+    enforce(f"form-dry-run:{employee.id}", FormsEnv.DRY_RUNS_PER_MINUTE, 60)
+    return controller.dry_run(db, form_id, payload, employee, i18n.request_locale(request))
 
 
 @router.post("/{form_id}/regrade", response_model=FormRegradeRead, status_code=status.HTTP_202_ACCEPTED)

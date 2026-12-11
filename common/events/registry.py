@@ -21,7 +21,9 @@ from sqlalchemy.orm import Session
 Handler = Callable[[Session, object], None]
 
 # modules whose import registers handlers, e.g. "modules.workflows.handlers"
-HANDLER_MODULES: list[str] = ["modules.files.handlers", "modules.submissions.handlers"]
+HANDLER_MODULES: list[str] = [
+    "modules.files.handlers", "modules.submissions.handlers", "modules.connectors.handlers",
+]
 
 _handlers: dict[str, dict[str, Handler]] = {}
 _loaded = False

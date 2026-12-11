@@ -7,6 +7,8 @@ ai/
   llm/             providers, fallback chain, generate_structured()
   prompts/         loader + shared/*.md (language, safety, fix)
   chatbot/form/    POST /ai/forms/generate, the reference feature
+  grading/suggestions/  POST /ai/submissions/{id}/grading-suggestions: marks a grader
+                   accepts or not (T2.10.25); sends uploads as image/file blocks
 ```
 
 ## Adding a feature

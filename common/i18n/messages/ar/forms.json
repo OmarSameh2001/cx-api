@@ -31,7 +31,6 @@
   "bad_compare_target": "يجب أن تكون المقارنة برقم إصدار أو \"draft\"",
   "invalid_settings": "إعدادات غير صالحة: {error}",
   "settings_null": "لا يمكن أن تكون الإعدادات فارغة",
-  "branching_questionnaires_only": "التفرّع متاح في الاستبيانات فقط",
   "branching_needs_sections": "يتطلب التفرّع أن يحتوي النموذج على أقسام",
   "duplicate_section_ids": "معرّفات الأقسام مكررة",
   "branching_unknown_target": "يشير التفرّع إلى قسم غير معروف {target}",
@@ -60,7 +59,6 @@
   "closes_before_opens": "يجب أن يكون closes_at بعد opens_at",
   "ending_ids_unique": "يجب ألا تتكرر أرقام شاشات النهاية",
   "hidden_keys_unique": "يجب ألا تتكرر مفاتيح الحقول المخفية",
-  "logic_questionnaires_only": "إظهار الأسئلة أو إخفاؤها متاح في الاستبيانات فقط",
   "duplicate_field_keys": "يوجد سؤالان بالمفتاح نفسه",
   "field_key_taken": "مفتاح السؤال {key} مستخدم في سؤال آخر",
   "rule_invalid": "الشرط على \"{where}\" غير صالح: {problem}",
@@ -112,5 +110,7 @@
   "lookup_country_city": "country وcountry_key لأسئلة المدن فقط",
   "lookup_country_one": "يأخذ سؤال المدينة country أو country_key، وليس كليهما",
   "lookup_sets_subject": "sets_subject لأسئلة الفروع فقط",
-  "lookup_country_key": "سؤال المدينة \"{question}\" يتبع سؤال دولة غير موجود قبله"
+  "lookup_country_key": "سؤال المدينة \"{question}\" يتبع سؤال دولة غير موجود قبله",
+  "dry_run_denied": "لا يمكن تجربة هذا النموذج إلا لمن يحق له رؤية مفتاح إجاباته",
+  "dry_run_unpublished": "لم يُنشر هذا النموذج بعد: جرّب مسودته بدلًا من ذلك"
 }

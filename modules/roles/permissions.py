@@ -15,6 +15,9 @@ class PermissionKey:
         "lookup_lists",
         # kiosk tablets at branches (T2.10.18)
         "kiosks",
+        # connections to outside systems such as Odoo (T2.10.20); only the
+        # admin role holds them until the admin grants them to another
+        "connectors",
     ]
 
     ACTIONS = [

@@ -12,13 +12,15 @@ from typing import Any, Callable, Optional
 from loguru import logger
 
 import models  # noqa: F401  -- register all SQLAlchemy mappers
-from config import AuditEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv
+from config import AuditEnv, ConnectorsEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv, RetentionEnv
 from db import SessionLocal
 from modules.audit import service as audit_service
+from modules.connectors import service as connectors_service
 from modules.events import service as events_service
 from modules.files import service as files_service
 from modules.jobs import service as jobs_service
 from modules.notifications import service as notifications_service
+from modules.retention import service as retention_service
 from modules.submissions import service as submissions_service
 
 
@@ -96,6 +98,26 @@ def purge_notifications() -> dict:
     return counts
 
 
+def deliver_connectors() -> dict:
+    """Sends queued customer responses to the organisations' connected
+    systems, such as Odoo (T2.10.20)."""
+    with SessionLocal() as db:
+        counts = connectors_service.deliver_due(db)
+    if any(counts.values()):
+        logger.info("connectors: {}", counts)
+    return counts
+
+
+def apply_retention() -> dict:
+    """Deletes or anonymises responses older than their organisation's
+    retention period (T2.10.24). Audit entries are never touched."""
+    with SessionLocal() as db:
+        counts = retention_service.apply_retention(db)
+    if any(counts.values()):
+        logger.info("retention: {}", counts)
+    return counts
+
+
 def rebuild_results(
     form_id: Optional[int] = None, update_score: bool = False, keep_legacy: bool = False,
 ) -> dict:
@@ -141,6 +163,8 @@ JOBS: dict[str, Job] = {
         Job("audit.purge", purge_audit_log, AuditEnv.AUDIT_PURGE_SECONDS),
         Job("notifications.deliver", deliver_notifications, NotificationsEnv.NOTIFICATIONS_DELIVER_SECONDS),
         Job("notifications.purge", purge_notifications, NotificationsEnv.NOTIFICATIONS_PURGE_SECONDS),
+        Job("connectors.deliver", deliver_connectors, ConnectorsEnv.CONNECTORS_DELIVER_SECONDS),
+        Job("retention.apply", apply_retention, RetentionEnv.RETENTION_APPLY_SECONDS),
         Job("results.rebuild", rebuild_results),
         Job("jobs.ping", ping),
     )

@@ -104,7 +104,7 @@ def validate_branching(
     is one create_form accepts.
 
     Branching rules must target a later section (or "end"), so a path can
-    never loop. Only questionnaires with sections can branch."""
+    never loop. Only forms with sections can branch (exams too, T2.10.23)."""
     sections = sections or []
     has_rules = any(f.get("branching") for f in fields) or any(
         s.get("next_section_id") is not None for s in sections
@@ -115,8 +115,6 @@ def validate_branching(
     def fail(code: str, **params):
         raise AppError(422, code, **params)
 
-    if form_type == "exam":
-        fail("forms.branching_questionnaires_only")
     if not sections:
         fail("forms.branching_needs_sections")
 
@@ -326,6 +324,21 @@ def _ensure_units_in_organisation(db: Session, unit_ids, organisation_id: int) -
     for unit_id in wanted:  # the first missing one, in the order sent
         if unit_id not in found:
             raise AppError(404, "units.id_not_found", unit_id=unit_id)
+
+
+def _ensure_lookup_lists_in_organisation(db: Session, fields: Optional[list[dict]], organisation_id: int) -> None:
+    """A list picker can only use one of its organisation's answer lists:
+    another organisation's list reads as missing, like a deleted one."""
+    from modules.lookup_lists import repository as lookup_lists_repository
+
+    wanted = list(dict.fromkeys(
+        (f.get("config") or {}).get("list_id") for f in fields or []
+        if f.get("type") == "lookup" and (f.get("config") or {}).get("list_id") is not None
+    ))
+    found = lookup_lists_repository.ids_in_organisation(db, wanted, organisation_id)
+    for list_id in wanted:  # the first missing one, in the order sent
+        if list_id not in found:
+            raise AppError(404, "lookup_lists.id_not_found", list_id=list_id)
 
 
 # --- versions (E1.5) ----------------------------------------------------------
@@ -920,6 +933,7 @@ def create_form(db: Session, *, payload: FormCreate, employee: EmployeePrincipal
     if _should_have_public_token(payload):
         data["public_token"] = _new_public_token()
     fields = _field_rows(payload.fields)
+    _ensure_lookup_lists_in_organisation(db, fields, employee.organisation_id)
     validate_branching(payload.type, data.get("sections"), fields)
     data["sections"] = _apply_logic(
         payload.type, data.get("sections"), fields, existing=[], settings=data["settings"],
@@ -1087,6 +1101,7 @@ def update_form(
         data["settings"] = _merged_settings(form, payload.settings)
         _ensure_settings_people(db, data["settings"], employee.organisation_id)
     fields = _field_rows(payload.fields) if payload.fields is not None else None
+    _ensure_lookup_lists_in_organisation(db, fields, employee.organisation_id)
     form_type = data.get("type") or form.type
     sections = data["sections"] if "sections" in data else form.sections
     validate_branching(

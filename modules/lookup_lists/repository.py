@@ -16,6 +16,14 @@ def get_list(db: Session, list_id: int) -> Optional[LookupList]:
     return db.get(LookupList, list_id)
 
 
+def ids_in_organisation(db: Session, ids: list[int], organisation_id: int) -> set[int]:
+    if not ids:
+        return set()
+    return set(db.scalars(
+        select(LookupList.id).where(LookupList.id.in_(ids), LookupList.organisation_id == organisation_id)
+    ))
+
+
 def get_by_name(db: Session, organisation_id: int, name: str) -> Optional[LookupList]:
     return db.scalars(
         select(LookupList).where(LookupList.organisation_id == organisation_id, func.lower(LookupList.name) == name.lower())

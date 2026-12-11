@@ -1,0 +1,7 @@
+{
+  "admin_only": "Only the organisation admin can change the Slack setting",
+  "invalid_webhook": "That isn't a Slack incoming-webhook address (it starts with https://hooks.slack.com/services/)",
+  "not_configured": "No Slack webhook is set",
+  "unreadable": "The stored webhook can't be read: enter it again",
+  "unavailable": "Secure storage isn't set up on this server"
+}

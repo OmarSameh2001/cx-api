@@ -51,6 +51,11 @@ EXCEPTIONS = {
     ("POST", "/ai/forms/generate"): "forms:create",
     # and so is having AI review its questions (T2.10.14)
     ("POST", "/ai/forms/review"): "forms:create",
+    # a dry run reads the form: it saves nothing (T2.10.26)
+    ("POST", "/forms/{form_id}/dry-run"): "forms:read",
+    # testing a connection signs in; retrying a failed response sends it again (T2.10.20)
+    ("POST", "/connectors/{connection_id}/test"): "connectors:update",
+    ("POST", "/connectors/{connection_id}/links/{link_id}/retry"): "connectors:update",
     # a new pairing code changes the kiosk: the old tablet stops working (T2.10.18)
     ("POST", "/kiosks/{kiosk_id}/pairing"): "kiosks:update",
     # assigning a form to customers (T2.5.7) means seeing them; changing the

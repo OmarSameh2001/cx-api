@@ -20,7 +20,7 @@ from loguru import logger
 
 from config import DomainsEnv as Env
 
-API = "https://api.vercel.com"
+
 # what Vercel asks domains to point at
 CNAME_TARGET = "cname.vercel-dns.com"
 APEX_ADDRESS = "76.76.21.21"
@@ -54,7 +54,7 @@ def _call(method: str, path: str, **kwargs) -> requests.Response:
         raise DomainsUnavailable("custom domains aren't set up (VERCEL_API_TOKEN, VERCEL_PROJECT_ID)")
     try:
         return requests.request(
-            method, f"{API}{path}", params=_params(), timeout=Env.VERCEL_TIMEOUT_SECONDS,
+            method, f"{Env.VERCEL_API_URL}{path}", params=_params(), timeout=Env.VERCEL_TIMEOUT_SECONDS,
             headers={"Authorization": f"Bearer {Env.VERCEL_API_TOKEN}"}, **kwargs,
         )
     except requests.RequestException as exc:

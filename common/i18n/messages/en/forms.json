@@ -31,7 +31,6 @@
   "bad_compare_target": "against must be a version number or \"draft\"",
   "invalid_settings": "Invalid settings: {error}",
   "settings_null": "settings can't be null",
-  "branching_questionnaires_only": "Branching is only supported on questionnaires",
   "branching_needs_sections": "Branching requires the form to have sections",
   "duplicate_section_ids": "Duplicate section ids",
   "branching_unknown_target": "Branching targets unknown section {target}",
@@ -60,7 +59,6 @@
   "closes_before_opens": "closes_at must be after opens_at",
   "ending_ids_unique": "ending ids must be unique",
   "hidden_keys_unique": "hidden field keys must be unique",
-  "logic_questionnaires_only": "Showing or hiding questions is only supported on questionnaires",
   "duplicate_field_keys": "Two questions share the same key",
   "field_key_taken": "The question key {key} is already used by another question",
   "rule_invalid": "The condition on \"{where}\" isn't valid: {problem}",
@@ -112,5 +110,7 @@
   "lookup_country_city": "country and country_key are only for city pickers",
   "lookup_country_one": "a city picker takes country or country_key, not both",
   "lookup_sets_subject": "sets_subject is only for branch pickers",
-  "lookup_country_key": "The city question \"{question}\" follows a country question that isn't before it"
+  "lookup_country_key": "The city question \"{question}\" follows a country question that isn't before it",
+  "dry_run_denied": "Only those who may see this form's answer key can try it out",
+  "dry_run_unpublished": "This form hasn't been published yet: try its draft instead"
 }

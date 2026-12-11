@@ -133,9 +133,14 @@ def test_a_grid_row_can_be_read():
     logic.validate_logic("questionnaire", None, fields)
 
 
-def test_rules_are_for_questionnaires():
+def test_exams_take_rules_too():
+    """T2.10.23 reversed E2.3's "questionnaires only": an exam's questions
+    may show or hide, with the same checks as a questionnaire's."""
     fields = rows({}, {"visible_if": {"==": [{"var": "q.k0"}, "x"]}})
-    assert code_of(lambda: logic.validate_logic("exam", None, fields)) == "forms.logic_questionnaires_only"
+    logic.validate_logic("exam", None, fields)
+    later = rows({"visible_if": {"==": [{"var": "q.k1"}, "x"]}}, {})
+    assert code_of(lambda: logic.validate_logic("exam", None, later)) == code_of(
+        lambda: logic.validate_logic("questionnaire", None, later))
 
 
 SECTIONS = [{"id": 1, "order": 0, "title": "One"}, {"id": 2, "order": 1, "title": "Two"},
@@ -164,9 +169,11 @@ def test_bad_routes_are_refused(route, code):
     assert code_of(lambda: logic.validate_logic("questionnaire", with_routes(1, [route]), fields)) == code
 
 
-def test_routes_are_for_questionnaires():
-    sections = with_routes(1, [{"when": True, "to": "end"}])
-    assert code_of(lambda: logic.validate_logic("exam", sections, [])) == "forms.branching_questionnaires_only"
+def test_exams_take_routes_too():
+    logic.validate_logic("exam", with_routes(1, [{"when": True, "to": "end"}]), [])
+    backwards = with_routes(2, [{"when": True, "to": 1}])
+    assert code_of(lambda: logic.validate_logic("exam", backwards, [])) == code_of(
+        lambda: logic.validate_logic("questionnaire", backwards, []))
 
 
 def test_too_many_routes():
@@ -258,14 +265,14 @@ def test_a_bad_key_is_refused(client, created):
     assert res.status_code == 422
 
 
-def test_rules_on_an_exam_are_refused(client, created):
+def test_rules_on_an_exam_are_kept(client, created):
     res = post(client, [
         {"key": KEY_A, "question": "First", "type": "single_choice", "options": ["A", "B"],
          "right_answer": "A", "score_weight": 1, "order": 0},
         {"key": KEY_B, "question": "Second", "type": "text", "order": 1,
          "visible_if": {"==": [{"var": f"q.{KEY_A}"}, "B"]}},
     ], form_type="exam")
-    assert res.status_code == 422 and res.json()["error"] == "forms.logic_questionnaires_only"
+    assert res.status_code == 201, res.text
 
 
 def test_rules_may_read_declared_hidden_fields(client, created):

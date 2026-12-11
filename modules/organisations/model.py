@@ -1,7 +1,7 @@
 from datetime import date
 from typing import TYPE_CHECKING, Any, List, Optional
 
-from sqlalchemy import Date, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -17,6 +17,13 @@ if TYPE_CHECKING:
 
 class Organisation(Base):
     __tablename__ = "organisations"
+    __table_args__ = (
+        CheckConstraint(
+            "retention_days IS NULL OR (retention_days >= 30 AND retention_days <= 36500)",
+            name="ck_organisations_retention_days",
+        ),
+        CheckConstraint("retention_action IN ('delete', 'anonymise')", name="ck_organisations_retention_action"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     external_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True)
@@ -38,6 +45,18 @@ class Organisation(Base):
     sign_in_settings: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default="{}", default=dict
     )
+
+    # data retention (T2.10.24): responses older than this many days are
+    # deleted or anonymised by the daily job; null keeps them for ever
+    retention_days: Mapped[Optional[int]] = mapped_column(Integer)
+    retention_action: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="anonymise", server_default="anonymise"
+    )
+
+    # the organisation's own Slack incoming webhook, encrypted and sealed to
+    # this organisation (modules/slack); never returned by any endpoint
+    slack_webhook_encrypted: Mapped[Optional[str]] = mapped_column(Text)
+    slack_webhook_hint: Mapped[Optional[str]] = mapped_column(String(8))
 
     subscription_plan_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("subscription_plans.id"), index=True

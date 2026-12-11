@@ -30,3 +30,14 @@ GRADING_MISMATCH_CAP = float(os.getenv("GRADING_MISMATCH_CAP", "0.3"))
 GRADING_RETRY_SECONDS = int(os.getenv("GRADING_RETRY_SECONDS", "300"))
 GRADING_RETRY_BATCH_SIZE = int(os.getenv("GRADING_RETRY_BATCH_SIZE", "50"))
 GRADING_RETRY_DAYS = int(os.getenv("GRADING_RETRY_DAYS", "7"))
+
+# --- AI grading suggestions (modules/ai/grading/suggestions, T2.10.25) ----------
+# requests per grader per minute: each one costs model usage
+AI_GRADING_SUGGESTIONS_PER_MINUTE = int(os.getenv("AI_GRADING_SUGGESTIONS_PER_MINUTE", "10"))
+# questions in one request
+AI_GRADING_MAX_QUESTIONS = int(os.getenv("AI_GRADING_MAX_QUESTIONS", "20"))
+# uploads sent in one request, and the biggest one read (images, PDFs, text)
+AI_GRADING_MAX_FILES = int(os.getenv("AI_GRADING_MAX_FILES", "10"))
+AI_GRADING_MAX_FILE_MB = float(os.getenv("AI_GRADING_MAX_FILE_MB", "5"))
+# characters of a written answer or a text file sent
+AI_GRADING_MAX_TEXT_CHARS = int(os.getenv("AI_GRADING_MAX_TEXT_CHARS", "20000"))

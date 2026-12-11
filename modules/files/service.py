@@ -923,6 +923,44 @@ def resolve_answer_file(
     return file, {"file_id": file.id, "name": file.name, "content_type": file.content_type, "size": file.size}
 
 
+def stored_answer_files(
+    db: Session, *, organisation_id: int, form_id: int, field_id: int, submission_id: int, values: list,
+) -> list[StoredFile]:
+    """The files of one stored answer, in its order, that really belong to it:
+    ready answer uploads of this organisation's form and question, attached
+    to this submission. Anything else in the value is left out."""
+    found = load_answer_files(db, values)
+    kept = []
+    for value in values:
+        try:
+            file = found.get(int(value["file_id"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            file is not None
+            and file.status == "ready"
+            and file.purpose == "form_answer"
+            and file.organisation_id == organisation_id
+            and file.form_id == form_id
+            and file.field_id == field_id
+            and (file.attached_type, file.attached_id) == ("submission", submission_id)
+        ):
+            kept.append(file)
+    return kept
+
+
+def read_bytes(file: StoredFile, *, max_bytes: int) -> Optional[bytes]:
+    """The file's content, or None when it is bigger than `max_bytes` or the
+    storage can't give it."""
+    if file.size is not None and file.size > max_bytes:
+        return None
+    try:
+        return get_storage(file.provider).get_bytes(file.key, max_bytes=max_bytes, content_type=file.content_type)
+    except StorageError as exc:
+        logger.warning("file {}: not read: {}", file.id, exc)
+        return None
+
+
 # --- background work ---------------------------------------------------------------
 
 

@@ -1,12 +1,55 @@
 """Team chat providers."""
 
 import uuid
+from urllib.parse import urlsplit
 
 from loguru import logger
+
+from common.services import safe_http
+from config import ConnectorsEnv
 
 from .base import ConfigError, Message, MessagingError, Provider, SendResult
 from .http import post
 from .registry import provider
+
+
+SLACK_HOST = "hooks.slack.com"
+
+
+def is_slack_webhook(url: str) -> bool:
+    """https://hooks.slack.com/services/... exactly: the host is compared
+    whole (not a prefix, so hooks.slack.com.evil.io and user@ tricks fail),
+    no credentials, default port. Tests may use a stand-in on this machine
+    (CONNECTORS_ALLOW_PRIVATE_URLS lets localhost through, and nothing else)."""
+    try:
+        parts = urlsplit(url.strip())
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return False
+    if not host or parts.username or parts.password or parts.fragment:
+        return False
+    if ConnectorsEnv.CONNECTORS_ALLOW_PRIVATE_URLS:
+        # a stand-in on this machine, and only that: not any host
+        return (
+            parts.scheme in ("http", "https") and host in ("localhost", "127.0.0.1", "::1")
+            and parts.path.startswith("/services/")
+        )
+    return (
+        parts.scheme == "https" and host == SLACK_HOST and port in (None, 443)
+        and parts.path.startswith("/services/")
+    )
+
+
+def post_webhook(url: str, text: str, *, provider: str = "webhook") -> None:
+    """Posts to a webhook through the SSRF-safe client. Slack answers "ok"."""
+    if not is_slack_webhook(url):
+        raise ConfigError("no Slack webhook URL for this organisation", provider=provider)
+    try:
+        safe_http.post_json(url, {"text": text}, text_reply=True)
+    except safe_http.UnsafeUrl as exc:
+        raise ConfigError(f"Slack webhook refused: {exc.code}", provider=provider)
+    except safe_http.HttpFailure as exc:
+        raise MessagingError(f"slack: {exc.code}", permanent=not exc.retryable, provider=provider)
 
 
 @provider("slack", "webhook")
@@ -16,11 +59,8 @@ class SlackWebhook(Provider):
     would end up in the same channel."""
 
     def send(self, message: Message) -> SendResult:
-        url = message.to
-        if not url.startswith("https://hooks.slack.com/"):
-            raise ConfigError("no Slack webhook URL for this organisation", provider=self.name)
         text = f"*{message.subject}*\n{message.text}" if message.subject else message.text
-        post(self.name, url, json={"text": text})
+        post_webhook(message.to, text, provider=self.name)
         return SendResult(self.name, None)
 
 

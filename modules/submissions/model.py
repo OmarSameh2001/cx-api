@@ -109,6 +109,9 @@ class Submission(Base):
     # (T2.10.19): the same id twice is the same response
     kiosk_id: Mapped[Optional[int]] = mapped_column(ForeignKey("kiosks.id", ondelete="SET NULL"), index=True)
     client_id: Mapped[Optional[str]] = mapped_column(String(64))
+    # when data retention (T2.10.24) took who answered and the written
+    # answers out of this response; it is never done twice
+    anonymised_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     customer: Mapped[Optional["Customer"]] = relationship(back_populates="submissions")
     review_assignee: Mapped[Optional["Employee"]] = relationship(foreign_keys=[review_assignee_id])

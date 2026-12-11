@@ -146,6 +146,24 @@ def _config_flag(field, name: str) -> bool:
     return bool(isinstance(config, dict) and config.get(name))
 
 
+def _rule_linked(fields) -> set[int]:
+    """Ids of the questions with a show/hide rule, and of those a rule reads."""
+    from . import logic
+
+    read: set[str] = set()
+    ruled: set[int] = set()
+    for f in fields:
+        rule = getattr(f, "visible_if", None)
+        if rule is None:
+            continue
+        ruled.add(f.id)
+        try:
+            read |= {r.name for r in logic.references(rule) if r.kind == "q"}
+        except ValueError:
+            continue
+    return ruled | {f.id for f in fields if getattr(f, "key", None) in read}
+
+
 def shuffled_order(form, seed: int) -> Optional[dict[str, Any]]:
     """The order one attempt is shown, from its seed: questions shuffled within
     their section (display blocks stay where they are), choice options
@@ -160,9 +178,14 @@ def shuffled_order(form, seed: int) -> Optional[dict[str, Any]]:
     fields = sorted(form.fields, key=lambda f: (f.order, f.id))
     ids = [f.id for f in fields]
     if s.shuffle_questions:
+        # a question with a show/hide rule, and one a rule reads, keep their
+        # places: the rule reads earlier questions, so shuffled they could
+        # appear above what decides them (T2.10.23). Sections never move,
+        # so routes are untouched.
+        pinned = _rule_linked(fields)
         by_section: dict[Any, list[int]] = {}
         for i, f in enumerate(fields):
-            if f.type not in DISPLAY_TYPES:
+            if f.type not in DISPLAY_TYPES and f.id not in pinned:
                 by_section.setdefault(f.section_id, []).append(i)
         for positions in by_section.values():
             moved = [ids[i] for i in positions]

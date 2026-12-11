@@ -2,5 +2,6 @@
   "not_found": "Answer list not found",
   "name_taken": "There's already an answer list called \"{name}\"",
   "codes_distinct": "each item needs its own code",
-  "in_use": "Forms use this list: {forms}. Remove its questions from them, and publish, before deleting it."
+  "in_use": "Forms use this list: {forms}. Remove its questions from them, and publish, before deleting it.",
+  "id_not_found": "Answer list {list_id} not found"
 }

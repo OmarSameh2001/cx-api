@@ -15,6 +15,8 @@ VERCEL_PROJECT_ID = os.getenv("VERCEL_PROJECT_ID", "")
 # the team the project belongs to, when it isn't a personal account's
 VERCEL_TEAM_ID = os.getenv("VERCEL_TEAM_ID", "")
 VERCEL_TIMEOUT_SECONDS = float(os.getenv("VERCEL_TIMEOUT_SECONDS", "10"))
+# Vercel's API; e2e/e210-extras-curl.sh points it at a stand-in (e2e/mock-vercel.mjs)
+VERCEL_API_URL = os.getenv("VERCEL_API_URL", "https://api.vercel.com").rstrip("/")
 
 # how many domains one organisation may add
 MAX_DOMAINS_PER_ORGANISATION = int(os.getenv("MAX_CUSTOM_DOMAINS_PER_ORGANISATION", "5"))

@@ -1,0 +1,7 @@
+{
+  "admin_only": "مسؤول المؤسسة فقط يمكنه تغيير إعداد Slack",
+  "invalid_webhook": "هذا ليس عنوان webhook وارد من Slack (يبدأ بـ https://hooks.slack.com/services/)",
+  "not_configured": "لم يتم ضبط webhook لـ Slack",
+  "unreadable": "تعذّرت قراءة الـ webhook المخزَّن: أدخله مرة أخرى",
+  "unavailable": "التخزين الآمن غير مُعدّ على هذا الخادم"
+}

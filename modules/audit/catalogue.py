@@ -85,6 +85,12 @@ ACTIONS: dict[str, Action] = {
     "kiosk.deleted": Action(S.NOTICE, "Kiosk removed"),
     "kiosk.pairing_started": Action(S.NOTICE, "Kiosk pairing code made"),
     "kiosk.paired": Action(S.NOTICE, "Kiosk tablet paired"),
+    # connections to outside systems such as Odoo (T2.10.20); the credential is never logged
+    "connector.created": Action(S.NOTICE, "Connection to an outside system added"),
+    "connector.updated": Action(S.NOTICE, "Connection to an outside system changed"),
+    "connector.deleted": Action(S.NOTICE, "Connection to an outside system removed"),
+    "connector.secret_changed": Action(S.WARNING, "Connection credential replaced"),
+    "connector.link_retried": Action(S.INFO, "Failed response sent again"),
     "customer.created": Action(S.INFO, "Customer added"),
     "customer.updated": Action(S.INFO, "Customer changed"),
     "customer.deleted": Action(S.NOTICE, "Customer removed"),
@@ -94,6 +100,13 @@ ACTIONS: dict[str, Action] = {
     "organisation.updated": Action(S.NOTICE, "Organisation changed"),
     "organisation.deleted": Action(S.CRITICAL, "Organisation deleted"),
     "organisation.sign_in_settings_changed": Action(S.WARNING, "Sign-in settings changed"),
+    # data retention (T2.10.24). These entries are never removed by it: they
+    # are the legal record that data was deleted or handed over
+    "organisation.slack_changed": Action(S.WARNING, "Slack webhook changed"),
+    "organisation.retention_changed": Action(S.WARNING, "Data retention settings changed"),
+    "retention.applied": Action(S.NOTICE, "Old responses deleted or anonymised"),
+    "customer.exported": Action(S.NOTICE, "Customer's data exported"),
+    "customer.erased": Action(S.WARNING, "Customer's data erased"),
     # --- forms -----------------------------------------------------------------
     "form.created": Action(S.INFO, "Form created"),
     "form.updated": Action(S.INFO, "Form settings changed"),
@@ -187,7 +200,7 @@ TRACKED: dict[str, Tracked] = {
     "Organisation": Tracked(
         "organisation",
         fields=("name", "industry", "logo_file_id", "branding", "contact_info", "subscription_plan_id",
-                "subscription_end"),
+                "subscription_end", "retention_days", "retention_action"),
         hidden=frozenset({"contact_info"}),
         organisation_attr="id",
         title_attr="name",
@@ -200,6 +213,12 @@ TRACKED: dict[str, Tracked] = {
     "Kiosk": Tracked(
         "kiosk", fields=("name", "form_id", "unit_id", "reset_seconds", "idle_seconds", "is_active"),
         title_attr="name",
+    ),
+    # a connection to an outside system (T2.10.20); the login is personal data
+    # and the credential is not tracked at all
+    "Connection": Tracked(
+        "connector", fields=("name", "provider", "base_url", "enabled", "form_ids", "config"),
+        hidden=frozenset({"config"}), sets=frozenset({"form_ids"}), title_attr="name",
     ),
     "Form": Tracked(
         "form",

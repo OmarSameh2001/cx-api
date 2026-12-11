@@ -1640,3 +1640,52 @@ class PrefillLinkRead(BaseModel):
     # add as ?prefill=<token> to the form's link
     token: str
     expires_at: Optional[datetime] = None
+
+
+# --- dry run (T2.10.26) ---------------------------------------------------------
+
+
+class DryRunRequest(BaseModel):
+    """Answers to try a form's logic with. Nothing is saved."""
+    model_config = ConfigDict(extra="forbid")
+    # by question id or by question key
+    answers: dict[str, Any] = Field(default_factory=dict, max_length=500)
+    # the values a prefilled link would carry, for rules that read them
+    hidden: dict[str, Any] = Field(default_factory=dict, max_length=50)
+    # "published": as respondents get it now; "draft": the builder's unsaved-to-respondents copy
+    version: Literal["published", "draft"] = "published"
+
+
+class DryRunQuestion(BaseModel):
+    field_id: int
+    key: Optional[str] = None
+    question: str
+    type: str
+    section_id: Optional[int] = None
+
+
+class DryRunProblem(BaseModel):
+    """What a real submit would refuse."""
+    field_id: Optional[int] = None
+    key: Optional[str] = None
+    code: str
+    detail: str
+
+
+class DryRunRead(BaseModel):
+    # the published version number tried, None for the draft
+    version: Optional[int] = None
+    # sections visited, in order; None when the form has no sections
+    sections: Optional[list[int]] = None
+    # questions shown on that path, in order (display blocks left out)
+    shown: list[DryRunQuestion] = []
+    # keys of the questions the path doesn't show
+    skipped: list[str] = []
+    # the answers a submit would keep (those on the path, tidied), by question id
+    answers: dict[str, Any] = {}
+    # answer keys sent that name no question
+    unknown: list[str] = []
+    problems: list[DryRunProblem] = []
+    # the score, as a submission's: None for a questionnaire with scoring off
+    score: Optional[dict[str, Any]] = None
+    ending: Optional[dict[str, Any]] = None

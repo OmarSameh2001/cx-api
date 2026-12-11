@@ -37,3 +37,7 @@ CAPTCHA_PROVIDER = os.getenv("CAPTCHA_PROVIDER", "").strip().lower()
 CAPTCHA_SITE_KEY = os.getenv("CAPTCHA_SITE_KEY", "").strip()
 CAPTCHA_SECRET_KEY = os.getenv("CAPTCHA_SECRET_KEY", "").strip()
 CAPTCHA_TIMEOUT_SECONDS = _int("CAPTCHA_TIMEOUT_SECONDS", "5")
+
+# dry runs of a form's logic (T2.10.26) per employee per minute: each one
+# works out a path and a score, and may ask the written-answer grader
+DRY_RUNS_PER_MINUTE = _int("FORM_DRY_RUNS_PER_MINUTE", "60")

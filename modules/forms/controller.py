@@ -220,6 +220,12 @@ def restore_version(db: Session, form_id: int, number: int, employee: EmployeePr
     return _read(db, service.restore_version(db, form_id=form_id, number=number, employee=employee))
 
 
+def dry_run(db: Session, form_id: int, payload, employee: EmployeePrincipal, locale: str):
+    from . import dry_run as dry_runs
+
+    return dry_runs.dry_run(db, form_id, payload, employee, locale=locale)
+
+
 def regrade_form(db: Session, form_id: int, employee: EmployeePrincipal) -> FormRegradeRead:
     return service.regrade_form(db, form_id=form_id, employee=employee)
 
