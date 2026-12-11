@@ -73,6 +73,9 @@ class Submission(Base):
     # the shuffled order this attempt was shown: {"seed", "fields": [ids],
     # "options": {field_id: [options]}}
     question_order: Mapped[Optional[dict]] = mapped_column(JSONB)
+    # when the respondent ticked the form's consent notice (T2.11.10); set by
+    # the server when the response was handed in
+    consent_accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # the respondent last changed this response after submitting it
     edited_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 

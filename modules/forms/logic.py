@@ -12,6 +12,10 @@ Rules read their data through `var`:
                               cleaned up per type: see answer_value
   {"var": "q.<key>.<row>"}    a grid row's answer, rows counted from 0
   {"var": "hidden.<name>"}    a value from the signed prefilled link
+  {"var": "respondent.unit"}  a signed-in respondent's unit id, and
+  {"var": "respondent.role"}  their role id, both from their token when the
+                              attempt started (T2.11.13); a public link has
+                              none, so they read as null there
 
 A question is shown when it is on the path (its section was visited, or it
 has no section) and its `visible_if` rule holds (no rule: always). A hidden
@@ -24,6 +28,10 @@ section_routes reads it as routes.
 Rules may only read earlier questions (by section, then order); the forms
 service checks that on save, which also rules out loops. Evaluation doesn't
 depend on the order questions are shown in (shuffling moves them).
+
+A question can also be required only when a rule holds: `config.required_if`
+(T2.11.14), read like `visible_if` and counted only for a question that is
+shown. Exams don't use it (an exam has no required questions).
 """
 
 import math
@@ -40,6 +48,8 @@ from .dto import DISPLAY_TYPES, GRID_TYPES
 _KEY = r"[A-Za-z0-9_-]{1,32}"
 _ANSWER_REF = re.compile(rf"q\.({_KEY})(?:\.(0|[1-9][0-9]{{0,2}}))?")
 _HIDDEN_REF = re.compile(r"hidden\.([a-z][a-z0-9_]{0,39})")
+_RESPONDENT_REF = re.compile(r"respondent\.(unit|role)")
+RESPONDENT_KEYS = ("unit", "role")
 # the number answers may be written as, the same in Python and JS
 _NUMBER = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
 _BLANKS = " \t\n\r"
@@ -148,8 +158,8 @@ def answer_value(field: Any, raw: Any) -> Any:
 
 @dataclass(frozen=True)
 class Ref:
-    kind: str  # "q" or "hidden"
-    name: str  # the field key or the hidden field's name
+    kind: str  # "q", "hidden" or "respondent"
+    name: str  # the field key, the hidden field's name, or "unit" / "role"
     row: Optional[int] = None
 
 
@@ -194,7 +204,47 @@ def parse_ref(path: str) -> Ref:
     m = _HIDDEN_REF.fullmatch(path)
     if m:
         return Ref("hidden", m.group(1))
+    m = _RESPONDENT_REF.fullmatch(path)
+    if m:
+        return Ref("respondent", m.group(1))
     raise ValueError(path)
+
+
+def respondent_values(respondent: Any) -> dict[str, int]:
+    """What rules may read about a signed-in respondent: their unit and role
+    ids, as the server took them from the token. Anything else, and anything
+    that isn't a whole number, is dropped."""
+    if not isinstance(respondent, dict):
+        return {}
+    return {
+        k: respondent[k] for k in RESPONDENT_KEYS
+        if isinstance(respondent.get(k), int) and not isinstance(respondent.get(k), bool)
+    }
+
+
+def required_rule(field: Any) -> Any:
+    """The rule that makes a question required (T2.11.14), None when it has none."""
+    config = getattr(field, "config", None)
+    return config.get("required_if") if isinstance(config, dict) else None
+
+
+def rules_of(form: Any) -> list[Any]:
+    """Every rule a form holds: show/hide, required-if and routes."""
+    rules = [getattr(f, "visible_if", None) for f in form.fields]
+    rules += [required_rule(f) for f in form.fields]
+    rules += [r.get("when") for s in form.sections or [] for r in (s.get("routes") or []) if isinstance(r, dict)]
+    return [r for r in rules if r is not None]
+
+
+def reads_respondent(form: Any) -> bool:
+    """Whether any rule of the form reads the respondent's unit or role."""
+    for rule in rules_of(form):
+        try:
+            if any(r.kind == "respondent" for r in references(rule)):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 # --- routes ---------------------------------------------------------------------------
@@ -265,6 +315,8 @@ class Path:
     sections: Optional[list[int]]
     # ids of the fields shown (questions and display blocks)
     shown: set[int] = dataclass_field(default_factory=set)
+    # ids of the shown questions a `required_if` rule makes required (T2.11.14)
+    required: set[int] = dataclass_field(default_factory=set)
 
     @property
     def visited(self) -> Optional[set[int]]:
@@ -287,12 +339,17 @@ def _safe_truthy(rule: Any, data: dict, *, broken: bool) -> bool:
         return broken
 
 
-def walk(form: Any, answers: Optional[dict[str, Any]], hidden: Optional[dict[str, Any]] = None) -> Path:
+def walk(
+    form: Any, answers: Optional[dict[str, Any]], hidden: Optional[dict[str, Any]] = None,
+    respondent: Optional[dict[str, Any]] = None,
+) -> Path:
     """The respondent's path through `form` (a Form, a PublishedForm or
-    anything with `sections` and `fields`) for these answers and hidden
-    values."""
+    anything with `sections` and `fields`) for these answers, hidden values
+    and, for a signed-in respondent, their unit and role (from the token)."""
     answers = answers or {}
     hidden_values = {k: v for k, v in (hidden or {}).items() if isinstance(k, str)}
+    respondent_data = respondent_values(respondent)
+    is_exam = getattr(form, "type", None) == "exam"
     fields = list(form.fields)
     sections = ordered_sections(form.sections or [])
     position = {s["id"]: i for i, s in enumerate(sections)}
@@ -345,11 +402,23 @@ def walk(form: Any, answers: Optional[dict[str, Any]], hidden: Optional[dict[str
         for ref in refs:
             if ref.kind == "q" and ref.name not in q:
                 q[ref.name] = value(ref.name, horizon)
-        return {"q": q, "hidden": hidden_values}
+        return {"q": q, "hidden": hidden_values, "respondent": respondent_data}
+
+    def required_ids(ids: set[int]) -> set[int]:
+        out: set[int] = set()
+        if is_exam:
+            return out
+        for f in fields:
+            rule = required_rule(f)
+            if rule is None or f.id not in ids or f.type in DISPLAY_TYPES:
+                continue
+            if _safe_truthy(rule, data_for(rule, section_pos(f)), broken=False):
+                out.add(f.id)
+        return out
 
     if not sections:
         ids = {f.id for f in sorted(fields, key=_rank) if shown(f)}
-        return Path(sections=None, shown=ids)
+        return Path(sections=None, shown=ids, required=required_ids(ids))
 
     path: list[int] = []
     i = 0
@@ -377,7 +446,7 @@ def walk(form: Any, answers: Optional[dict[str, Any]], hidden: Optional[dict[str
             i += 1
 
     ids = {f.id for f in sorted(fields, key=lambda f: (section_pos(f), *_rank(f))) if shown(f)}
-    return Path(sections=path, shown=ids)
+    return Path(sections=path, shown=ids, required=required_ids(ids))
 
 
 def _rank(f: Any) -> tuple:
@@ -394,11 +463,7 @@ def not_shown_ids(form: Any, path: Optional[Path]) -> set[str]:
 def hidden_refs(form: Any) -> set[str]:
     """The hidden values the form's rules read: all a respondent is sent."""
     names: set[str] = set()
-    rules = [getattr(f, "visible_if", None) for f in form.fields]
-    rules += [r.get("when") for s in form.sections or [] for r in (s.get("routes") or []) if isinstance(r, dict)]
-    for rule in rules:
-        if rule is None:
-            continue
+    for rule in rules_of(form):
         try:
             names |= {r.name for r in references(rule) if r.kind == "hidden"}
         except ValueError:
@@ -406,10 +471,14 @@ def hidden_refs(form: Any) -> set[str]:
     return names
 
 
-def for_respondent(read: Any, form: Any, hidden: Optional[dict[str, Any]]) -> Any:
+def for_respondent(
+    read: Any, form: Any, hidden: Optional[dict[str, Any]], respondent: Optional[dict[str, Any]] = None,
+) -> Any:
     """A respondent view (RespondentForm / PublicForm) with what the browser
     needs to run the logic: each section's routes (old branching read as
-    routes) and the hidden values the rules read, no others."""
+    routes), the hidden values the rules read, no others, and the signed-in
+    respondent's unit and role when the rules read them (taken from the
+    attempt, never from the request)."""
     by_id = {s["id"]: s for s in form.sections or []}
     sections = [
         s.model_copy(update={"routes": section_routes(by_id[s.id], form.fields) if s.id in by_id else []})
@@ -417,7 +486,10 @@ def for_respondent(read: Any, form: Any, hidden: Optional[dict[str, Any]]) -> An
     ] if read.sections is not None else None
     wanted = hidden_refs(form)
     values = {k: v for k, v in (hidden or {}).items() if k in wanted}
-    return read.model_copy(update={"sections": sections, "hidden": values})
+    update: dict[str, Any] = {"sections": sections, "hidden": values}
+    if respondent is not None:
+        update["respondent"] = respondent_values(respondent) if reads_respondent(form) else {}
+    return read.model_copy(update=update)
 
 
 # --- checks on save -------------------------------------------------------------------
@@ -425,6 +497,11 @@ def for_respondent(read: Any, form: Any, hidden: Optional[dict[str, Any]]) -> An
 
 def _fail(code: str, **params) -> None:
     raise AppError(422, code, **params)
+
+
+def _required_if(f: dict) -> Any:
+    config = f.get("config")
+    return config.get("required_if") if isinstance(config, dict) else None
 
 
 def _label(f: dict) -> str:
@@ -445,6 +522,8 @@ def check_rule(rule: Any, *, where: str, readable: dict[str, dict], hidden_keys:
     except ValueError as exc:
         _fail("forms.rule_unknown_reference", where=where, ref=str(exc))
     for ref in refs:
+        if ref.kind == "respondent":
+            continue
         if ref.kind == "hidden":
             if ref.name not in hidden_keys:
                 _fail("forms.rule_unknown_hidden", where=where, name=ref.name)
@@ -469,7 +548,7 @@ def validate_logic(
     the path taken)."""
     sections = sections or []
     hidden_keys = set(hidden_keys)
-    with_rules = [f for f in fields if f.get("visible_if") is not None]
+    with_rules = [f for f in fields if f.get("visible_if") is not None or _required_if(f) is not None]
     routed = [s for s in sections if s.get("routes")]
     if not with_rules and not routed:
         return
@@ -495,6 +574,8 @@ def validate_logic(
     for _, f in ranked:
         if f.get("visible_if") is not None:
             check_rule(f["visible_if"], where=_label(f), readable=earlier, hidden_keys=hidden_keys)
+        if _required_if(f) is not None:
+            check_rule(_required_if(f), where=_label(f), readable=earlier, hidden_keys=hidden_keys)
         if answerable(f):
             earlier[f["key"]] = f
 

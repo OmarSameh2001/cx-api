@@ -107,6 +107,9 @@ class NoConfig(BaseModel):
     question (T2.1.14)."""
     model_config = ConfigDict(extra="forbid")
     image: Optional[MediaRef] = None
+    # the question is required only while this rule holds (T2.11.14); the
+    # forms service checks it like a show/hide rule (forms/logic.py)
+    required_if: Optional[Any] = None
 
 
 MAX_FILES_CHOICES = (1, 5, 10)
@@ -118,6 +121,7 @@ class FileQuestionConfig(LimitWrite):
     is the upload's image policy, so the question's picture is `image_ref`.)"""
     model_config = ConfigDict(extra="forbid")
     image_ref: Optional[MediaRef] = None
+    required_if: Optional[Any] = None
     # how many files one answer may hold (T2.10.6); above 1 the answer is a list
     max_files: Literal[1, 5, 10] = 1
 
@@ -256,7 +260,10 @@ class SingleChoiceConfig(ChoiceConfig):
 
 
 class MultiChoiceConfig(SingleChoiceConfig, _Selection):
-    pass
+    # "None of the above" (T2.11.9): one of the options, picked on its own.
+    # Choosing it clears the others, and an answer with it and another
+    # option is refused
+    exclusive_option: Optional[str] = Field(default=None, min_length=1, max_length=MAX_OPTION_LENGTH)
 
 
 class ImageChoiceConfig(ChoiceConfig, _Selection):
@@ -371,7 +378,10 @@ class NumberConfig(NoConfig):
 
 
 class CurrencyConfig(NoConfig):
-    currency: Literal["SAR", "EGP", "AED", "USD"] = "USD"
+    currency: Literal["SAR", "EGP", "AED", "USD", "OMR"] = "USD"
+    # decimal places an amount may have (T2.11.1); None: the currency's own
+    # (3 for OMR, 2 for the rest)
+    decimals: Optional[int] = Field(default=None, ge=0, le=3)
     min: Optional[float] = Field(default=None, ge=0)
     max: Optional[float] = Field(default=None, ge=0)
 
@@ -380,6 +390,13 @@ class CurrencyConfig(NoConfig):
         if self.min is not None and self.max is not None and self.min > self.max:
             raise ValueError("min must not be greater than max")
         return self
+
+
+def currency_decimals(currency: Any, decimals: Any = None) -> int:
+    """Decimal places an amount in this currency may have (T2.11.1)."""
+    if isinstance(decimals, int) and not isinstance(decimals, bool) and 0 <= decimals <= 3:
+        return decimals
+    return 3 if currency == "OMR" else 2
 
 
 MAX_SLIDER_STEPS = 1000
@@ -724,6 +741,32 @@ def read_text_scoring(scoring: Any) -> TextScoring:
         return TextScoring()
 
 
+# questions answered from a list of options: each option can carry feedback
+FEEDBACK_TYPES = {"single_choice", "multi_choice", "dropdown", "image_choice"}
+MAX_FEEDBACK_CHARS = 1000
+
+
+class FeedbackScoring(BaseModel):
+    """An explanation per option (T2.11.17), kept with the answer key
+    (scoring), never in config: respondents receive config before answering.
+    They read it only after submitting, when the form shows results."""
+    model_config = ConfigDict(extra="forbid")
+    feedback: dict[
+        Annotated[str, StringConstraints(min_length=1, max_length=255)],
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FEEDBACK_CHARS)],
+    ] = Field(default_factory=dict, max_length=100)
+
+
+def read_feedback(field_type: Any, scoring: Any) -> dict[str, str]:
+    """The feedback per option a question's key holds; nothing when it has none."""
+    if field_type not in FEEDBACK_TYPES:
+        return {}
+    try:
+        return dict(FeedbackScoring.model_validate(scoring or {}).feedback)
+    except ValidationError:
+        return {}
+
+
 # grids whose rows can each have a correct column (T2.10.5)
 KEYED_GRID_TYPES = {"choice_grid", "checkbox_grid"}
 
@@ -811,9 +854,15 @@ def validate_question_scoring(
         except ValidationError as exc:
             raise ValueError(f"invalid scoring: {_error_text(exc)}") from None
         return parsed_text.model_dump(exclude_defaults=True) or None
+    if field_type in FEEDBACK_TYPES:
+        try:
+            parsed_feedback = FeedbackScoring.model_validate(scoring)
+        except ValidationError as exc:
+            raise ValueError(f"invalid scoring: {_error_text(exc)}") from None
+        return parsed_feedback.model_dump(exclude_defaults=True) or None
     if field_type not in POINT_TYPES:
         raise ValueError(
-            "scoring is only for scale, rating, NPS and Likert questions (points) and short answers (accepted answers)"
+            "scoring is only for choice questions (feedback), scale, rating, NPS and Likert questions (points) and short answers (accepted answers)"
         )
     try:
         parsed = QuestionScoring.model_validate(scoring)
@@ -935,6 +984,9 @@ class EndingScreen(BaseModel):
     message: Optional[str] = Field(default=None, max_length=5000)
     # sent on after the ending shows
     redirect_url: Optional[str] = Field(default=None, max_length=2000)
+    # sent on to another form of the same organisation (T2.11.6); checked
+    # when the settings are saved and again when the ending is served
+    next_form_id: Optional[int] = Field(default=None, ge=1)
     # conditions: the score (0-100) range, and the last section of the path
     # (the outcome a branch led to)
     min_score: Optional[float] = Field(default=None, ge=0, le=100)
@@ -955,6 +1007,8 @@ class EndingScreen(BaseModel):
     def _range(self):
         if self.min_score is not None and self.max_score is not None and self.min_score > self.max_score:
             raise ValueError("an ending's min_score can't be above its max_score")
+        if self.next_form_id is not None and self.redirect_url is not None:
+            raise ValueError("an ending sends the respondent to a link or to a form, not both")
         return self
 
 
@@ -981,6 +1035,27 @@ class SubjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     employee: SubjectMode = "off"
     unit: SubjectMode = "off"
+
+
+MAX_CONSENT_LENGTH = 2000
+MAX_RESPONSE_LIMIT = 1_000_000
+
+
+class ConsentSettings(BaseModel):
+    """A notice with a tick box before answering (T2.11.10). With `required`,
+    a response can't be handed in without the tick; when it was ticked is
+    kept with the response either way."""
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=MAX_CONSENT_LENGTH)
+    required: bool = True
+
+    @field_validator("text")
+    @classmethod
+    def _trimmed(cls, v):
+        v = v.strip()
+        if not v:
+            raise ValueError("the notice can't be blank")
+        return v
 
 
 class HiddenField(BaseModel):
@@ -1028,6 +1103,8 @@ class FormSettings(BaseModel):
     shuffle_questions: bool = False
     shuffle_options: bool = False
     show_progress: bool = False
+    # question numbers are shown unless this is on (T2.11.2)
+    hide_question_numbers: bool = False
     # how respondents go through it (T2.10.12): every question of a page at
     # once, or one question per screen
     layout: Literal["classic", "one_per_screen"] = "classic"
@@ -1037,6 +1114,17 @@ class FormSettings(BaseModel):
     # questionnaires: the respondent may change a submitted response for
     # this long after submitting it; None: never (T2.2.11)
     edit_window_minutes: Optional[int] = Field(default=None, ge=1, le=MAX_EDIT_WINDOW_MINUTES)
+    # --- E2.11 ---
+    # the form closes, like at closes_at, once this many responses are in (T2.11.8)
+    response_limit: Optional[int] = Field(default=None, ge=1, le=MAX_RESPONSE_LIMIT)
+    # a notice to tick before answering (T2.11.10)
+    consent: Optional[ConsentSettings] = None
+    # questionnaires: respondents who gave an email address get a copy of
+    # their answers (T2.11.11)
+    email_receipt: bool = False
+    # which of a person's finished attempts count in results, summaries and
+    # exports (T2.11.15); "all": every one
+    attempt_policy: Literal["all", "best", "latest", "average"] = "all"
 
     @field_validator("closed_message")
     @classmethod
@@ -1340,6 +1428,9 @@ class FormFieldCreate(FormFieldBase):
             limit = max(cfg.get("min_selected") or 0, cfg.get("max_selected") or 0)
             if limit > len(self.options) + (1 if cfg.get("allow_other") else 0):
                 raise ValueError("min_selected and max_selected can't be more than the options there are")
+            exclusive = cfg.get("exclusive_option")
+            if exclusive is not None and exclusive not in self.options:
+                raise ValueError("exclusive_option must be one of the options")
         if self.scoring is not None:
             # an existing field sent without its config keeps the stored one,
             # which this payload can't check the points against
@@ -1347,6 +1438,10 @@ class FormFieldCreate(FormFieldBase):
             self.scoring = validate_question_scoring(
                 self.type, self.config, self.scoring, check_config=known,
             )
+            if self.type in FEEDBACK_TYPES and self.scoring and self.options is not None:
+                # an option renamed or removed in the builder leaves its note behind: dropped
+                kept = {o: v for o, v in self.scoring.get("feedback", {}).items() if o in self.options}
+                self.scoring = {"feedback": kept} if kept else None
         for tag in self.tags or []:
             if tag not in METRIC_TAG_TYPES:
                 continue
@@ -1537,6 +1632,8 @@ class FormSummary(BaseModel):
     created_at: datetime
     created_by: Optional[int]
     current_version_id: Optional[int] = None
+    # a public link exists (an ending can send respondents to the form, T2.11.6)
+    has_public_link: bool = False
 
 
 MyStatus = Literal["not_started", "in_progress", "submitted", "late", "expired"]
@@ -1645,6 +1742,12 @@ class PrefillLinkRead(BaseModel):
 # --- dry run (T2.10.26) ---------------------------------------------------------
 
 
+class DryRunRespondent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    unit: Optional[int] = Field(default=None, ge=1, strict=True)
+    role: Optional[int] = Field(default=None, ge=1, strict=True)
+
+
 class DryRunRequest(BaseModel):
     """Answers to try a form's logic with. Nothing is saved."""
     model_config = ConfigDict(extra="forbid")
@@ -1654,6 +1757,10 @@ class DryRunRequest(BaseModel):
     hidden: dict[str, Any] = Field(default_factory=dict, max_length=50)
     # "published": as respondents get it now; "draft": the builder's unsaved-to-respondents copy
     version: Literal["published", "draft"] = "published"
+    # the unit and role to test as, for rules that read them (T2.11.13). Only
+    # a dry run takes these from the request: it is the builder trying the
+    # form, and real responses take them from the respondent's token
+    respondent: DryRunRespondent = Field(default_factory=DryRunRespondent)
 
 
 class DryRunQuestion(BaseModel):
@@ -1670,6 +1777,21 @@ class DryRunProblem(BaseModel):
     key: Optional[str] = None
     code: str
     detail: str
+
+
+class LogicWarning(BaseModel):
+    """Something in the form's logic that is probably a mistake (T2.11.12)."""
+    # unreached_section, route_never_holds, route_shadowed, question_never_shown,
+    # rule_reads_missing, section_empty
+    code: str
+    section_id: Optional[int] = None
+    field_id: Optional[int] = None
+    # the question a rule reads, for rule_reads_missing
+    key: Optional[str] = None
+
+
+class LogicCheckRead(BaseModel):
+    warnings: list[LogicWarning] = []
 
 
 class DryRunRead(BaseModel):

@@ -48,6 +48,8 @@
   "video_url": "url must be a YouTube or Vimeo link",
   "closed_message": "Not taking responses: {message}",
   "notify_unknown_people": "These people can't be notified because they aren't in your organisation: {ids}",
+  "ending_next_form_unknown": "An ending can only send people on to a published form of your organisation that has a public link (form {id} isn't one).",
+  "ending_next_form_self": "An ending can't send people on to the form they just answered.",
   "prefill_unpublished": "Publish the form before making prefilled links",
   "unknown_hidden_field": "\"{key}\" isn't one of this form's hidden fields",
   "prefill_unknown_question": "Question {id} isn't in the published form",

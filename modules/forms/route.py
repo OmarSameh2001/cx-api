@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.orm import Session
@@ -25,6 +25,7 @@ from .dto import (
     FormVersionDiff,
     FormVersionRead,
     FormVersionSummary,
+    LogicCheckRead,
     LookupOption,
     PrefillLinkCreate,
     PrefillLinkRead,
@@ -282,6 +283,20 @@ def dry_run_form(
     refuse. Nothing is saved. Only those who may see the answer key."""
     enforce(f"form-dry-run:{employee.id}", FormsEnv.DRY_RUNS_PER_MINUTE, 60)
     return controller.dry_run(db, form_id, payload, employee, i18n.request_locale(request))
+
+
+@router.get("/{form_id}/logic-check", response_model=LogicCheckRead)
+@require_permission("forms:read")
+def logic_check_form(
+    form_id: int,
+    version: Literal["published", "draft"] = Query(default="draft"),
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Dead ends in the form's logic (T2.11.12): sections no route reaches,
+    routes that never hold, questions never shown. Warnings only."""
+    enforce(f"form-logic-check:{employee.id}", FormsEnv.DRY_RUNS_PER_MINUTE, 60)
+    return controller.logic_check(db, form_id, employee, version)
 
 
 @router.post("/{form_id}/regrade", response_model=FormRegradeRead, status_code=status.HTTP_202_ACCEPTED)

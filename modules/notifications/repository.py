@@ -133,3 +133,17 @@ def purge(db: Session, *, read_before: datetime, unread_before: datetime, delive
         .execution_options(synchronize_session=False)
     ).rowcount or 0
     return {"notifications": notifications, "deliveries": deliveries}
+
+
+def count_recent_to(
+    db: Session, *, organisation_id: int, template: str, address: str, since: datetime,
+) -> int:
+    """Messages of one template queued to one address of one organisation
+    since `since`: the rate limit of mail anyone can trigger (receipts)."""
+    stmt = select(func.count()).select_from(NotificationDelivery).where(
+        NotificationDelivery.organisation_id == organisation_id,
+        NotificationDelivery.template == template,
+        func.lower(NotificationDelivery.address) == address.lower(),
+        NotificationDelivery.created_at >= since,
+    )
+    return db.execute(stmt).scalar_one()

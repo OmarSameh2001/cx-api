@@ -95,6 +95,38 @@ def final_score():
     )
 
 
+def _person():
+    """Who an attempt belongs to: the employee, else the customer. None for
+    answers whose author isn't kept (anonymous, public links)."""
+    return func.coalesce(
+        case((Submission.user_id.is_not(None), func.concat("e", Submission.user_id)), else_=None),
+        case((Submission.customer_id.is_not(None), func.concat("c", Submission.customer_id)), else_=None),
+    )
+
+
+def counting_attempt(policy: str):
+    """Of each person's finished attempts at a form only the best (highest
+    score, the later one on a tie) or the latest counts (T2.11.15). Attempts
+    that aren't finished, and those nobody can be named for, pass through.
+    Scoped by the form of the query: ids are unique, so nothing crosses
+    organisations."""
+    if policy == "best":
+        order = (Submission.score.desc().nulls_last(), Submission.id.desc())
+    else:
+        order = (func.coalesce(Submission.submitted_at, Submission.started_at).desc(), Submission.id.desc())
+    rank = func.row_number().over(partition_by=(Submission.form_id, _person()), order_by=order)
+    ranked = (
+        select(Submission.id.label("id"), rank.label("rank"))
+        .where(Submission.status.in_(FINISHED), _person().is_not(None))
+        .subquery()
+    )
+    return or_(
+        Submission.status.not_in(FINISHED),
+        _person().is_(None),
+        Submission.id.in_(select(ranked.c.id).where(ranked.c.rank == 1)),
+    )
+
+
 def _counted_unit():
     """The unit a submission counts under, like its answer rows: the branch
     it is about, else the one its rows have, else (no rows yet) the
@@ -121,6 +153,7 @@ def submission_conditions(
     submitted_from: Optional[datetime] = None,
     submitted_to: Optional[datetime] = None,
     form_version_ids: Optional[Sequence[int]] = None,
+    attempt_policy: str = "all",
 ) -> list[Any]:
     """Filters as conditions on Submission. Scoping to an organisation is the
     caller's: these never widen a query. An unfinished attempt's date is
@@ -134,6 +167,8 @@ def submission_conditions(
         out.append(Submission.status.in_(list(statuses)))
     if form_version_ids:
         out.append(Submission.form_version_id.in_(list(form_version_ids)))
+    if attempt_policy in ("best", "latest"):
+        out.append(counting_attempt(attempt_policy))
     if min_score is not None or max_score is not None:
         out.append(final_score())
         if min_score is not None:
@@ -155,7 +190,9 @@ def _of_form(organisation_id: int, form_id: int) -> list[Any]:
     return [Submission.form_id.in_(owner)]
 
 
-def overview(db: Session, *, organisation_id: int, form_id: int, conditions: Sequence[Any]) -> dict[str, Any]:
+def overview(
+    db: Session, *, organisation_id: int, form_id: int, conditions: Sequence[Any], average_attempts: bool = False
+) -> dict[str, Any]:
     """A form's attempts counted by status, with the average final score and
     the average and median seconds of the finished ones that were timed."""
     finished = Submission.status.in_(FINISHED)
@@ -174,7 +211,41 @@ def overview(db: Session, *, organisation_id: int, form_id: int, conditions: Seq
         func.avg(seconds).filter(timed).label("avg_seconds"),
         func.percentile_cont(0.5).within_group(seconds).filter(timed).label("median_seconds"),
     ).select_from(Submission).where(*_of_form(organisation_id, form_id), *conditions)
-    return dict(db.execute(stmt).mappings().one())
+    row = dict(db.execute(stmt).mappings().one())
+    # the points behind the average score (T2.11.4): earned and possible per
+    # response, over the responses that have a final score
+    per_response = (
+        select(SV.submission_id, func.sum(SV.score).label("earned"), func.sum(SV.max_score).label("possible"))
+        .where(SV.organisation_id == organisation_id, SV.form_id == form_id)
+        .group_by(SV.submission_id)
+        .subquery()
+    )
+    points = db.execute(
+        select(func.avg(per_response.c.earned), func.avg(per_response.c.possible))
+        .select_from(Submission)
+        .join(per_response, per_response.c.submission_id == Submission.id)
+        .where(*_of_form(organisation_id, form_id), *conditions, scored)
+    ).one()
+    row["avg_points"], row["avg_max_points"] = points
+    if average_attempts:
+        # T2.11.15: each person counts once, at the mean of their attempts
+        who = func.coalesce(_person(), func.concat("s", Submission.id))
+        mine = (
+            select(
+                func.avg(Submission.score).label("score"),
+                func.avg(per_response.c.earned).label("earned"),
+                func.avg(per_response.c.possible).label("possible"),
+            )
+            .select_from(Submission)
+            .join(per_response, per_response.c.submission_id == Submission.id, isouter=True)
+            .where(*_of_form(organisation_id, form_id), *conditions, scored)
+            .group_by(who)
+            .subquery()
+        )
+        row["avg_score"], row["avg_points"], row["avg_max_points"] = db.execute(
+            select(func.avg(mine.c.score), func.avg(mine.c.earned), func.avg(mine.c.possible))
+        ).one()
+    return row
 
 
 def subjects_of_form(
@@ -242,6 +313,7 @@ def _value_conditions(
     statuses: Optional[Sequence[str]] = None,
     min_score: Optional[float] = None,
     max_score: Optional[float] = None,
+    attempt_policy: str = "all",
 ) -> list[Any]:
     """Conditions on answer rows. The organisation is always one of them."""
     out: list[Any] = [SV.organisation_id == organisation_id]
@@ -259,7 +331,9 @@ def _value_conditions(
         out.append(SV.submitted_at >= submitted_from)
     if submitted_to is not None:
         out.append(SV.submitted_at < submitted_to)
-    on_submission = submission_conditions(statuses=statuses, min_score=min_score, max_score=max_score)
+    on_submission = submission_conditions(
+        statuses=statuses, min_score=min_score, max_score=max_score, attempt_policy=attempt_policy,
+    )
     if on_submission:
         out.append(SV.submission_id.in_(select(Submission.id).where(*on_submission)))
     return out

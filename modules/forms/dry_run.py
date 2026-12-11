@@ -71,7 +71,10 @@ def dry_run(
 
     answers, unknown = _by_id(view, payload.answers)
     hidden = {str(k): v for k, v in payload.hidden.items()} or None
-    path = submissions.path_of(view, answers, hidden)
+    # the builder says which unit and role to try as; a real response takes
+    # them from its respondent's token (submissions.respondent_snapshot)
+    respondent = payload.respondent.model_dump(exclude_none=True) or None
+    path = submissions.path_of(view, answers, hidden, respondent)
     kept = submissions._prune_to_path(view, answers, path)
 
     fields = {str(f.id): f for f in view.fields}
@@ -88,7 +91,7 @@ def dry_run(
             problems.append(_problem(exc, locale, fields.get(fid)))
     not_shown = logic.not_shown_ids(view, path)
     for f in view.fields:
-        if str(f.id) not in not_shown and submissions._required_missing(f, kept):
+        if str(f.id) not in not_shown and submissions._required_missing(f, kept, path):
             problems.append(_problem(AppError(422, "submissions.field_required", question=f.question), locale, f))
 
     # graded on the answers that pass; one that a submit refuses counts for nothing

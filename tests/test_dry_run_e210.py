@@ -69,14 +69,15 @@ def case_form(case: dict) -> Form:
 @pytest.mark.parametrize("case", CASES["paths"], ids=lambda c: c["name"])
 def test_every_shared_case_takes_the_same_path(client, served, case):
     form = served["form"] = case_form(case)
-    res = run(client, version="draft", answers=case["answers"], hidden=case.get("hidden") or {})
+    res = run(client, version="draft", answers=case["answers"], hidden=case.get("hidden") or {},
+              respondent={k: v for k, v in (case.get("respondent") or {}).items() if type(v) is int})
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["sections"] == case["sections"]
     display = {f.id for f in form.fields if f.type in DISPLAY_TYPES}
     assert sorted(q["field_id"] for q in body["shown"]) == sorted(i for i in case["shown"] if i not in display)
     # what it keeps is what a submit keeps
-    path = subs_service.path_of(form, case["answers"], case.get("hidden"))
+    path = subs_service.path_of(form, case["answers"], case.get("hidden"), case.get("respondent"))
     assert body["answers"] == json.loads(json.dumps(subs_service._prune_to_path(form, case["answers"], path)))
 
 

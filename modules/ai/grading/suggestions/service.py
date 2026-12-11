@@ -88,7 +88,7 @@ def collect(
                 raise AppError(422, "submissions.suggest_not_written", id=field_id)
 
     answers = submission.answers or {}
-    path = submissions.path_of(form, answers, submission.hidden_fields)
+    path = submissions.path_of(form, answers, submission.hidden_fields, submissions.respondent_of(submission))
     section_ids = {s["id"] for s in form.sections or []}
     budget = [GradingEnv.AI_GRADING_MAX_FILES]
     questions = []

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from common.dto import Page
 from common.errors import AppError
+from common.rate_limit import enforce
 from db import get_db
 from modules.auth.dto import Principal
 from modules.auth.route import current_principal
@@ -16,6 +17,8 @@ from modules.results.dto import ResultsFilters
 
 from . import controller
 from .dto import (
+    BulkGrading,
+    BulkGradingResponse,
     GradingUpdate,
     REVIEW_FILTERS,
     ReviewUpdate,
@@ -198,6 +201,19 @@ def change_review(
     (with a reason), reopened; who reviews it and by when (T2.10.13). The
     form's reviewers only, like grading."""
     return controller.change_review(db, submission_id, payload, principal)
+
+
+@router.post("/grading/bulk", response_model=BulkGradingResponse)
+def bulk_grade(
+    payload: BulkGrading,
+    request: Request,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(current_principal),
+):
+    """Marks several responses at once (T2.11.16), each like grading by hand.
+    A response of another organisation refuses the whole request (404)."""
+    enforce(f"bulk-grade:{getattr(principal, 'id', 0)}", 30, 60)
+    return controller.bulk_grade(db, payload, principal, i18n.request_locale(request))
 
 
 @router.put("/{submission_id}/grading", response_model=SubmissionDetail)

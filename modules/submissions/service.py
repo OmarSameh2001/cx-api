@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
+from common import i18n
 from common.errors import AppError
 from config import GradingEnv
 from modules.audit import service as audit
@@ -15,6 +16,7 @@ from modules.forms import access as form_access
 from modules.forms import behaviour
 from modules.forms import repository as forms_repository
 from modules.forms.dto import (
+    read_feedback,
     AUTO_GRADABLE_TYPES,
     DISPLAY_TYPES,
     KEYED_GRID_TYPES,
@@ -42,7 +44,7 @@ from modules.results import repository as results_repository
 from modules.results import service as results_service
 from modules.results.dto import ResultsFilters
 
-from . import repository
+from . import receipt, repository
 from . import subject as subjects
 from . import text_grading
 from .answer_rules import (
@@ -54,7 +56,12 @@ from .answer_rules import (
     validate_answer_values,
 )
 from .dto import (
+    BulkGradeResult,
+    BulkGrading,
+    BulkGradingResponse,
     GradingUpdate,
+    QuestionGrade,
+    ScoreOverride,
     ReviewRead,
     ReviewUpdate,
     SubmissionDetail,
@@ -360,16 +367,44 @@ def _correctness_fraction(field: FormField, answer: Any) -> float:
     return 0.0
 
 
-def _required_missing(field: FormField, answers: dict[str, Any]) -> bool:
-    if not field.is_required or field.type in DISPLAY_TYPES:
+def _required_missing(field: FormField, answers: dict[str, Any], path: Optional[Path] = None) -> bool:
+    """A question is required when it says so, or (T2.11.14) when its
+    required_if rule holds on this path."""
+    if field.type in DISPLAY_TYPES:
+        return False
+    if not field.is_required and not (path is not None and field.id in path.required):
         return False
     return is_incomplete(field, answers.get(str(field.id)))
 
 
-def path_of(form: Form, answers: Optional[dict[str, Any]], hidden: Optional[dict[str, Any]] = None) -> Path:
+def path_of(
+    form: Form, answers: Optional[dict[str, Any]], hidden: Optional[dict[str, Any]] = None,
+    respondent: Optional[dict[str, Any]] = None,
+) -> Path:
     """Where these answers lead (E2.3): the sections visited and the
-    questions shown. The browser works out the same path (utils/form/logic.ts)."""
-    return logic.walk(form, answers or {}, hidden)
+    questions shown. The browser works out the same path (utils/form/logic.ts).
+    `respondent` is the signed-in respondent's unit and role (T2.11.13), from
+    their token (see respondent_of); None for public links."""
+    return logic.walk(form, answers or {}, hidden, respondent)
+
+
+def respondent_of(submission: Submission) -> Optional[dict[str, Any]]:
+    """The unit and role rules read for this attempt, as the server took them
+    from the respondent's token when it started (kept with the attempt so a
+    later regrade or edit reads the same values). None when it has none."""
+    order = submission.question_order
+    respondent = order.get("respondent") if isinstance(order, dict) else None
+    return respondent if isinstance(respondent, dict) else None
+
+
+def respondent_snapshot(view: Form, principal: Principal) -> Optional[dict[str, int]]:
+    """What to keep of a signed-in respondent for the rules that read their
+    unit or role: from the token only, and only when the form's rules read
+    them. Customers and public respondents have neither."""
+    if not isinstance(principal, EmployeePrincipal) or not logic.reads_respondent(view):
+        return None
+    values = {"unit": principal.unit_id, "role": principal.role_id}
+    return {k: v for k, v in values.items() if v is not None} or None
 
 
 def _prune_to_path(
@@ -397,7 +432,7 @@ def _validate_required(
     for field in form.fields:
         if str(field.id) in not_shown:
             continue
-        if _required_missing(field, answers):
+        if _required_missing(field, answers, path):
             raise AppError(422, "submissions.field_required", question=field.question)
 
 
@@ -749,7 +784,7 @@ def regrade_submission(
     # only an update of the score marks written answers again: otherwise the
     # rows would take marks the score doesn't have
     result = grade_path(
-        form, answers, path_of(form, answers, submission.hidden_fields), submission.grading,
+        form, answers, path_of(form, answers, submission.hidden_fields, respondent_of(submission)), submission.grading,
         None if update_score else _kept_marks(submission, form, answers),
     )
     if any(m.flag == text_grading.UNAVAILABLE for m in result.text.values()):
@@ -790,7 +825,7 @@ def retry_text_grading(db: Session) -> dict[str, int]:
         was_final = _score_is_final(submission)
         before = submission.score
         result = grade_path(
-            form, answers, path_of(form, answers, submission.hidden_fields), submission.grading,
+            form, answers, path_of(form, answers, submission.hidden_fields, respondent_of(submission)), submission.grading,
             _kept_marks(submission, form, answers),
         )
         if any(m.flag == text_grading.UNAVAILABLE for m in result.text.values()):
@@ -1001,6 +1036,31 @@ def _ensure_attempt_quota(
     return used + 1
 
 
+def response_count(db: Session, form, *, lock: bool = False) -> Optional[int]:
+    """How many responses are in, for a form with a response limit (T2.11.8);
+    None for one without, which costs nothing. `lock`: the caller is about to
+    add a response, so the form is held until the transaction ends and two
+    responses sent at once can't both take the last place."""
+    if behaviour.settings_of(form).response_limit is None:
+        return None
+    if lock:
+        forms_repository.lock_form(db, form.id)
+    return repository.count_responses(db, form.id)
+
+
+def ensure_consent(form, accepted: bool, *, prefix: str = "submissions") -> Optional[datetime]:
+    """When the consent notice was accepted (now), None when the form has no
+    notice or it wasn't ticked; a required one that wasn't is refused (T2.11.10)."""
+    notice = behaviour.settings_of(form).consent
+    if notice is None:
+        return None
+    if not accepted:
+        if notice.required:
+            raise AppError(422, f"{prefix}.consent_required")
+        return None
+    return _now()
+
+
 def used_statuses(form) -> tuple[str, ...]:
     """The attempts that count against the form's limit. An exam's expired
     attempt does: its questions were seen, and letting the time run out must
@@ -1052,7 +1112,7 @@ def start_submission(
     view = published(form)
     if view is None:
         raise AppError(409, "submissions.form_unpublished")
-    behaviour.ensure_taking_responses(form, prefix="submissions")
+    behaviour.ensure_taking_responses(form, prefix="submissions", responses=response_count(db, form))
 
     # an anonymous form stores no id, only the keyed stand-in (T2.2.8)
     key = _anonymous_key(form.id, principal) if behaviour.is_anonymous(form) else None
@@ -1094,11 +1154,20 @@ def start_submission(
         hidden_fields=(filled.hidden or None) if filled else None,
         answers=filled.answers if filled else None,
         # the order this attempt is shown, kept for the attempt (T2.2.9)
-        question_order=behaviour.shuffled_order(view, behaviour.new_seed()),
+        question_order=_with_respondent(
+            behaviour.shuffled_order(view, behaviour.new_seed()), respondent_snapshot(view, principal),
+        ),
         subject_employee_id=about.employee_id,
         subject_unit_id=about.unit_id,
         subject_source=about.source,
     )
+
+
+def _with_respondent(order: Optional[dict], respondent: Optional[dict]) -> Optional[dict]:
+    """The attempt's question order with the respondent's unit and role kept alongside."""
+    if not respondent:
+        return order
+    return {**(order or {}), "respondent": respondent}
 
 
 def _merged(saved: Optional[dict[str, Any]], sent: dict[str, Any]) -> dict[str, Any]:
@@ -1191,6 +1260,8 @@ def submit_submission(
     submission_id: int,
     answers: Optional[dict[str, Any]],
     principal: Principal,
+    consent: bool = False,
+    locale: Optional[str] = None,
 ) -> Submission:
     submission = _load(db, submission_id, principal, lock=True)
     _ensure_owner(submission, principal)
@@ -1198,14 +1269,19 @@ def submit_submission(
         raise AppError(409, "submissions.expired")
     _ensure_in_progress(submission)
     # an attempt still open when the form closed can't be handed in after it
-    behaviour.ensure_taking_responses(submission.form, prefix="submissions", grace=GRACE)
+    # the form's last place goes to whoever gets here first (T2.11.8)
+    behaviour.ensure_taking_responses(
+        submission.form, prefix="submissions", grace=GRACE,
+        responses=response_count(db, submission.form, lock=True),
+    )
+    submission.consent_accepted_at = ensure_consent(submission.form, consent)
 
     if answers:
         submission.answers = _merged(submission.answers, answers)
 
     form = as_answered(submission)
     answers = submission.answers or {}
-    path = path_of(form, answers, submission.hidden_fields)
+    path = path_of(form, answers, submission.hidden_fields, respondent_of(submission))
     final_answers = _prune_to_path(form, answers, path)
     submission.answers = final_answers
     validate_answer_values(form, final_answers)
@@ -1227,6 +1303,13 @@ def submit_submission(
     record_results(db, submission, form, grade_path(form, final_answers, path),
                    unit_id=submission.subject_unit_id or _unit_of(principal))
     emit_finalized_events(db, submission, form)
+    # a copy of the answers to the respondent's own address, when the form sends one (T2.11.11)
+    person = submission.employee if submission.user_id is not None else submission.customer
+    if person is not None:
+        receipt.queue(
+            db, live=submission.form, answered=form, answers=final_answers, email=person.email,
+            name=person.first_name, locale=locale,
+        )
     return repository.save(db, submission)
 
 
@@ -1539,7 +1622,7 @@ def serialize_detail(
     # left alone: their respondent may still reach later sections.
     skipped: set[str] = set()
     if form is not None and submission.status in ("submitted", "late"):
-        path = path_of(form, submission.answers or {}, submission.hidden_fields)
+        path = path_of(form, submission.answers or {}, submission.hidden_fields, respondent_of(submission))
         skipped = logic.not_shown_ids(form, path)
 
     fields: list[SubmissionDetailField] = []
@@ -1562,6 +1645,7 @@ def serialize_detail(
                 data.right_answer = f.right_answer
                 if f.type == "text":
                     data.accepted_answers = read_text_scoring(f.scoring).accepted or None
+                data.feedback = read_feedback(f.type, f.scoring) or None
                 data.help_text = f.help_text
                 data.config = respondent_config(f.type, f.config)
             fields.append(data)
@@ -1624,7 +1708,7 @@ def ending_for(submission: Submission) -> Optional[EndingScreen]:
     if submission.status not in ("submitted", "late") or submission.form is None:
         return None
     form = as_answered(submission)
-    path = path_of(form, submission.answers or {}, submission.hidden_fields)
+    path = path_of(form, submission.answers or {}, submission.hidden_fields, respondent_of(submission))
     return behaviour.pick_ending(form, score=submission.score, last_section_id=path.last_section_id)
 
 
@@ -1639,7 +1723,7 @@ def apply_edit(db: Session, submission: Submission, answers: dict[str, Any], *, 
         raise AppError(409, "submissions.edit_window_over")
     behaviour.ensure_taking_responses(submission.form, prefix="submissions", grace=GRACE)
 
-    path = path_of(form, answers or {}, submission.hidden_fields)
+    path = path_of(form, answers or {}, submission.hidden_fields, respondent_of(submission))
     final_answers = _prune_to_path(form, answers or {}, path)
     validate_answer_values(form, final_answers)
     # branches and list items, as on submit: an edit link mustn't store another
@@ -1780,7 +1864,7 @@ def grade_by_hand(
     submission.grading = _stored_grading(questions, override)
     answers = submission.answers or {}
     result = grade_path(
-        form, answers, path_of(form, answers, submission.hidden_fields), submission.grading,
+        form, answers, path_of(form, answers, submission.hidden_fields, respondent_of(submission)), submission.grading,
         _kept_marks(submission, form, answers),
     )
     submission.score = result.total
@@ -1813,6 +1897,48 @@ def grade_by_hand(
     if not was_final and _score_is_final(submission):
         emit_submission_event(db, "submission.graded", submission, organisation_id=form.organisation_id)
     return repository.save(db, submission)
+
+
+def bulk_grade(
+    db: Session, *, payload: BulkGrading, principal: Principal, locale: str = "en",
+) -> BulkGradingResponse:
+    """Marks several submissions at once (T2.11.16), each as grade_by_hand
+    would: same checks, same audit entries, one commit per submission. Every
+    id is looked up in the caller's organisation first, so one that isn't
+    found refuses the whole request (404) before anything is graded. Other
+    refusals (not a reviewer, not finished, points too high...) are reported
+    per submission and the rest go through. The score override is left as it
+    is, and so are the marks of questions not named."""
+    ids = [item.submission_id for item in payload.items]
+    if len(set(ids)) != len(ids):
+        raise AppError(422, "submissions.bulk_duplicate")
+    for submission_id in ids:
+        _load(db, submission_id, principal)  # 404 across organisations
+
+    results: list[BulkGradeResult] = []
+    for item in payload.items:
+        try:
+            current, _ = gradable(db, item.submission_id, principal)
+            kept = (current.grading or {}).get("questions") or {}
+            questions = {
+                int(k): QuestionGrade(points=v.get("points"), comment=v.get("comment")) for k, v in kept.items()
+            }
+            questions.update(item.questions)
+            override = (current.grading or {}).get("override")
+            update = GradingUpdate(
+                questions=questions,
+                override=ScoreOverride(score=override["score"], reason=override["reason"]) if override else None,
+            )
+            graded = grade_by_hand(db, submission_id=item.submission_id, payload=update, principal=principal)
+            results.append(BulkGradeResult(submission_id=item.submission_id, ok=True, score=graded.score))
+        except AppError as exc:
+            db.rollback()
+            results.append(BulkGradeResult(
+                submission_id=item.submission_id, ok=False, error=exc.code,
+                message=i18n.t(exc.code, locale, **exc.params),
+            ))
+    done = sum(1 for r in results if r.ok)
+    return BulkGradingResponse(graded=done, failed=len(results) - done, results=results)
 
 
 def scores_view(submission: Submission, *, reviewer: bool) -> Optional[dict[str, Any]]:

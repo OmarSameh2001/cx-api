@@ -34,6 +34,14 @@ def lock_submission(db: Session, submission_id: int) -> None:
     db.execute(select(Submission.id).where(Submission.id == submission_id).with_for_update())
 
 
+def count_responses(db: Session, form_id: int) -> int:
+    """The form's finished responses, whoever gave them (a response limit counts these)."""
+    stmt = select(func.count()).select_from(Submission).where(
+        Submission.form_id == form_id, Submission.status.in_(("submitted", "late")),
+    )
+    return db.execute(stmt).scalar_one()
+
+
 def lock_respondent(db: Session, form_id: int, who: str) -> None:
     """Holds one respondent's place on one form until the transaction ends,
     so counting their attempts and adding one can't cross with another tab."""

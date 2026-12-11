@@ -160,7 +160,7 @@ def _logic_row(f) -> dict:
     """What the logic checks need of a saved field."""
     return {
         "id": f.id, "key": f.key, "question": f.question, "type": f.type, "order": f.order,
-        "section_id": f.section_id, "visible_if": f.visible_if,
+        "section_id": f.section_id, "visible_if": f.visible_if, "config": f.config,
     }
 
 
@@ -208,6 +208,8 @@ def _apply_logic(
     if renamed:
         for row in fields:
             row["visible_if"] = logic.rewrite_keys(row.get("visible_if"), renamed)
+            if isinstance(row.get("config"), dict) and row["config"].get("required_if") is not None:
+                row["config"] = {**row["config"], "required_if": logic.rewrite_keys(row["config"]["required_if"], renamed)}
         for s in sections or []:
             for route in s.get("routes") or []:
                 route["when"] = logic.rewrite_keys(route.get("when"), renamed)
@@ -220,7 +222,13 @@ def _apply_logic(
     for row in fields:
         row["branching"] = None
     _check_city_pickers(sections, fields)
-    logic.validate_logic(form_type, sections, fields, _hidden_keys(settings))
+    # a question sent without a config keeps the one it has, rule included
+    checked = [
+        row if "config" in row or by_id.get(row.get("id")) is None
+        else {**row, "config": by_id[row["id"]].config}
+        for row in fields
+    ]
+    logic.validate_logic(form_type, sections, checked, _hidden_keys(settings))
     return sections
 
 
@@ -923,12 +931,47 @@ def _ensure_settings_people(db: Session, settings: dict, organisation_id: int) -
         raise AppError(422, "forms.notify_unknown_people", ids=", ".join(map(str, missing)))
 
 
+def _ensure_settings_endings(db: Session, settings: dict, organisation_id: int, form_id: Optional[int] = None) -> None:
+    """An ending's next form is another published, public form of this
+    organisation (T2.11.6). Another organisation's form is as good as missing."""
+    for ending in (settings or {}).get("endings") or []:
+        target = ending.get("next_form_id")
+        if target is None:
+            continue
+        if form_id is not None and target == form_id:
+            raise AppError(422, "forms.ending_next_form_self")
+        if repository.get_live_public_form(db, target, organisation_id) is None:
+            raise AppError(422, "forms.ending_next_form_unknown", id=target)
+
+
+def next_form_token(db: Session, form, ending) -> Optional[str]:
+    """The public link of the form an ending sends on to, if it is still
+    one of this organisation's published public forms; None otherwise."""
+    target = getattr(ending, "next_form_id", None)
+    if target is None or form is None:
+        return None
+    other = repository.get_live_public_form(db, target, form.organisation_id)
+    return other.public_token if other is not None and other.id != form.id else None
+
+
+def ending_read(db: Session, form, ending):
+    """An ending as respondents get it (EndingRead), or None."""
+    if ending is None:
+        return None
+    from modules.submissions.dto import EndingRead
+
+    read = EndingRead.model_validate(ending)
+    read.next_form_token = next_form_token(db, form, ending)
+    return read
+
+
 def create_form(db: Session, *, payload: FormCreate, employee: EmployeePrincipal) -> Form:
     _ensure_units_in_organisation(db, payload.assigned_to_units, employee.organisation_id)
     data = payload.model_dump(exclude={"fields", *LEGACY_SETTING_KEYS})
     data["settings"] = stored_settings(payload.settings)
     data["scoring"] = stored_scoring(payload.scoring, data.get("sections"))
     _ensure_settings_people(db, data["settings"], employee.organisation_id)
+    _ensure_settings_endings(db, data["settings"], employee.organisation_id)
     data["organisation_id"] = employee.organisation_id
     if _should_have_public_token(payload):
         data["public_token"] = _new_public_token()
@@ -1100,6 +1143,7 @@ def update_form(
             raise AppError(422, "forms.settings_null")
         data["settings"] = _merged_settings(form, payload.settings)
         _ensure_settings_people(db, data["settings"], employee.organisation_id)
+        _ensure_settings_endings(db, data["settings"], employee.organisation_id, form.id)
     fields = _field_rows(payload.fields) if payload.fields is not None else None
     _ensure_lookup_lists_in_organisation(db, fields, employee.organisation_id)
     form_type = data.get("type") or form.type

@@ -14,13 +14,15 @@ from modules.customers.model import Customer
 from modules.forms import behaviour
 from modules.forms import repository as forms_repository
 from modules.forms.model import Form, PublishedForm
+from modules.forms import service as forms_service
 from modules.forms.service import as_answered, published
+from modules.submissions import receipt
+from modules.submissions.dto import RespondentConsent
 from modules.submissions import repository as submissions_repository
 from modules.files.service import PublicActor
 from modules.submissions import service as submissions_service
 from modules.submissions import subject as subjects
 from modules.submissions.answer_rules import validate_answer_values
-from modules.submissions.dto import EndingRead
 from modules.submissions.model import Submission
 from modules.submissions.service import (
     GRACE,
@@ -106,6 +108,9 @@ def _serve(db: Session, view, *, order: Optional[dict] = None, hidden: Optional[
         "anonymous": behaviour.is_anonymous(view),
         "allow_resume": s.allow_resume,
         "show_progress": s.show_progress,
+        "hide_question_numbers": s.hide_question_numbers,
+        "consent": RespondentConsent(**s.consent.model_dump()) if s.consent else None,
+        "email_receipt": receipt.wanted(view),
         "layout": s.layout,
         "language": s.language,
         "edit_window_minutes": int(window.total_seconds() // 60) if window else None,
@@ -156,7 +161,7 @@ def public_form_read(
     """The form behind a public link, with links to its pictures. Outside its
     dates it comes without questions, saying why (T2.2.1)."""
     view = _get_form_for_public(db, token)
-    state = behaviour.availability(view)
+    state = behaviour.availability(view, responses=submissions_service.response_count(db, view))
     if state != behaviour.OPEN:
         s = behaviour.settings_of(view)
         return PublicForm(
@@ -273,7 +278,11 @@ def submit_public(
     new person's, and `answered_at` is when it was answered (it may have
     waited offline, T2.10.19). The caller has cleared link-only fields."""
     live = _get_form_for_public(db, token)
-    behaviour.ensure_taking_responses(live, prefix="public_forms", grace=GRACE, at=answered_at)
+    behaviour.ensure_taking_responses(
+        live, prefix="public_forms", grace=GRACE, at=answered_at,
+        responses=submissions_service.response_count(db, live),
+    )
+    consent_accepted_at = submissions_service.ensure_consent(live, payload.consent, prefix="public_forms")
     draft = _load_draft(db, live, payload.resume_token, lock=True) if payload.resume_token else None
     # a draft is answered against the version it was started on
     form = as_answered(draft) if draft is not None else live
@@ -345,6 +354,14 @@ def submit_public(
         )
     try:
         submissions_service.raise_if_over_quota(live, used, prefix="public_forms")
+        # sent at once, the last place goes to the first to get the form's
+        # lock, taken last so the robot check and the answers' checks don't
+        # hold it (T2.11.8)
+        if behaviour.settings_of(live).response_limit is not None:
+            behaviour.ensure_taking_responses(
+                live, prefix="public_forms", grace=GRACE, at=answered_at,
+                responses=submissions_service.response_count(db, live, lock=True),
+            )
     except AppError:
         db.rollback()
         raise
@@ -377,6 +394,7 @@ def submit_public(
     else:
         submission.contact = _contact(payload.customer)
     submission.respondent_key = key
+    submission.consent_accepted_at = consent_accepted_at
     submission.answers = answers
     submission.status = "submitted"
     submission.attempt_number = used + 1
@@ -389,16 +407,22 @@ def submit_public(
     submissions_service.attach_answer_files(db, submission, files_used, form)
     submissions_service.emit_finalized_events(db, submission, form)
     ending = behaviour.pick_ending(form, score=submission.score, last_section_id=path.last_section_id)
+    if customer is not None and submission.contact:
+        # a copy of the answers to the address they gave (T2.11.11); none on an anonymous form
+        receipt.queue(
+            db, live=live, answered=form, answers=answers, email=submission.contact.get("email"),
+            name=submission.contact.get("first_name"), locale=payload.locale,
+        )
     db.commit()
     db.refresh(submission)
     return submission, ending, live
 
 
-def submit_response(submission: Submission, ending, form) -> PublicSubmitResponse:
+def submit_response(db: Session, submission: Submission, ending, form) -> PublicSubmitResponse:
     until = behaviour.editable_until(form, submission)
     return PublicSubmitResponse(
         submission_id=submission.id,
-        ending=EndingRead.model_validate(ending) if ending else None,
+        ending=forms_service.ending_read(db, form, ending),
         edit_token=behaviour.edit_token(submission) if until else None,
         editable_until=until,
     )
@@ -458,7 +482,7 @@ def save_draft(
 ) -> PublicDraftRead:
     form = _get_form_for_public(db, token)
     _ensure_resume_allowed(form)
-    behaviour.ensure_taking_responses(form, prefix="public_forms")
+    behaviour.ensure_taking_responses(form, prefix="public_forms", responses=submissions_service.response_count(db, form))
     _check_captcha(form, payload.captcha_token, ip)
     prefill = submissions_service.prefilled(form, form, payload.prefill, code="public_forms.prefill_invalid")
     answers = _draft_answers(form, payload.answers)
@@ -504,7 +528,7 @@ def get_draft(db: Session, *, token: str, resume_token: str) -> PublicDraft:
     _ensure_resume_allowed(live)
     draft = _load_draft(db, live, resume_token)
     # outside the form's dates there is nothing to carry on with
-    behaviour.ensure_taking_responses(live, prefix="public_forms")
+    behaviour.ensure_taking_responses(live, prefix="public_forms", responses=submissions_service.response_count(db, live))
     view = as_answered(draft)
     contact = draft.contact if not behaviour.is_anonymous(live) else None
     subject, missing = _subject_view(
@@ -525,7 +549,7 @@ def update_draft(
     """Replaces the draft's answers (and details) with these; the link stays the same."""
     live = _get_form_for_public(db, token)
     _ensure_resume_allowed(live)
-    behaviour.ensure_taking_responses(live, prefix="public_forms")
+    behaviour.ensure_taking_responses(live, prefix="public_forms", responses=submissions_service.response_count(db, live))
     draft = _load_draft(db, live, resume_token, lock=True)
     form = as_answered(draft)
     answers = _draft_answers(form, payload.answers)
@@ -570,7 +594,7 @@ def edit_response(db: Session, *, token: str, edit_token: str, payload: PublicEd
     submissions_service.apply_edit(db, submission, payload.answers, actor=PublicActor(form_id=live.id))
     db.commit()
     db.refresh(submission)
-    return submit_response(submission, submissions_service.ending_for(submission), live)
+    return submit_response(db, submission, submissions_service.ending_for(submission), live)
 
 
 # --- uploads --------------------------------------------------------------------------

@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from modules.organisations.dto import RespondentBrand
 from modules.forms.dto import FormTheme, respondent_config
 from modules.submissions.answer_rules import plain_digits
-from modules.submissions.dto import EndingRead, RespondentSection, _theme_or_none
+from modules.submissions.dto import EndingRead, RespondentConsent, RespondentSection, _theme_or_none
 
 
 class PublicCustomer(BaseModel):
@@ -54,6 +54,10 @@ class PublicSubmitRequest(_Respondent):
     answers: dict[str, Any]
     # finishes this saved draft (T2.2.5) instead of starting a new response
     resume_token: Token = Field(default=None, max_length=200)
+    # the form's consent notice was ticked (T2.11.10); the server stamps the time
+    consent: bool = False
+    # the language of the email receipt, when the form doesn't set one (T2.11.11)
+    locale: Optional[Literal["en", "ar"]] = None
 
 
 class PublicDraftSave(_Respondent):
@@ -137,6 +141,11 @@ class PublicForm(BaseModel):
     anonymous: bool = False
     allow_resume: bool = False
     show_progress: bool = False
+    hide_question_numbers: bool = False
+    # a notice to tick before answering, and whether a copy of the answers is
+    # emailed (T2.11.10, T2.11.11)
+    consent: Optional[RespondentConsent] = None
+    email_receipt: bool = False
     # one question per screen (T2.10.12)
     layout: str = "classic"
     # the language to show the page in; "auto": the respondent's own (T2.8.1)
@@ -153,6 +162,8 @@ class PublicForm(BaseModel):
     prefill_answers: dict[str, Any] = {}
     # its hidden values that the form's rules read (E2.3)
     hidden: dict[str, Any] = {}
+    # always empty: a public link has no unit or role (T2.11.13)
+    respondent: dict[str, int] = {}
     # the link's subject (T2.5.1), and whether the form needs one it lacks
     subject: Optional[PublicSubject] = None
     subject_missing: bool = False

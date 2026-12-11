@@ -229,6 +229,10 @@ class OverviewResponse(BaseModel):
     # finished responses with a final score, and their average (0-100)
     scored_responses: int
     average_score: Optional[float] = None
+    # the same in points: earned, and possible on average (T2.11.4); None
+    # when no scored response has graded questions
+    average_points: Optional[float] = None
+    average_max_points: Optional[float] = None
     # from opening the form to submitting; None when no response timed it
     timed_responses: int
     average_seconds: Optional[float] = None

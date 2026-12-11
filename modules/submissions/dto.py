@@ -90,6 +90,37 @@ class GradingUpdate(BaseModel):
     override: Optional[ScoreOverride] = None
 
 
+MAX_BULK_GRADES = 100
+
+
+class BulkGradeItem(BaseModel):
+    """Marks for one submission in a bulk grade (T2.11.16): the questions
+    named are marked, the others keep what they had."""
+    model_config = ConfigDict(extra="forbid")
+    submission_id: int
+    questions: dict[int, QuestionGrade] = Field(min_length=1, max_length=500)
+
+
+class BulkGrading(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[BulkGradeItem] = Field(min_length=1, max_length=MAX_BULK_GRADES)
+
+
+class BulkGradeResult(BaseModel):
+    submission_id: int
+    ok: bool
+    score: Optional[float] = None
+    # why it wasn't graded: the error code and its text in the caller's language
+    error: Optional[str] = None
+    message: Optional[str] = None
+
+
+class BulkGradingResponse(BaseModel):
+    graded: int
+    failed: int
+    results: list[BulkGradeResult]
+
+
 class SubmissionEdit(BaseModel):
     """A submitted response's new answers, all of them (T2.2.11)."""
     answers: dict[str, Any]
@@ -102,6 +133,8 @@ class EndingRead(BaseModel):
     title: str
     message: Optional[str] = None
     redirect_url: Optional[str] = None
+    # the public link token of the form to send the respondent on to (T2.11.6)
+    next_form_token: Optional[str] = None
 
 
 class SubmissionDraftUpdate(BaseModel):
@@ -112,6 +145,10 @@ class SubmissionDraftUpdate(BaseModel):
 
 class SubmissionFinalize(BaseModel):
     answers: Optional[dict[str, Any]] = None
+    # the form's consent notice was ticked (T2.11.10); the server stamps the time
+    consent: bool = False
+    # the language of the email receipt, when the form doesn't set one (T2.11.11)
+    locale: Optional[Literal["en", "ar"]] = None
 
 
 ReviewStatusT = Literal["in_review", "approved", "rejected"]
@@ -176,6 +213,8 @@ class SubmissionRead(BaseModel):
     # E2.2: the respondent may change it until then (owners only)
     editable_until: Optional[datetime] = None
     edited_at: Optional[datetime] = None
+    # when the form's consent notice was accepted, if it has one (T2.11.10)
+    consent_accepted_at: Optional[datetime] = None
     # the ending screen, on the response to submit only
     ending: Optional[EndingRead] = None
     # on an anonymous form nobody's id is stored
@@ -207,6 +246,8 @@ class SubmissionDetailField(BaseModel):
     right_answer: Optional[str] = None
     # a short answer's accepted answers (T2.10.5), shown with the key
     accepted_answers: Optional[list[str]] = None
+    # an explanation per option (T2.11.17), shown with the key, never before submitting
+    feedback: Optional[dict[str, str]] = None
     help_text: Optional[str] = None
     # what the answer means: scale range, grid rows and columns, images
     config: Optional[dict[str, Any]] = None
@@ -279,6 +320,12 @@ class RespondentField(BaseModel):
         return respondent_config(info.data.get("type"), v)
 
 
+class RespondentConsent(BaseModel):
+    """The notice to tick before answering (T2.11.10)."""
+    text: str
+    required: bool = True
+
+
 class RespondentSection(BaseModel):
     # only what paging needs; score weights stay with the reviewers
     id: int
@@ -315,11 +362,19 @@ class RespondentForm(BaseModel):
     brand: Optional[RespondentBrand] = None
     # E2.2: filled in from the form's settings by respondent_extras
     show_progress: bool = False
+    hide_question_numbers: bool = False
+    # a notice to tick before answering, and whether a copy of the answers is
+    # emailed (T2.11.10, T2.11.11)
+    consent: Optional[RespondentConsent] = None
+    email_receipt: bool = False
     # one question per screen (T2.10.12)
     layout: str = "classic"
     anonymous: bool = False
     # the prefilled link's hidden values that the form's rules read (E2.3)
     hidden: dict[str, Any] = {}
+    # the signed-in respondent's unit and role ids, from their token, when the
+    # rules read them (T2.11.13)
+    respondent: dict[str, int] = {}
     # who and which branch the response is about, when the form asks (T2.5.1)
     subject: Optional[RespondentSubject] = None
     # what was saved so far, or a prefilled link's starting answers (only the

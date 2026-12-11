@@ -66,12 +66,15 @@ def test_answer_values(case):
 @pytest.mark.parametrize("case", CASES["paths"], ids=lambda c: c["name"])
 def test_paths(case):
     form = SimpleNamespace(
+        type=case["form"].get("type"),
         sections=case["form"].get("sections"),
         fields=[field_of(f) for f in case["form"]["fields"]],
     )
-    path = logic.walk(form, case["answers"], case.get("hidden"))
+    path = logic.walk(form, case["answers"], case.get("hidden"), case.get("respondent"))
     assert path.sections == case["sections"]
     assert sorted(path.shown) == sorted(case["shown"])
+    if "required" in case:
+        assert sorted(path.required) == sorted(case["required"])
 
 
 def test_the_walk_gives_the_same_path_on_the_answers_it_kept():
@@ -80,9 +83,9 @@ def test_the_walk_gives_the_same_path_on_the_answers_it_kept():
     for case in CASES["paths"]:
         form = SimpleNamespace(sections=case["form"].get("sections"),
                                fields=[field_of(f) for f in case["form"]["fields"]])
-        first = logic.walk(form, case["answers"], case.get("hidden"))
+        first = logic.walk(form, case["answers"], case.get("hidden"), case.get("respondent"))
         kept = {k: v for k, v in case["answers"].items() if int(k) in first.shown}
-        again = logic.walk(form, kept, case.get("hidden"))
+        again = logic.walk(form, kept, case.get("hidden"), case.get("respondent"))
         assert (again.sections, again.shown) == (first.sections, first.shown), case["name"]
 
 

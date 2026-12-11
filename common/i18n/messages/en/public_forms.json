@@ -17,5 +17,7 @@
   "draft_finished": "This draft was already submitted",
   "resume_off": "This form can't be saved to finish later",
   "subject_required": "This form needs a link that says which branch or employee it's about. Ask for the right link or QR code.",
-  "invite_invalid": "This personal link isn't valid any more. Ask for a new one."
+  "invite_invalid": "This personal link isn't valid any more. Ask for a new one.",
+  "limit_reached": "This form has reached its limit of {limit} responses and is closed",
+  "consent_required": "Please accept the notice before submitting"
 }

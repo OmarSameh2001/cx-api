@@ -21,6 +21,7 @@ from modules.forms.dto import (
     GRID_TYPES,
     MAX_LONG_TEXT_LENGTH,
     compile_pattern,
+    currency_decimals,
     read_config,
     split_choices,
 )
@@ -141,6 +142,10 @@ def _choice_problem(
         return _says("options_distinct")
     if others and (problem := _other_problem(others[0])):
         return problem
+    # "None of the above" is picked on its own (T2.11.9), drafts included
+    exclusive = getattr(config, "exclusive_option", None)
+    if exclusive and exclusive.strip() in parts and len(parts) > 1:
+        return _says("options_exclusive", option=exclusive)
     if draft or config is None:
         return None
     low, high = getattr(config, "min_selected", None), getattr(config, "max_selected", None)
@@ -407,8 +412,10 @@ def _problem(field: FormField, value: Any, *, draft: bool) -> Optional[Phrase]:
         config = read_config(type_, field.config)
         if config is None or draft:
             return None
-        if type_ == "currency" and abs(number * 100 - round(number * 100)) > 1e-6:
-            return _says("decimals")
+        if type_ == "currency":
+            places = currency_decimals(config.currency, config.decimals)
+            if abs(number * 10**places - round(number * 10**places)) > 1e-6:
+                return _says("decimals", max=places)
         if type_ == "number" and config.integer_only and number != int(number):
             return _says("whole")
         if type_ == "slider":

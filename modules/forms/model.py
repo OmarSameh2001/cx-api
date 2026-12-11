@@ -78,6 +78,10 @@ class Form(Base):
         self.settings = {**(self.settings or {}), key: value}
 
     @property
+    def has_public_link(self) -> bool:
+        return bool(self.public_token)
+
+    @property
     def time_limit_minutes(self) -> Optional[int]:
         return self._setting("time_limit_minutes")
 

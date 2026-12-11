@@ -28,6 +28,7 @@
   "not_scored": "This form isn't scored",
   "legacy_score": "This response keeps a score from older scoring rules, so it can't be graded again",
   "grade_unknown_question": "Question {id} isn't graded on this form",
+  "bulk_duplicate": "Each response can be graded once per request",
   "grade_points_too_high": "Question {id} is worth at most {max} points",
   "suggest_not_written": "Question {id} isn't a written answer or an upload",
   "subject_not_asked": "This form doesn't ask who or which branch the response is about",
@@ -39,7 +40,7 @@
   "problem_whole": "must be a whole number",
   "problem_min": "must be at least {min}",
   "problem_max": "must be at most {max}",
-  "problem_decimals": "must have at most 2 decimal places",
+  "problem_decimals": "must have at most {max} decimal places",
   "problem_step": "must be a step of {step} from {min}",
   "problem_point": "must be a whole number from {min} to {max}",
   "problem_option": "must be one of the options",
@@ -87,5 +88,8 @@
   "review_assignee_invalid": "That person can't review responses here: they aren't an active employee of this organisation",
   "review_move": "A review can't go from {from_status} to {to}",
   "review_reason_required": "Say why the response is rejected",
-  "review_due_zone": "due_at needs a time zone (e.g. 2026-12-10T17:00:00Z)"
+  "review_due_zone": "due_at needs a time zone (e.g. 2026-12-10T17:00:00Z)",
+  "limit_reached": "This form has reached its limit of {limit} responses and is closed",
+  "consent_required": "Please accept the notice before submitting",
+  "problem_options_exclusive": "can't combine \"{option}\" with other options"
 }

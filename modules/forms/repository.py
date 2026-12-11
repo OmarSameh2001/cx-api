@@ -16,6 +16,20 @@ def get_form(db: Session, form_id: int) -> Optional[Form]:
     return db.execute(stmt).scalar_one_or_none()
 
 
+def get_live_public_form(db: Session, form_id: int, organisation_id: int) -> Optional[Form]:
+    """A published form with a public link, if it belongs to this
+    organisation: where an ending may send respondents (T2.11.6)."""
+    stmt = select(Form).where(
+        Form.id == form_id,
+        Form.organisation_id == organisation_id,
+        Form.is_active.is_(True),
+        Form.is_archived.is_(False),
+        Form.public_token.is_not(None),
+        Form.current_version_id.is_not(None),
+    )
+    return db.execute(stmt).scalar_one_or_none()
+
+
 def lock_form(db: Session, form_id: int) -> None:
     """Holds the form until the transaction ends, so two saves of its draft
     take turns: the second compares its If-Match with what the first saved.

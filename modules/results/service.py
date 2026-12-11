@@ -206,8 +206,17 @@ def _scope(
     return form, units, "organisation" if whole_organisation else "units"
 
 
-def _filter_args(filters: ResultsFilters, units: Optional[set[int]]) -> dict[str, Any]:
+def policy_of(form) -> str:
+    """Which attempts of a person count (T2.11.15). "average" keeps every
+    attempt in answer-level queries and averages scores in the overview."""
+    from modules.forms.behaviour import settings_of
+
+    return settings_of(form).attempt_policy if form is not None else "all"
+
+
+def _filter_args(filters: ResultsFilters, units: Optional[set[int]], form=None) -> dict[str, Any]:
     return {
+        "attempt_policy": policy_of(form),
         "form_version_ids": filters.form_version_ids,
         "question_keys": filters.question_keys,
         "unit_ids": sorted(units) if units is not None else None,
@@ -220,15 +229,15 @@ def _filter_args(filters: ResultsFilters, units: Optional[set[int]]) -> dict[str
     }
 
 
-def submission_args(filters: ResultsFilters, units: Optional[set[int]]) -> dict[str, Any]:
+def submission_args(filters: ResultsFilters, units: Optional[set[int]], form=None) -> dict[str, Any]:
     """The filters that apply to whole submissions (repository.submission_conditions)."""
-    args = _filter_args(filters, units)
+    args = _filter_args(filters, units, form)
     args.pop("question_keys")
     return args
 
 
 def query(db: Session, *, employee: EmployeePrincipal, payload: ResultsQuery) -> ResultsResponse:
-    _, units, scope = _scope(db, employee=employee, form_id=payload.form_id, filters=payload.filters)
+    form, units, scope = _scope(db, employee=employee, form_id=payload.form_id, filters=payload.filters)
     if units is not None and not units:
         return ResultsResponse(rows=[], truncated=False, scope=scope)
 
@@ -239,7 +248,7 @@ def query(db: Session, *, employee: EmployeePrincipal, payload: ResultsQuery) ->
         measures=payload.measures,
         form_id=payload.form_id,
         limit=payload.limit,
-        **_filter_args(payload.filters, units),
+        **_filter_args(payload.filters, units, form),
     )
     return ResultsResponse(
         rows=[{k: _json_value(v) for k, v in row.items()} for row in rows],
@@ -420,7 +429,7 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery, 
         args = {
             "organisation_id": employee.organisation_id,
             "form_id": form.id,
-            **_filter_args(payload.filters, units),
+            **_filter_args(payload.filters, units, form),
         }
         limit = 5000
         rows, _ = repository.aggregate(
@@ -491,6 +500,10 @@ def _float(value: Any) -> Optional[float]:
     return None if value is None else float(value)
 
 
+def _round_points(value: Any) -> Optional[float]:
+    return None if value is None else round(float(value), 2)
+
+
 _STATUSES = ("in_progress", "submitted", "late", "expired")
 
 
@@ -503,7 +516,8 @@ def overview(db: Session, *, employee: EmployeePrincipal, payload: OverviewQuery
     else:
         row = repository.overview(
             db, organisation_id=employee.organisation_id, form_id=form.id,
-            conditions=repository.submission_conditions(**submission_args(payload.filters, units)),
+            conditions=repository.submission_conditions(**submission_args(payload.filters, units, form)),
+            average_attempts=policy_of(form) == "average",
         )
     by_status = {s: int(row.get(s) or 0) for s in _STATUSES}
     started = sum(by_status.values())
@@ -514,6 +528,8 @@ def overview(db: Session, *, employee: EmployeePrincipal, payload: OverviewQuery
         completion_rate=None if payload.filters.statuses else _percent(responses, started),
         scored_responses=int(row.get("scored") or 0),
         average_score=_float(row.get("avg_score")),
+        average_points=_round_points(row.get("avg_points")),
+        average_max_points=_round_points(row.get("avg_max_points")),
         timed_responses=int(row.get("timed") or 0),
         average_seconds=_float(row.get("avg_seconds")),
         median_seconds=_float(row.get("median_seconds")),
@@ -568,7 +584,7 @@ def metrics(db: Session, *, form, filters: ResultsFilters, units: Optional[set[i
         counts, _ = repository.aggregate(
             db, organisation_id=form.organisation_id, form_id=form.id,
             group_by=["question_key", "form_version_id", "value"], measures=["count"], limit=5000,
-            **{**_filter_args(filters, units), "question_keys": keys},
+            **{**_filter_args(filters, units, form), "question_keys": keys},
         )
 
     def answers(tag: str):
@@ -667,7 +683,7 @@ def export(
         filters = filters.model_copy(update={"statuses": list(repository.FINISHED)})
     args = dict(
         organisation_id=employee.organisation_id, form_id=form.id,
-        conditions=repository.submission_conditions(**submission_args(filters, units)),
+        conditions=repository.submission_conditions(**submission_args(filters, units, form)),
     )
     nobody = units is not None and not units
     total = 0 if nobody else repository.count_submissions(db, **args)

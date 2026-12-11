@@ -88,7 +88,7 @@ def test_everyone_who_has_not_answered_is_emailed_their_own_link(client, db, row
     rows[303].answered_at = datetime(2026, 11, 2, tzinfo=timezone.utc)
     res = client.post(URL, headers=ADMIN, json={"message": "  We value\nyour visit. "})
     assert res.status_code == 202, res.text
-    assert res.json() == {"queued": 2, "already_answered": 0, "recently_emailed": 0, "more": False}
+    assert res.json() == {"queued": 2, "already_answered": 0, "recently_emailed": 0, "no_phone": 0, "more": False}
     sent = deliveries(db)
     assert [d.address for d in sent] == ["c1@acme.io", "c2@acme.io"]
     for d, a in zip(sent, (rows[301], rows[302])):
@@ -128,7 +128,7 @@ def test_nobody_is_emailed_twice_in_a_day_unless_it_failed(client, db, rows):
     rows[302].email_queued_at, rows[302].email_status = now - timedelta(hours=2), "failed"
     rows[303].answered_at = now
     res = client.post(URL, headers=ADMIN, json={"assignment_ids": [301, 302, 303]})
-    assert res.json() == {"queued": 1, "already_answered": 1, "recently_emailed": 1, "more": False}
+    assert res.json() == {"queued": 1, "already_answered": 1, "recently_emailed": 1, "no_phone": 0, "more": False}
     assert [d.address for d in deliveries(db)] == ["c2@acme.io"]
     # a day later they can be reminded
     rows[301].email_queued_at = now - timedelta(hours=25)

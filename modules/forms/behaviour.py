@@ -38,23 +38,32 @@ def settings_of(form) -> FormSettingsRead:
 OPEN, NOT_YET_OPEN, CLOSED = "open", "not_yet_open", "closed"
 
 
-def availability(form, now: Optional[datetime] = None, *, grace: timedelta = timedelta(0)) -> str:
+def availability(
+    form, now: Optional[datetime] = None, *, grace: timedelta = timedelta(0), responses: Optional[int] = None,
+) -> str:
+    """`responses`: how many are in, for a form with a response limit
+    (submissions.service.response_count); None leaves the limit out."""
     s = settings_of(form)
     now = now or _now()
     if s.opens_at is not None and now < s.opens_at:
         return NOT_YET_OPEN
     if s.closes_at is not None and now > s.closes_at + grace:
         return CLOSED
+    if s.response_limit is not None and responses is not None and responses >= s.response_limit:
+        return CLOSED
     return OPEN
 
 
 def ensure_taking_responses(
     form, *, prefix: str, grace: timedelta = timedelta(0), at: Optional[datetime] = None,
+    responses: Optional[int] = None,
 ) -> None:
     """Raises `<prefix>.not_open_yet` or `<prefix>.closed_on` (or the form's
     own closed message) outside the form's dates: now's, or `at`, when the
-    answers were given (a kiosk's offline answers, T2.10.19)."""
-    state = availability(form, at, grace=grace)
+    answers were given (a kiosk's offline answers, T2.10.19). A form that
+    has its limit of `responses` (T2.11.8) is closed the same way, saying
+    `<prefix>.limit_reached` when it has no closed message."""
+    state = availability(form, at, grace=grace, responses=responses)
     if state == OPEN:
         return
     s = settings_of(form)
@@ -62,7 +71,13 @@ def ensure_taking_responses(
         raise AppError(409, "forms.closed_message", message=s.closed_message)
     if state == NOT_YET_OPEN:
         raise AppError(409, f"{prefix}.not_open_yet", opens_at=_readable(s.opens_at))
+    if s.closes_at is None or at_or_now(at) <= s.closes_at + grace:
+        raise AppError(409, f"{prefix}.limit_reached", limit=s.response_limit)
     raise AppError(409, f"{prefix}.closed_on", closes_at=_readable(s.closes_at))
+
+
+def at_or_now(at: Optional[datetime]) -> datetime:
+    return at or _now()
 
 
 def _readable(at: datetime) -> str:
@@ -153,14 +168,14 @@ def _rule_linked(fields) -> set[int]:
     read: set[str] = set()
     ruled: set[int] = set()
     for f in fields:
-        rule = getattr(f, "visible_if", None)
-        if rule is None:
-            continue
-        ruled.add(f.id)
-        try:
-            read |= {r.name for r in logic.references(rule) if r.kind == "q"}
-        except ValueError:
-            continue
+        for rule in (getattr(f, "visible_if", None), logic.required_rule(f)):
+            if rule is None:
+                continue
+            ruled.add(f.id)
+            try:
+                read |= {r.name for r in logic.references(rule) if r.kind == "q"}
+            except ValueError:
+                continue
     return ruled | {f.id for f in fields if getattr(f, "key", None) in read}
 
 

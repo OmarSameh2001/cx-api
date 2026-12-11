@@ -36,8 +36,11 @@ class InvitationsCreate(BaseModel):
     assignment_ids: Optional[list[int]] = Field(default=None, min_length=1, max_length=MAX_INVITATIONS_PER_CALL)
     # a note from the sender, above the link
     message: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]] = None
-    # the email's language; None: the app's default
+    # the message's language; None: the app's default
     locale: Optional[Literal["en", "ar"]] = None
+    # how it is sent: by email, or by SMS or WhatsApp to the customer's phone
+    # number (T2.11.18); each channel works only when the server has providers for it
+    channel: Literal["email", "sms", "whatsapp"] = "email"
 
     @field_validator("assignment_ids")
     @classmethod
@@ -55,6 +58,8 @@ class InvitationsResult(BaseModel):
     # picked, but left out: they answered already, or were emailed in the last day
     already_answered: int
     recently_emailed: int
+    # picked, but with no usable phone number (an SMS or WhatsApp invitation)
+    no_phone: int = 0
     # more are waiting than one call sends: call again
     more: bool = False
 

@@ -27,7 +27,7 @@ def get_form(
 
 def submit(db: Session, token: str, payload: PublicSubmitRequest, *, ip: Optional[str]) -> PublicSubmitResponse:
     submission, ending, form = service.submit_public(db, token=token, payload=payload, ip=ip)
-    return service.submit_response(submission, ending, form)
+    return service.submit_response(db, submission, ending, form)
 
 
 def save_draft(db: Session, token: str, payload: PublicDraftSave, *, ip: Optional[str]) -> PublicDraftRead:

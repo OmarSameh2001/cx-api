@@ -10,11 +10,14 @@ from modules.forms import service as forms_service
 from modules.forms.service import as_answered
 from modules.results.dto import ResultsFilters
 
-from . import service
+from . import receipt, service
 from .dto import (
+    RespondentConsent,
     RespondentForm,
     SubmissionDetail,
     EndingRead,
+    BulkGrading,
+    BulkGradingResponse,
     GradingUpdate,
     ReviewUpdate,
     SubmissionDraftUpdate,
@@ -98,7 +101,9 @@ def get_respondent_form(
     form, submission = service.get_respondent_form(
         db, submission_id=submission_id, principal=principal
     )
-    read = logic.for_respondent(RespondentForm.model_validate(form), form, submission.hidden_fields)
+    read = logic.for_respondent(
+        RespondentForm.model_validate(form), form, submission.hidden_fields, service.respondent_of(submission) or {},
+    )
     behaviour.apply_order(read.fields, submission.question_order)
     settings = behaviour.settings_of(form)
     window = behaviour.edit_window(form)
@@ -108,6 +113,9 @@ def get_respondent_form(
         "media": forms_service.media_for(db, form),
         "brand": organisations.brand_for(db, form.organisation_id),
         "show_progress": settings.show_progress,
+        "hide_question_numbers": settings.hide_question_numbers,
+        "consent": RespondentConsent(**settings.consent.model_dump()) if settings.consent else None,
+        "email_receipt": receipt.wanted(form),
         "layout": settings.layout,
         "anonymous": behaviour.is_anonymous(form),
         "subject": service.respondent_subject(submission),
@@ -162,10 +170,12 @@ def submit_submission(
         submission_id=submission_id,
         answers=payload.answers,
         principal=principal,
+        consent=payload.consent,
+        locale=payload.locale,
     )
     read = service.serialize_read(submission, principal=principal)
     ending = service.ending_for(submission)
-    read.ending = EndingRead.model_validate(ending) if ending else None
+    read.ending = forms_service.ending_read(db, submission.form, ending)
     return read
 
 
@@ -186,6 +196,10 @@ def grade_submission(
     )
     # in the reader's language, as the detail they graded from (picker labels)
     return get_submission_detail(db, submission.id, principal, locale)
+
+
+def bulk_grade(db: Session, payload: BulkGrading, principal: Principal, locale: str = "en") -> BulkGradingResponse:
+    return service.bulk_grade(db, payload=payload, principal=principal, locale=locale)
 
 
 def change_review(

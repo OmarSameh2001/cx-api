@@ -226,6 +226,12 @@ def dry_run(db: Session, form_id: int, payload, employee: EmployeePrincipal, loc
     return dry_runs.dry_run(db, form_id, payload, employee, locale=locale)
 
 
+def logic_check(db: Session, form_id: int, employee: EmployeePrincipal, version: str):
+    from . import logic_check as checks
+
+    return checks.logic_check(db, form_id, employee, version=version)
+
+
 def regrade_form(db: Session, form_id: int, employee: EmployeePrincipal) -> FormRegradeRead:
     return service.regrade_form(db, form_id=form_id, employee=employee)
 

@@ -406,6 +406,93 @@
       },
       "answers": {}, "hidden": {"branch": "Cairo"},
       "sections": [1, 3], "shown": []
+    },
+    {
+      "name": "a route reads the respondent's unit",
+      "form": {
+        "sections": [{"id": 1, "order": 0, "routes": [{"when": {"==": [{"var": "respondent.unit"}, 5]}, "to": 3}]}, {"id": 2, "order": 1}, {"id": 3, "order": 2}],
+        "fields": []
+      },
+      "answers": {}, "respondent": {"unit": 5},
+      "sections": [1, 3], "shown": []
+    },
+    {
+      "name": "another unit takes the next section",
+      "form": {
+        "sections": [{"id": 1, "order": 0, "routes": [{"when": {"==": [{"var": "respondent.unit"}, 5]}, "to": 3}]}, {"id": 2, "order": 1}, {"id": 3, "order": 2}],
+        "fields": []
+      },
+      "answers": {}, "respondent": {"unit": 6},
+      "sections": [1, 2, 3], "shown": []
+    },
+    {
+      "name": "a public link has no unit",
+      "form": {
+        "sections": [{"id": 1, "order": 0, "routes": [{"when": {"==": [{"var": "respondent.unit"}, 5]}, "to": 3}]}, {"id": 2, "order": 1}, {"id": 3, "order": 2}],
+        "fields": []
+      },
+      "answers": {},
+      "sections": [1, 2, 3], "shown": []
+    },
+    {
+      "name": "a question shown to one role",
+      "form": {"fields": [{"id": 1}, {"id": 2, "order": 1, "visible_if": {"==": [{"var": "respondent.role"}, 7]}}]},
+      "answers": {}, "respondent": {"role": 7},
+      "sections": null, "shown": [1, 2]
+    },
+    {
+      "name": "a question hidden from another role",
+      "form": {"fields": [{"id": 1}, {"id": 2, "order": 1, "visible_if": {"==": [{"var": "respondent.role"}, 7]}}]},
+      "answers": {}, "respondent": {"role": 8, "unit": 7},
+      "sections": null, "shown": [1]
+    },
+    {
+      "name": "a unit or role that is not a whole number reads as empty",
+      "form": {"fields": [{"id": 1, "visible_if": {"empty": {"var": "respondent.unit"}}}, {"id": 2, "visible_if": {"empty": {"var": "respondent.role"}}}]},
+      "answers": {}, "respondent": {"unit": true, "role": "7"},
+      "sections": null, "shown": [1, 2]
+    },
+    {
+      "name": "required when an earlier answer says so",
+      "form": {"fields": [{"id": 1}, {"id": 2, "order": 1, "config": {"required_if": {"==": [{"var": "q.k1"}, "Yes"]}}}]},
+      "answers": {"1": "Yes"},
+      "sections": null, "shown": [1, 2], "required": [2]
+    },
+    {
+      "name": "not required when it doesn't",
+      "form": {"fields": [{"id": 1}, {"id": 2, "order": 1, "config": {"required_if": {"==": [{"var": "q.k1"}, "Yes"]}}}]},
+      "answers": {"1": "No"},
+      "sections": null, "shown": [1, 2], "required": []
+    },
+    {
+      "name": "a hidden question is never required",
+      "form": {"fields": [{"id": 1}, {"id": 2, "order": 1, "visible_if": {"==": [{"var": "q.k1"}, "Yes"]}, "config": {"required_if": {"==": [{"var": "q.k1"}, "No"]}}}]},
+      "answers": {"1": "No"},
+      "sections": null, "shown": [1], "required": []
+    },
+    {
+      "name": "required for one unit only",
+      "form": {"fields": [{"id": 1, "config": {"required_if": {"==": [{"var": "respondent.unit"}, 5]}}}]},
+      "answers": {}, "respondent": {"unit": 5},
+      "sections": null, "shown": [1], "required": [1]
+    },
+    {
+      "name": "not required for another unit",
+      "form": {"fields": [{"id": 1, "config": {"required_if": {"==": [{"var": "respondent.unit"}, 5]}}}]},
+      "answers": {}, "respondent": {"unit": 9},
+      "sections": null, "shown": [1], "required": []
+    },
+    {
+      "name": "an exam has no rule-required questions",
+      "form": {"type": "exam", "fields": [{"id": 1, "config": {"required_if": true}}]},
+      "answers": {},
+      "sections": null, "shown": [1], "required": []
+    },
+    {
+      "name": "a rule that can't be read never makes a question required",
+      "form": {"fields": [{"id": 1, "config": {"required_if": {"nope": [1]}}}]},
+      "answers": {},
+      "sections": null, "shown": [1], "required": []
     }
   ]
 }

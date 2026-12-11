@@ -82,6 +82,18 @@ TEMPLATES: dict[str, dict[str, Text]] = {
             "هذا الرابط خاص بك وحدك، يرجى عدم مشاركته.",
         ),
     },
+    # a copy of a respondent's answers (T2.11.11); {answers} is one
+    # "question: answer" line per answered question
+    "form.receipt": {
+        "en": Text(
+            "{organisation}: your answers to {form}",
+            "Hello {name},\n\nThank you for answering {form}. Here is a copy of your answers:\n\n{answers}",
+        ),
+        "ar": Text(
+            "{organisation}: إجاباتك على {form}",
+            "مرحبًا {name}،\n\nشكرًا لإجابتك على {form}. هذه نسخة من إجاباتك:\n\n{answers}",
+        ),
+    },
     "task.assigned": {
         "en": Text("New task: {task}", "{task} was assigned to you. It is due {due}."),
         "ar": Text("مهمة جديدة: {task}", "تم إسناد المهمة {task} إليك. موعد التسليم {due}."),

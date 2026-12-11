@@ -156,6 +156,7 @@ def employee_token(
     is_platform_admin=False,
     assigned_unit_ids=(),
     unit_id=None,
+    role_id=None,
 ) -> dict[str, str]:
     token = _encode_access_token(
         {
@@ -168,6 +169,7 @@ def employee_token(
             "is_platform_admin": is_platform_admin,
             "permissions": list(permissions),
             "unit_id": unit_id,
+            "role_id": role_id,
             "assigned_unit_ids": list(assigned_unit_ids),
         }
     )

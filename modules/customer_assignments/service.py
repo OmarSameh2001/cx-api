@@ -13,6 +13,7 @@ Only questionnaires that take customers, have a public link and aren't
 anonymous can be assigned: an anonymous form must not tie a response to
 anyone.
 """
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
@@ -170,10 +171,26 @@ def _one_line(text: Optional[str]) -> str:
     return " ".join((text or "").split())
 
 
-def _ensure_taking_responses(form) -> None:
+PHONE_PATTERN = re.compile(r"^\+[1-9][0-9]{6,14}$")
+
+
+def _phone_of(customer) -> Optional[str]:
+    """The customer's number as providers want it (E.164), else None."""
+    digits = re.sub(r"[\s().-]", "", customer.phone or "")
+    return digits if PHONE_PATTERN.match(digits) else None
+
+
+def _ensure_taking_responses(db: Session, form) -> None:
     if not form.is_active or form.is_archived or form.current_version is None:
         raise AppError(409, "customer_assignments.form_closed")
-    if behaviour.availability(form) == behaviour.CLOSED:
+    # a form that has its response limit (T2.11.8) takes no more, so no invitations either
+    from modules.submissions import repository as submissions_repository
+
+    responses = (
+        submissions_repository.count_responses(db, form.id)
+        if behaviour.settings_of(form).response_limit is not None else None
+    )
+    if behaviour.availability(form, responses=responses) == behaviour.CLOSED:
         raise AppError(409, "customer_assignments.form_closed")
 
 
@@ -191,9 +208,10 @@ def send_invitations(
     everyone who hasn't answered. The worker sends them."""
     form = _managed_form(db, form_id, viewer)
     _ensure_assignable(form)
-    _ensure_taking_responses(form)
-    if not notifications.channel_enabled("email"):
-        raise AppError(409, "customer_assignments.email_off")
+    _ensure_taking_responses(db, form)
+    channel = payload.channel
+    if not notifications.channel_enabled(channel):
+        raise AppError(409, "customer_assignments.email_off" if channel == "email" else "customer_assignments.channel_off")
 
     now = _now()
     cutoff = now - RESEND_AFTER
@@ -216,7 +234,12 @@ def send_invitations(
         if a.answered_at is None and a.email_status != "failed"
         and a.email_queued_at is not None and a.email_queued_at >= cutoff
     ]
-    left_out = {a.id for a in answered} | {a.id for a in recent}
+    # SMS and WhatsApp need a phone number in international form (+<country><number>)
+    unreachable = [
+        a for a in picked
+        if channel != "email" and a.answered_at is None and not _phone_of(a.customer)
+    ]
+    left_out = {a.id for a in answered} | {a.id for a in recent} | {a.id for a in unreachable}
     sending = [a for a in picked if a.id not in left_out]
 
     organisation = _one_line(form.organisations.name if form.organisations is not None else "")
@@ -231,7 +254,8 @@ def send_invitations(
         if a.due_at is not None:
             params["due"] = a.due_at.astimezone(timezone.utc).strftime("%Y-%m-%d")
         queued.append(notifications.queue_direct(
-            db, organisation_id=viewer.organisation_id, channel="email", address=a.customer.email,
+            db, organisation_id=viewer.organisation_id, channel=channel,
+            address=a.customer.email if channel == "email" else _phone_of(a.customer),
             template=INVITATION_DUE if a.due_at is not None else INVITATION, params=params,
             link=_invitation_link(form, a, origin), locale=payload.locale,
         ))
@@ -243,10 +267,10 @@ def send_invitations(
             a.email_count = (a.email_count or 0) + 1
             a.email_delivery_id = delivery.id
         # how many, never who: addresses are personal data
-        audit.record(db, "form.invitations_sent", entity=form, data={"customers": len(queued)})
+        audit.record(db, "form.invitations_sent", entity=form, data={"customers": len(queued), **({} if channel == "email" else {"channel": channel})})
     db.commit()
     return InvitationsResult(
-        queued=len(queued), already_answered=len(answered), recently_emailed=len(recent), more=more,
+        queued=len(queued), already_answered=len(answered), recently_emailed=len(recent), no_phone=len(unreachable), more=more,
     )
 
 
