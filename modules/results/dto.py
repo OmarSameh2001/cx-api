@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from common.dto import CleanModel
+from pydantic import Field, field_validator, model_validator
 
 GroupBy = Literal[
     "question_key", "question_type", "section_id", "form_id", "form_version_id",
@@ -26,7 +27,7 @@ _TIME_BUCKETS = {"day", "week", "month"}
 SubmissionStatusName = Literal["in_progress", "submitted", "late", "expired"]
 
 
-class ResultsFilters(BaseModel):
+class ResultsFilters(CleanModel):
     form_version_ids: Optional[list[int]] = Field(default=None, max_length=100)
     question_keys: Optional[list[str]] = Field(default=None, max_length=200)
     # within the units the caller may see; answers without a unit (public
@@ -72,7 +73,7 @@ class ResultsFilters(BaseModel):
         return self
 
 
-class ResultsQuery(BaseModel):
+class ResultsQuery(CleanModel):
     """Answers of finished submissions, filtered, grouped and aggregated.
     Always limited to the caller's organisation, and to their units unless
     they may see the whole organisation's results (see results.service)."""
@@ -93,7 +94,7 @@ class ResultsQuery(BaseModel):
         return self
 
 
-class ResultsResponse(BaseModel):
+class ResultsResponse(CleanModel):
     # one per group: the group_by values ("period" for a time bucket) and the measures
     rows: list[dict[str, Any]]
     # more groups matched than `limit`
@@ -105,18 +106,18 @@ class ResultsResponse(BaseModel):
 # --- per-question summaries (E2.1) ---------------------------------------------
 
 
-class SummaryQuery(BaseModel):
+class SummaryQuery(CleanModel):
     form_id: int
     filters: ResultsFilters = Field(default_factory=ResultsFilters)
 
 
-class ValueCount(BaseModel):
+class ValueCount(CleanModel):
     # an option, "true"/"false", a point ("7"), or "na"
     value: str
     count: int
 
 
-class NpsSummary(BaseModel):
+class NpsSummary(CleanModel):
     promoters: int
     passives: int
     detractors: int
@@ -124,13 +125,13 @@ class NpsSummary(BaseModel):
     score: Optional[float] = None
 
 
-class GridRowSummary(BaseModel):
+class GridRowSummary(CleanModel):
     row: str
     # column -> answers
     counts: dict[str, int]
 
 
-class RankSummary(BaseModel):
+class RankSummary(CleanModel):
     """One option of a ranking question (T2.10.9)."""
     option: str
     # responses that ranked it (a top-N ranking leaves some out)
@@ -141,7 +142,7 @@ class RankSummary(BaseModel):
     first: int = 0
 
 
-class QuestionSummary(BaseModel):
+class QuestionSummary(CleanModel):
     key: str
     field_id: int
     type: str
@@ -166,7 +167,7 @@ class QuestionSummary(BaseModel):
     labels: Optional[dict[str, str]] = None
 
 
-class SummaryResponse(BaseModel):
+class SummaryResponse(CleanModel):
     form_id: int
     scope: Literal["organisation", "units"]
     questions: list[QuestionSummary]
@@ -175,12 +176,12 @@ class SummaryResponse(BaseModel):
 # --- overview (T2.7.1) and metrics from tagged questions (T2.7.3) --------------------
 
 
-class OverviewQuery(BaseModel):
+class OverviewQuery(CleanModel):
     form_id: int
     filters: ResultsFilters = Field(default_factory=ResultsFilters)
 
 
-class NpsMetric(BaseModel):
+class NpsMetric(CleanModel):
     """Questions tagged nps: % promoters - % detractors, -100 to 100."""
     questions: int
     answers: int
@@ -190,7 +191,7 @@ class NpsMetric(BaseModel):
     score: Optional[float] = None
 
 
-class CsatMetric(BaseModel):
+class CsatMetric(CleanModel):
     """Questions tagged csat: the % of answers in the top quarter of their
     scale (4-5 of 5, 6-7 of 7), or yes."""
     questions: int
@@ -199,7 +200,7 @@ class CsatMetric(BaseModel):
     score: Optional[float] = None
 
 
-class CesMetric(BaseModel):
+class CesMetric(CleanModel):
     """Questions tagged ces (higher is easier): the average on a 1-7 scale,
     and the % of answers in the upper half of theirs."""
     questions: int
@@ -209,14 +210,14 @@ class CesMetric(BaseModel):
     easy_percent: Optional[float] = None
 
 
-class Metrics(BaseModel):
+class Metrics(CleanModel):
     # None: no question has the tag
     nps: Optional[NpsMetric] = None
     csat: Optional[CsatMetric] = None
     ces: Optional[CesMetric] = None
 
 
-class OverviewResponse(BaseModel):
+class OverviewResponse(CleanModel):
     form_id: int
     scope: Literal["organisation", "units"]
     # attempts begun: public respondents count once they save or submit
@@ -240,12 +241,12 @@ class OverviewResponse(BaseModel):
     metrics: Metrics
 
 
-class FilterOption(BaseModel):
+class FilterOption(CleanModel):
     id: int
     name: str
 
 
-class FilterOptions(BaseModel):
+class FilterOptions(CleanModel):
     """What a form's results can be filtered by: only units, branches and
     employees its responses are about, within what the caller may see."""
     # units, and the units above them
@@ -257,7 +258,7 @@ class FilterOptions(BaseModel):
 # --- export (T2.7.5) -----------------------------------------------------------------
 
 
-class ExportQuery(BaseModel):
+class ExportQuery(CleanModel):
     form_id: int
     filters: ResultsFilters = Field(default_factory=ResultsFilters)
     format: Literal["csv", "xlsx"] = "xlsx"

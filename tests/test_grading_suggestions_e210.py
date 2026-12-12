@@ -22,7 +22,8 @@ from modules.submissions import repository as subs_repo
 from modules.submissions import service as subs_service
 from tests.conftest import customer_token, employee_token, make_form, make_submission, republish
 
-REVIEWER = employee_token(id=9, permissions=["submissions:read"])
+# reviews unit 1, where the responses below count (M5)
+REVIEWER = employee_token(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1])
 RESPONDENT = employee_token(id=2)
 URL = "/ai/submissions/500/grading-suggestions"
 
@@ -85,7 +86,7 @@ def graded(monkeypatch):
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
     monkeypatch.setattr(results_repo, "delete_values", lambda db, sid: None)
     monkeypatch.setattr(results_repo, "add_values", lambda db, rows: None)
-    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: None)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 1)
     monkeypatch.setattr(files_repo, "get_files", lambda db, ids: {i: FILES[i] for i in ids if i in FILES})
     read = []
     monkeypatch.setattr(files_service, "read_bytes", lambda f, max_bytes: read.append(f.id) or b"\x89PNG")

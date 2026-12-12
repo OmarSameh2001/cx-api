@@ -86,6 +86,19 @@ def client(db):
     main.app.dependency_overrides.clear()
 
 
+from modules.auth import service as _auth_service  # noqa: E402
+
+REAL_VERIFY_SESSION = _auth_service.verify_session
+
+
+@pytest.fixture(autouse=True)
+def _sessions_are_open(monkeypatch):
+    # every access token is checked against its employee's row (M1); tests
+    # sign tokens for employees the fake session doesn't have. Tests of that
+    # check put the real one back (REAL_VERIFY_SESSION).
+    monkeypatch.setattr(_auth_service, "verify_session", lambda db, payload: None)
+
+
 @pytest.fixture(autouse=True)
 def _no_embedding_model(monkeypatch):
     # real text grading loads (and first downloads) an embedding model
@@ -255,3 +268,21 @@ def make_submission(form: Form, **overrides) -> Submission:
         submission.form_version = form.current_version
         submission.form_version_id = form.current_version_id
     return submission
+
+
+from modules.subscriptions import repository as _subscriptions_repository  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _subscriptions_never_end(monkeypatch):
+    # public pages, the session and background jobs look up the organisation's
+    # subscription end; tests that care (test_subscription.py) set their own
+    monkeypatch.setattr(_subscriptions_repository, "subscription_end_of", lambda db, organisation_id: None)
+
+
+from modules.notifications import repository as _notifications_repository  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_ended_subscriptions_to_skip(monkeypatch):
+    monkeypatch.setattr(_notifications_repository, "skip_due_of_ended_subscriptions", lambda db, today: 0)

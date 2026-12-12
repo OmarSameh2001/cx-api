@@ -190,7 +190,7 @@ def test_upload_complete_flow(db, store, storage, file_form):
         files.complete(db, file_id=f.id, actor=actor)
     assert e.value.status_code == 409
 
-    storage.objects[f.key] = (b"%PDF" + b"x" * 996, "application/pdf")
+    storage.objects[f.key] = (b"%PDF-" + b"x" * 995, "application/pdf")
     done = files.complete(db, file_id=f.id, actor=actor)
     assert done.status == "ready" and done.size == 1000 and done.processing == "none"
     events = [o for o in db.added if type(o).__name__ == "OutboxEvent"]
@@ -224,7 +224,7 @@ def test_upload_limits_are_checked_before_and_after(db, store, storage, file_for
 def test_someone_else_cannot_complete_or_see(db, store, storage, file_form):
     f = files.add(db, actor=employee(id=1), purpose="form_answer", name="a.pdf", content_type="application/pdf",
                   size=10, form_id=file_form.id, field_id=file_form.fields[0].id).file
-    storage.objects[f.key] = (b"x" * 10, "application/pdf")
+    storage.objects[f.key] = (b"%PDF-" + b"x" * 5, "application/pdf")
     for actor in (employee(id=2), employee(id=1, org=2)):
         with pytest.raises(HTTPException) as e:
             files.complete(db, file_id=f.id, actor=actor)
@@ -243,13 +243,13 @@ def test_replace_keeps_the_id_and_trashes_old_bytes(db, store, storage, file_for
     actor = employee()
     kw = dict(form_id=file_form.id, field_id=file_form.fields[0].id)
     f = files.add(db, actor=actor, purpose="form_answer", name="v1.pdf", content_type="application/pdf", size=10, **kw).file
-    storage.objects[f.key] = (b"x" * 10, "application/pdf")
+    storage.objects[f.key] = (b"%PDF-" + b"x" * 5, "application/pdf")
     files.complete(db, file_id=f.id, actor=actor)
     old_key = f.key
 
     start = files.update(db, file_id=f.id, actor=actor, name="v2.pdf", content_type="application/pdf", size=20)
     assert f.key == old_key and f.replacement  # the old content still works meanwhile
-    storage.objects[f.replacement["key"]] = (b"y" * 20, "application/pdf")
+    storage.objects[f.replacement["key"]] = (b"%PDF-" + b"y" * 15, "application/pdf")
     files.complete(db, file_id=f.id, actor=actor)
     assert (f.id, f.name, f.size) == (start.file.id, "v2.pdf", 20) and f.key != old_key
     trash = [r for r in store.rows.values() if r.status == "deleted"]
@@ -261,7 +261,7 @@ def test_public_upload_needs_its_token(db, store, storage, file_form):
     start = files.add(db, actor=actor, purpose="form_answer", name="cv.pdf", content_type="application/pdf",
                       size=10, field_id=file_form.fields[0].id)
     assert start.file_token and start.file.owner_token_hash != start.file_token
-    storage.objects[start.file.key] = (b"x" * 10, "application/pdf")
+    storage.objects[start.file.key] = (b"%PDF-" + b"x" * 5, "application/pdf")
     with pytest.raises(HTTPException):
         files.complete(db, file_id=start.file.id, actor=files.PublicActor(form_id=file_form.id, token="wrong" * 4))
     done = files.complete(db, file_id=start.file.id, actor=files.PublicActor(form_id=file_form.id, token=start.file_token))
@@ -273,7 +273,7 @@ def test_answer_file_must_match_form_field_and_owner(db, store, storage, file_fo
     field = file_form.fields[0]
     f = files.add(db, actor=actor, purpose="form_answer", name="a.pdf", content_type="application/pdf",
                   size=10, form_id=file_form.id, field_id=field.id).file
-    storage.objects[f.key] = (b"x" * 10, "application/pdf")
+    storage.objects[f.key] = (b"%PDF-" + b"x" * 5, "application/pdf")
     files.complete(db, file_id=f.id, actor=actor)
 
     kw = dict(form_id=file_form.id, organisation_id=1, value={"file_id": f.id}, submission_id=5)

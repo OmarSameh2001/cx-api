@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from common.dto import CleanModel
+from pydantic import ConfigDict, EmailStr, Field, field_validator
 
 from modules.organisations.dto import RespondentBrand
 from modules.forms.dto import FormTheme, respondent_config
@@ -9,7 +10,7 @@ from modules.submissions.answer_rules import plain_digits
 from modules.submissions.dto import EndingRead, RespondentConsent, RespondentSection, _theme_or_none
 
 
-class PublicCustomer(BaseModel):
+class PublicCustomer(CleanModel):
     email: EmailStr
     first_name: str = Field(min_length=1, max_length=120)
     last_name: str = Field(min_length=1, max_length=120)
@@ -21,7 +22,7 @@ class PublicCustomer(BaseModel):
         return plain_digits(v) if v is not None else None
 
 
-class PublicDraftCustomer(BaseModel):
+class PublicDraftCustomer(CleanModel):
     """Details typed so far, kept with a saved draft; checked on submit."""
     email: Optional[str] = Field(default=None, max_length=254)
     first_name: Optional[str] = Field(default=None, max_length=120)
@@ -32,7 +33,7 @@ class PublicDraftCustomer(BaseModel):
 Token = Optional[str]
 
 
-class _Respondent(BaseModel):
+class _Respondent(CleanModel):
     # a signed prefilled link (T2.2.7)
     prefill: Token = Field(default=None, max_length=8192)
     # the attempt token GET /public/forms/{token} returned: the shuffled order shown (T2.2.9)
@@ -65,16 +66,16 @@ class PublicDraftSave(_Respondent):
     answers: dict[str, Any] = Field(default_factory=dict)
 
 
-class PublicDraftUpdate(BaseModel):
+class PublicDraftUpdate(CleanModel):
     customer: Optional[PublicDraftCustomer] = None
     answers: dict[str, Any] = Field(default_factory=dict)
 
 
-class PublicEditRequest(BaseModel):
+class PublicEditRequest(CleanModel):
     answers: dict[str, Any]
 
 
-class PublicFormField(BaseModel):
+class PublicFormField(CleanModel):
     """Form field as exposed publicly (no right_answer)."""
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -96,13 +97,13 @@ class PublicFormField(BaseModel):
         return respondent_config(info.data.get("type"), v)
 
 
-class PublicSubject(BaseModel):
+class PublicSubject(CleanModel):
     """Who and which branch the response will be about, from the link (T2.5.1)."""
     employee_name: Optional[str] = None
     unit_name: Optional[str] = None
 
 
-class PublicInvite(BaseModel):
+class PublicInvite(CleanModel):
     """The customer a personal link is for (T2.5.7): enough to greet them."""
     first_name: str
     # they already answered through it
@@ -111,12 +112,12 @@ class PublicInvite(BaseModel):
     can_answer: bool = True
 
 
-class CaptchaWidget(BaseModel):
+class CaptchaWidget(CleanModel):
     provider: str
     site_key: str
 
 
-class PublicForm(BaseModel):
+class PublicForm(CleanModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     name: str
@@ -176,7 +177,7 @@ class PublicForm(BaseModel):
         return _theme_or_none(v)
 
 
-class PublicSubmitResponse(BaseModel):
+class PublicSubmitResponse(CleanModel):
     # nothing about the customer record: whether an email was already known
     # must not be readable from the response
     submission_id: int
@@ -186,13 +187,13 @@ class PublicSubmitResponse(BaseModel):
     editable_until: Optional[datetime] = None
 
 
-class PublicDraftRead(BaseModel):
+class PublicDraftRead(CleanModel):
     """A saved draft's resume link token (T2.2.5): ?resume=<resume_token>."""
     resume_token: str
     expires_at: datetime
 
 
-class PublicDraft(BaseModel):
+class PublicDraft(CleanModel):
     """A saved draft to carry on with, against the version it was started on."""
     form: PublicForm
     answers: dict[str, Any] = {}
@@ -200,7 +201,7 @@ class PublicDraft(BaseModel):
     expires_at: Optional[datetime] = None
 
 
-class PublicResponse(BaseModel):
+class PublicResponse(CleanModel):
     """A submitted response that can still be changed."""
     form: PublicForm
     answers: dict[str, Any] = {}

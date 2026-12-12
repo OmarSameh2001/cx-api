@@ -1,5 +1,6 @@
 from typing import Literal, Optional
 
+from common.dto import CleanStr
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
@@ -41,10 +42,10 @@ def list_forms(
     is_archived: Optional[bool] = Query(default=None),
     submitter_type: Optional[str] = Query(default=None),
     created_by: Optional[int] = Query(default=None),
-    name: Optional[str] = Query(default=None),
+    name: Optional[CleanStr] = Query(default=None),
     form_type: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
@@ -65,10 +66,10 @@ def list_forms(
 @router.get("/assigned-to-me", response_model=Page[AssignedFormSummary])
 def list_assigned_to_me(
     my_status: Optional[str] = Query(default=None),
-    name: Optional[str] = Query(default=None),
+    name: Optional[CleanStr] = Query(default=None),
     form_type: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
@@ -108,7 +109,7 @@ def lookup_options(
     form_id: int,
     field_id: int,
     request: Request,
-    search: str = Query(default="", max_length=100),
+    search: CleanStr = Query(default="", max_length=100),
     # the country an earlier question picked, for a city picker that follows it
     country: Optional[str] = Query(default=None, min_length=2, max_length=2),
     # instead of searching: the labels of these codes (an answer already given)

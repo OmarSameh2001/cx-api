@@ -57,5 +57,7 @@
   "help_customers_first_name": "First name",
   "help_customers_last_name": "Last name",
   "help_customers_phone": "Phone number",
-  "help_customers_external_id": "Their ID in your CRM, if any"
+  "help_customers_external_id": "Their ID in your CRM, if any",
+  "role_stronger": "Role \"{value}\" has permissions you don't hold, so only the organisation admin can give it",
+  "stronger_account": "This employee's role has permissions you don't hold, so only the organisation admin can change them"
 }

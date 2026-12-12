@@ -81,7 +81,7 @@ def seed_permissions(
 @require_permission("roles:read")
 def list_roles(
     limit: int = Query(default=100, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
@@ -97,7 +97,7 @@ def create_role(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.create_role(db, payload, employee.organisation_id, employee.id)
+    return controller.create_role(db, payload, employee)
 
 
 @router.get("/{role_id}", response_model=RoleRead)
@@ -140,9 +140,7 @@ def replace_role_permissions(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.replace_role_permissions(
-        db, role_id, payload, employee.organisation_id, employee.id
-    )
+    return controller.replace_role_permissions(db, role_id, payload, employee)
 
 
 @router.post("/{role_id}/permissions", response_model=RoleRead)
@@ -153,9 +151,7 @@ def add_role_permissions(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.add_role_permissions(
-        db, role_id, payload, employee.organisation_id, employee.id
-    )
+    return controller.add_role_permissions(db, role_id, payload, employee)
 
 
 @router.delete(
@@ -170,7 +166,5 @@ def remove_role_permission(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    controller.remove_role_permission(
-        db, role_id, permission_id, employee.organisation_id
-    )
+    controller.remove_role_permission(db, role_id, permission_id, employee)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

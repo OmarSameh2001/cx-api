@@ -127,6 +127,16 @@ def review_conditions(review_in: Sequence[str], now: datetime) -> list[Any]:
     return [or_(*wanted)] if wanted else []
 
 
+def in_units_or_forms_of(unit_ids: Sequence[int], creator_id: int) -> Any:
+    """A reviewer's limit (M5, as results' E1.6): responses counted under
+    these units (results.repository's counted unit), or to forms they
+    created. No units: only their own forms'."""
+    from modules.results.repository import submission_conditions
+
+    own_forms = select(Form.id).where(Form.created_by == creator_id)
+    return or_(Submission.form_id.in_(own_forms), *submission_conditions(unit_ids=sorted(unit_ids)))
+
+
 def list_submissions(
     db: Session,
     *,

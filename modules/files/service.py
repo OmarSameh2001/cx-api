@@ -32,6 +32,7 @@ from fastapi import HTTPException, status
 from loguru import logger
 from sqlalchemy.orm import Session
 
+from common import i18n
 from common.errors import AppError, CodedHTTPException
 from common.services import images
 from common.services.images import ImagePolicy
@@ -106,11 +107,17 @@ def _ensure_can_view(db: Session, file: StoredFile, actor: Actor) -> None:
         if file.attached_type == "submission" and file.attached_id is not None:
             from modules.forms import access as form_access
             from modules.submissions import repository as submissions_repository
+            from modules.submissions import service as submissions_service
 
             submission = submissions_repository.get_submission(db, file.attached_id)
             if submission is not None and (
                 submission.user_id == actor.id
-                or (submission.form is not None and form_access.can_review(actor, submission.form))
+                or (
+                    submission.form is not None
+                    and form_access.can_review(actor, submission.form)
+                    # a reviewer sees only their units' responses (E1.6), files included
+                    and submissions_service.in_reviewer_units(db, submission, actor)
+                )
             ):
                 return
     raise _not_found()
@@ -513,6 +520,29 @@ def add(
     return UploadStart(file, target, limits, token)
 
 
+# the first bytes of the types we can tell apart; the rest are taken as declared
+_SIGNATURES: dict[str, tuple[bytes, ...]] = {
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+}
+
+
+def content_matches_type(content_type: str, head: bytes) -> bool:
+    """False when the bytes are plainly not what `content_type` says: a
+    JPEG, PNG, GIF, WebP or PDF that doesn't start like one."""
+    if content_type == "image/webp":
+        return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if content_type == "application/pdf":
+        return b"%PDF-" in head[:1024]
+    signatures = _SIGNATURES.get(content_type)
+    return signatures is None or head.startswith(signatures)
+
+
+def sniffed_type(content_type: str) -> bool:
+    return content_type == "application/pdf" or content_type == "image/webp" or content_type in _SIGNATURES
+
+
 def complete(db: Session, *, file_id: int, actor: Actor) -> StoredFile:
     """Confirms an upload (or a replacement) against what storage really
     holds. Safe to call twice."""
@@ -549,6 +579,15 @@ def complete(db: Session, *, file_id: int, actor: Actor) -> StoredFile:
     elif stored_type != content_type or not type_allowed(stored_type, limits.allowed_types):
         problem = (status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "file_type_not_allowed",
                    "The uploaded file's type doesn't match what was declared")
+    elif sniffed_type(content_type):
+        try:
+            head = get_storage(provider).get_bytes(key, max_bytes=limits.max_bytes, content_type=content_type)[:1100]
+        except StorageError as exc:
+            logger.error("storage: read failed for file {}: {}", file.id, exc)
+            raise AppError(503, "files.storage_unavailable") from exc
+        if not content_matches_type(content_type, head):
+            problem = (status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "files.content_mismatch",
+                       i18n.t("files.content_mismatch", "en"))
     if problem:
         if replacing:
             # the rejected bytes aren't any row's key: trash them

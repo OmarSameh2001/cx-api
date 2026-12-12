@@ -7,7 +7,7 @@ from common.errors import AppError
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.service import hash_password
-from modules.roles.service import ensure_role_in_organisation
+from modules.roles.service import ensure_role_in_organisation, holds_all, is_org_admin, permission_keys
 from modules.units import repository as units_repository
 
 from . import repository
@@ -66,8 +66,11 @@ def list_employees(
     assigned_unit_ids: list[int],
     limit: int,
     offset: int,
+    whole_organisation: bool = False,
 ) -> tuple[list[Employee], int]:
-    unit_ids = assigned_unit_ids or None
+    # no unit means no units, not every unit; an admin without a unit is
+    # the one who sees the whole organisation
+    unit_ids = None if whole_organisation and not assigned_unit_ids else list(assigned_unit_ids or [])
     items = repository.list_employees(
         db,
         organisation_id=organisation_id,
@@ -90,24 +93,42 @@ def get_employee(
 
 
 def _is_org_admin(actor: EmployeePrincipal) -> bool:
-    return actor.is_admin or actor.is_platform_admin
+    return is_org_admin(actor)
 
 
 def _ensure_may_grant_role(db: Session, role_id: int, actor: EmployeePrincipal) -> None:
     """The admin role makes its holder the organisation admin, so only an
-    admin may give it."""
+    admin may give it. Anyone else gives only a role that holds nothing they
+    don't hold themselves."""
     role = ensure_role_in_organisation(db, role_id, actor.organisation_id)
-    if role.is_system and not _is_org_admin(actor):
+    if _is_org_admin(actor):
+        return
+    if role.is_system:
         raise AppError(403, "employees.admin_role_admin_only")
+    if not holds_all(actor, permission_keys(role)):
+        raise AppError(403, "employees.role_stronger")
 
 
 def _ensure_may_edit(db: Session, employee: Employee, actor: EmployeePrincipal) -> None:
-    """Only an admin edits or removes an admin's account: whoever can change
-    its email could then sign in to it with Google or Microsoft."""
+    """Only an admin edits or removes an admin's account, and anyone else
+    only accounts whose role holds nothing they don't: whoever can change an
+    email could then sign in to that account with Google or Microsoft."""
     if _is_org_admin(actor) or employee.role_id is None:
         return
-    if ensure_role_in_organisation(db, employee.role_id, actor.organisation_id).is_system:
+    role = ensure_role_in_organisation(db, employee.role_id, actor.organisation_id)
+    if role.is_system:
         raise AppError(403, "employees.admin_admin_only")
+    if not holds_all(actor, permission_keys(role)):
+        raise AppError(403, "employees.stronger_account")
+
+
+def employee_for_edit(db: Session, employee_id: int, actor: EmployeePrincipal) -> Employee:
+    """The employee, if the actor may edit that account: in their organisation
+    and units (else 404) and not an account stronger than theirs (else 403).
+    For other modules that act on someone's account (sending a reset link)."""
+    employee = _ensure_employee(db, employee_id, actor.organisation_id, actor.assigned_unit_ids)
+    _ensure_may_edit(db, employee, actor)
+    return employee
 
 
 def create_employee(

@@ -30,6 +30,8 @@ from common.services import messaging
 from config import NotificationsEnv as Env
 from modules.auth.dto import EmployeePrincipal
 
+from modules.subscriptions import policy as subscription_policy
+
 from . import repository, templates
 from .dto import (
     ChannelInfo, ChannelResult, ChannelsInfo, MarkedRead, NotificationPage, NotificationRead, TestRequest,
@@ -260,6 +262,10 @@ def deliver_due(db: Session, *, limit: Optional[int] = None) -> dict[str, int]:
     """One worker run: claims due deliveries (committed, so another worker
     skips them), sends each, and commits each result."""
     counts = {"sent": 0, "failed": 0, "retrying": 0}
+    # an ended subscription sends nothing: its pending deliveries are skipped
+    # first (in-app notifications still appear in the bell)
+    if repository.skip_due_of_ended_subscriptions(db, today=subscription_policy.today()):
+        db.commit()
     rows = repository.claim_due(
         db, now=_now(), limit=limit or Env.NOTIFICATIONS_DELIVER_BATCH_SIZE,
         hold=timedelta(seconds=Env.NOTIFICATIONS_SENDING_TIMEOUT_SECONDS),

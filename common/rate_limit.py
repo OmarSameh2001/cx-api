@@ -29,6 +29,8 @@ _MAX_KEYS = 50_000
 class SlidingWindowLimiter:
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = {}
+        # when each key's last hit leaves its window (keys have different windows)
+        self._until: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def hit(self, key: str, limit: int, window_seconds: float) -> Optional[float]:
@@ -37,14 +39,28 @@ class SlidingWindowLimiter:
         now = time.monotonic()
         with self._lock:
             if len(self._hits) > _MAX_KEYS:
-                self._hits.clear()  # crude bound on memory; limits reset
+                self._evict(now)
             hits = self._hits.setdefault(key, deque())
             while hits and hits[0] <= now - window_seconds:
                 hits.popleft()
             if len(hits) >= limit:
                 return hits[0] + window_seconds - now
             hits.append(now)
+            self._until[key] = now + window_seconds
             return None
+
+    def _evict(self, now: float) -> None:
+        """Called with the lock held, past _MAX_KEYS. Drops keys whose window
+        is over; if that frees too little, those that expire soonest. Counts
+        still running (an attacker's) are kept as long as possible."""
+        for k in [k for k in self._hits if self._until.get(k, 0.0) <= now]:
+            self._hits.pop(k, None)
+            self._until.pop(k, None)
+        excess = len(self._hits) - _MAX_KEYS * 9 // 10
+        if excess > 0:
+            for k in sorted(self._hits, key=lambda k: self._until.get(k, 0.0))[:excess]:
+                self._hits.pop(k, None)
+                self._until.pop(k, None)
 
     def blocked(self, key: str, limit: int, window_seconds: float) -> Optional[float]:
         """Like hit, but records nothing: seconds until a slot frees if the
@@ -63,6 +79,7 @@ class SlidingWindowLimiter:
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._until.clear()
 
 
 # Trim old hits, refuse if full (returning seconds until a slot frees), else

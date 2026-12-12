@@ -5,6 +5,7 @@ from sqlalchemy import Text, and_, case, cast, delete, distinct, extract, func, 
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from modules.employees.model import Employee
+from modules.submissions.answer_rules import MAX_NUMBER
 from modules.submissions.model import Submission
 from modules.units.model import Unit
 
@@ -55,13 +56,17 @@ def _value_text():
     return options, expr
 
 
+# answers stored before the cap on numbers (answer_rules.MAX_NUMBER) may be huge,
+# infinite or NaN: left out, so one of them can't overflow an average for the form
+_SANE = func.abs(SV.value_number) <= MAX_NUMBER
+
 _MEASURES = {
     "count": lambda: func.count(),
     "submissions": lambda: func.count(distinct(SV.submission_id)),
-    "avg_number": lambda: func.avg(SV.value_number),
-    "min_number": lambda: func.min(SV.value_number),
-    "max_number": lambda: func.max(SV.value_number),
-    "sum_number": lambda: func.sum(SV.value_number),
+    "avg_number": lambda: func.avg(SV.value_number).filter(_SANE),
+    "min_number": lambda: func.min(SV.value_number).filter(_SANE),
+    "max_number": lambda: func.max(SV.value_number).filter(_SANE),
+    "sum_number": lambda: func.sum(SV.value_number).filter(_SANE),
     "avg_score": lambda: func.avg(SV.score),
     "score_percent": lambda: 100 * func.sum(SV.score) / func.nullif(func.sum(SV.max_score), 0),
 }

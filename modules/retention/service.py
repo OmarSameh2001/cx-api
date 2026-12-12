@@ -32,6 +32,7 @@ from config import RetentionEnv
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.customers.model import Customer
+from modules.forms.dto import split_choices
 from modules.forms.service import as_answered
 from modules.organisations.model import Organisation
 
@@ -93,6 +94,34 @@ def _personal_field_ids(submission, cache: dict) -> set[str]:
     return cache[key]
 
 
+_CHOICE_TYPES = frozenset({"single_choice", "multi_choice", "image_choice", "dropdown"})
+
+
+def _choice_fields(submission, cache: dict) -> dict[str, Any]:
+    """The response's choice questions, by field id: their "Other" text is
+    whatever the respondent typed, so it is personal too."""
+    key = ("choice", submission.form_version_id or ("form", submission.form_id))
+    if key not in cache:
+        cache[key] = {str(f.id): f for f in as_answered(submission).fields if f.type in _CHOICE_TYPES}
+    return cache[key]
+
+
+def _without_other(field, value: Any) -> tuple[Any, bool]:
+    """A choice answer with the respondent's own "Other" text taken out (None
+    when nothing else is left), and whether anything was."""
+    known = {o.strip() for o in field.options or []}
+    if isinstance(value, str):
+        if field.type == "multi_choice":
+            parts = split_choices(value, field.options)
+            kept = [p for p in parts if p.strip() in known]
+            return (kept or None), len(kept) != len(parts)
+        return (value, False) if value.strip() in known else (None, True)
+    if isinstance(value, list):
+        kept = [p for p in value if isinstance(p, str) and p.strip() in known]
+        return (kept or None), len(kept) != len(value)
+    return value, False
+
+
 def _clean_grading(grading: Optional[dict]) -> Optional[dict]:
     if not grading:
         return grading
@@ -116,6 +145,23 @@ def _anonymise(db: Session, organisation_id: int, submissions: list, now: dateti
         personal = _personal_field_ids(s, cache)
         if s.answers:
             s.answers = {k: v for k, v in s.answers.items() if str(k) not in personal}
+            # free text typed into "Other" on a choice question
+            choices = _choice_fields(s, cache)
+            for k, field in choices.items():
+                if k not in s.answers:
+                    continue
+                kept, changed = _without_other(field, s.answers[k])
+                if not changed:
+                    continue
+                answers = dict(s.answers)
+                if kept is None:
+                    del answers[k]
+                else:
+                    answers[k] = kept
+                s.answers = answers
+                repository.set_choice_value(
+                    db, organisation_id=organisation_id, submission_id=s.id, field_id=field.id, kept=kept,
+                )
         s.customer_id = None
         s.contact = None
         s.respondent_key = None

@@ -13,8 +13,10 @@ one unit has that name and no external id, which then gets it. Empty cells
 leave a matched record's value as it is.
 
 Employees follow the same rules as the employees screen: the importer's own
-units only, the admin role and admin accounts for the admin only, and no one
-changes their own role. New accounts get the password typed in the import
+units only, the admin role and admin accounts for the admin only, no role
+or account holding a permission the importer doesn't (unless they're the
+admin), and no one changes their own role. Units an importer who isn't the
+admin moves (a new parent) must be theirs, and so must the new parent. New accounts get the password typed in the import
 dialog, or one nobody knows (they sign in with Google or Microsoft). The
 sheet never holds passwords.
 """
@@ -34,6 +36,7 @@ from modules.auth.dto import EmployeePrincipal
 from modules.auth.service import hash_password
 from modules.customers.model import Customer
 from modules.employees.model import Employee
+from modules.roles.service import holds_all, permission_keys
 from modules.units.dto import UNIT_TYPES
 from modules.units.model import Unit
 
@@ -311,8 +314,12 @@ def _plan_employees(db: Session, rows: list[Row], actor: EmployeePrincipal, pass
 
         if existing is not None and existing.unit_id not in assigned:
             plan.problems.append(Problem(row.number, "email", "employee_not_in_your_units"))
-        if existing is not None and not is_admin and existing.role is not None and existing.role.is_system:
-            plan.problems.append(Problem(row.number, "email", "admin_admin_only"))
+        if existing is not None and not is_admin and existing.role is not None:
+            if existing.role.is_system:
+                plan.problems.append(Problem(row.number, "email", "admin_admin_only"))
+            elif not holds_all(actor, permission_keys(existing.role)):
+                # their role holds what the importer doesn't: as on the employees screen
+                plan.problems.append(Problem(row.number, "email", "stronger_account"))
 
         if "unit" in v:
             unit, missing = finder.find(v["unit"])
@@ -332,6 +339,8 @@ def _plan_employees(db: Session, rows: list[Row], actor: EmployeePrincipal, pass
             else:
                 if role.is_system and not is_admin:
                     plan.problems.append(Problem(row.number, "role", "admin_role_admin_only"))
+                elif not holds_all(actor, permission_keys(role)):
+                    plan.problems.append(Problem(row.number, "role", "role_stronger", {"value": v["role"]}))
                 if existing is not None and existing.id == actor.id and existing.role_id != role.id:
                     plan.problems.append(Problem(row.number, "role", "own_role"))
                 data["role_id"] = role.id
@@ -469,6 +478,10 @@ def _plan_units(db: Session, rows: list[Row], actor: EmployeePrincipal) -> Plan:
 
     parent_of: dict[Any, Any] = {u.id: u.parent_unit_id for u in units}
     adopted: set[int] = set()
+    # who isn't the admin moves only their own units, under their own units:
+    # moving another unit under theirs would widen what they see
+    assigned = set(actor.assigned_unit_ids or [])
+    is_admin = actor.is_admin or actor.is_platform_admin
     prepared = []
     for row in rows:
         v = row.values
@@ -520,6 +533,15 @@ def _plan_units(db: Session, rows: list[Row], actor: EmployeePrincipal) -> Plan:
                     plan.problems.append(Problem(row.number, "parent", "own_parent"))
                 else:
                     parent_ref = ("id", parent.id)
+            moved = existing is not None and parent_ref is not None and (
+                parent_ref[0] == "row" or parent_ref[1] != existing.parent_unit_id
+            )
+            if moved and not is_admin:
+                if existing.id not in assigned:
+                    plan.problems.append(Problem(row.number, "external_id", "unit_not_assigned",
+                                                 {"value": v["external_id"]}))
+                if parent_ref[0] == "id" and parent_ref[1] not in assigned:
+                    plan.problems.append(Problem(row.number, "parent", "unit_not_assigned", {"value": target}))
         if len(plan.problems) == before:
             prepared.append((row, existing, node, data, parent_ref))
 

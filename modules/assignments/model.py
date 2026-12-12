@@ -28,3 +28,8 @@ class Assignment(Base):
     )
     assigner: Mapped[Optional["Employee"]] = relationship(foreign_keys=[assigned_by])
     unit: Mapped["Unit"] = relationship(back_populates="assignments")
+
+    @property
+    def organisation_id(self) -> Optional[int]:
+        """Its unit's organisation (for the audit log)."""
+        return self.unit.organisation_id if self.unit is not None else None

@@ -215,3 +215,62 @@ def test_a_unit_moved_under_its_own_child_is_a_loop(client, db, org):
     res = upload(client, "units", data, commit=True)
     assert errors(res) == [(2, "parent", "imports.parent_loop")]
     assert db.commits == 0
+
+
+# ── ship review (H2): no role or account stronger than the importer's own ────
+
+def _strong_role():
+    from modules.roles.model import Permission, RolePermission
+
+    role = Role(id=3, organisation_id=10, name="auditor", is_system=False)
+    role.role_permissions = [RolePermission(role_id=3, permission_id=70,
+                                            permission=Permission(id=70, resource="audit", action="read"))]
+    return role
+
+
+def test_a_manager_gives_no_role_holding_what_they_dont(client, db, org, monkeypatch):
+    strong = _strong_role()
+    monkeypatch.setattr(imports_repo, "roles_by_name",
+                        lambda db, o: {"admin": ADMIN_ROLE, "agent": AGENT_ROLE, "auditor": strong})
+    data = sheet(EMP, ["a@acme.io", "A", "A", "Maadi", "auditor", None],
+                 ["b@acme.io", "B", "B", "Maadi", "agent", None])
+    res = upload(client, "employees", data, commit=True, headers=MANAGER)
+    assert errors(res) == [(2, "role", "imports.role_stronger")]
+    assert db.added == [] and db.commits == 0
+    # the admin may
+    assert upload(client, "employees", data, headers=ADMIN).json()["errors"] == []
+
+
+def test_a_manager_changes_no_account_stronger_than_theirs(client, db, org):
+    org["people"]["sara@acme.io"].role = _strong_role()
+    data = sheet(EMP, ["sara@acme.io", "Sara", "New", "Maadi", None, None])
+    res = upload(client, "employees", data, commit=True, headers=MANAGER)
+    assert errors(res) == [(2, "email", "imports.stronger_account")]
+    assert org["people"]["sara@acme.io"].last_name == "Ali" and db.commits == 0
+
+
+# ── ship review: who isn't the admin moves only their units, under theirs ────
+
+def _unit_keeper(units):
+    return employee_token(id=2, organisation_id=10, assigned_unit_ids=units,
+                          permissions=["units:create", "units:update"])
+
+
+def test_a_unit_keeper_cant_move_another_unit_under_theirs(client, db, org):
+    org["units"].append(Unit(id=5, organisation_id=10, name="Dokki", external_id="B-5", parent_unit_id=None,
+                             is_active=True))
+    data = sheet(UNITS, ["B-5", "Dokki", None, "Zamalek"])
+    res = upload(client, "units", data, commit=True, headers=_unit_keeper([4]))
+    assert errors(res) == [(2, "external_id", "imports.unit_not_assigned")]
+    assert org["units"][2].parent_unit_id is None and db.commits == 0
+
+
+def test_a_unit_keeper_cant_move_their_unit_under_another(client, db, org):
+    org["units"].append(Unit(id=5, organisation_id=10, name="Dokki", external_id="B-5", parent_unit_id=None,
+                             is_active=True))
+    data = sheet(UNITS, ["B-5", "Dokki", None, "Zamalek"])
+    res = upload(client, "units", data, commit=True, headers=_unit_keeper([5]))
+    assert errors(res) == [(2, "parent", "imports.unit_not_assigned")]
+    # their own units, kept where they are or under their own: fine
+    data = sheet(UNITS, ["B-5", "Dokki 2", None, None])
+    assert upload(client, "units", data, headers=_unit_keeper([5])).json()["errors"] == []

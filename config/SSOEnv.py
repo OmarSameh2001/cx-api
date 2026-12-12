@@ -64,5 +64,9 @@ SSO_CALLBACKS_PER_MINUTE_PER_IP = _int("SSO_CALLBACKS_PER_MINUTE_PER_IP", "60")
 SSO_LINKS_PER_HOUR_PER_EMPLOYEE = _int("SSO_LINKS_PER_HOUR_PER_EMPLOYEE", "10")
 # password sign-in: every attempt counts per IP; per account, only failures
 LOGINS_PER_MINUTE_PER_IP = _int("LOGINS_PER_MINUTE_PER_IP", "60")
+# wrong passwords for one account from one IP before that IP is refused; and
+# from every IP together (much higher, so a stranger can't lock the owner out
+# with a few guesses but a spread-out guessing run is still stopped)
 LOGIN_FAILURES_PER_EMAIL = _int("LOGIN_FAILURES_PER_EMAIL", "10")
+LOGIN_FAILURES_PER_EMAIL_ALL_IPS = _int("LOGIN_FAILURES_PER_EMAIL_ALL_IPS", "200")
 LOGIN_FAILURE_WINDOW_MINUTES = _int("LOGIN_FAILURE_WINDOW_MINUTES", "15")

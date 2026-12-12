@@ -14,7 +14,8 @@ from .dto import AssignmentCreate, AssignmentRead, AssignmentUpdate
 
 
 # Every route works inside the caller's organisation only: an assignment
-# belongs to the organisation of its unit.
+# belongs to the organisation of its unit. Someone who isn't an admin works
+# only with their own units' assignments (service).
 router = APIRouter(prefix="/assignments", tags=["assignments"])
 
 
@@ -25,13 +26,13 @@ def list_assignments(
     unit_id: Optional[int] = Query(default=None),
     assigned_by: Optional[int] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.list_assignments(
         db,
-        organisation_id=employee.organisation_id,
+        actor=employee,
         user_id=user_id,
         unit_id=unit_id,
         assigned_by=assigned_by,
@@ -47,7 +48,7 @@ def get_assignment(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.get_assignment(db, assignment_id, employee.organisation_id)
+    return controller.get_assignment(db, assignment_id, employee)
 
 
 @router.post("", response_model=AssignmentRead, status_code=status.HTTP_201_CREATED)
@@ -57,7 +58,7 @@ def create_assignment(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.create_assignment(db, payload, employee.organisation_id, employee.id)
+    return controller.create_assignment(db, payload, employee)
 
 
 @router.patch("/{assignment_id}", response_model=AssignmentRead)
@@ -68,7 +69,7 @@ def update_assignment(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.update_assignment(db, assignment_id, payload, employee.organisation_id)
+    return controller.update_assignment(db, assignment_id, payload, employee)
 
 
 @router.delete("/{assignment_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -78,5 +79,5 @@ def delete_assignment(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    controller.delete_assignment(db, assignment_id, employee.organisation_id)
+    controller.delete_assignment(db, assignment_id, employee)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

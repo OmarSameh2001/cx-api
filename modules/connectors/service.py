@@ -31,6 +31,8 @@ from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.submissions import repository as submissions_repository
 
+from modules.subscriptions import policy as subscription_policy
+
 from . import providers, repository
 from .dto import (
     ConnectionCheck,
@@ -339,6 +341,7 @@ def deliver_due(db: Session, *, limit: Optional[int] = None, organisation_id: Op
     rows = repository.claim_due(
         db, now=_now(), limit=limit or Env.CONNECTORS_DELIVER_BATCH_SIZE,
         hold=timedelta(seconds=Env.CONNECTORS_SENDING_TIMEOUT_SECONDS), organisation_id=organisation_id,
+        today=subscription_policy.today(),
     )
     db.commit()
     for link in rows:

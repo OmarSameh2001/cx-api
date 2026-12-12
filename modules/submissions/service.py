@@ -880,6 +880,31 @@ def counted_unit(db: Session, submission: Submission) -> Optional[int]:
     return results_service.unit_of(db, submission.id)
 
 
+def in_reviewer_units(db: Session, submission: Submission, principal: Principal) -> bool:
+    """M5: a reviewer who isn't an admin, nor the form's creator, sees and
+    acts on only the responses counted under their units, as their results
+    are limited (E1.6). A respondent's own response is theirs anywhere."""
+    if not isinstance(principal, EmployeePrincipal) or is_owner(submission, principal):
+        return True
+    if results_service.reviews_whole_organisation(principal, submission.form):
+        return True
+    unit = counted_unit(db, submission)
+    return unit is not None and unit in results_service.visible_units(principal)
+
+
+def ensure_in_reviewer_units(db: Session, submission: Submission, principal: Principal) -> None:
+    """Another unit's response is reported missing, like another organisation's."""
+    if not in_reviewer_units(db, submission, principal):
+        raise AppError(404, "submissions.not_found")
+
+
+def reviewer_conditions(principal: EmployeePrincipal, form: Optional[Form] = None) -> list[Any]:
+    """in_reviewer_units as conditions for a list a reviewer sees (none: no limit)."""
+    if results_service.reviews_whole_organisation(principal, form):
+        return []
+    return [repository.in_units_or_forms_of(results_service.visible_units(principal), principal.id)]
+
+
 def _ensure_submitter_allowed(form: Form, principal_type: str) -> None:
     if not form.is_active:
         raise AppError(409, "public_forms.closed")
@@ -1218,7 +1243,8 @@ def subject_options(
     search: Optional[str], limit: int,
 ) -> list[dict[str, Any]]:
     """Who or which units the respondent of this draft may pick (T2.5.1):
-    active ones of the form's organisation, and only what the form asks."""
+    active ones of the form's organisation, only what the form asks, and for
+    a form meant for some units only people and units there (pick_scope)."""
     submission = _load(db, submission_id, principal)
     _ensure_owner(submission, principal)
     _ensure_in_progress(submission)
@@ -1226,14 +1252,15 @@ def subject_options(
     if (employee_mode if kind == "employee" else unit_mode) == "off":
         raise AppError(422, "submissions.subject_not_asked")
     org = submission.form.organisation_id
+    scope = subjects.pick_scope(db, submission.form)
     if kind == "employee":
         from modules.shared.lookup.employee_lookup import search_employees
 
-        rows = search_employees(db, organisation_id=org, unit_ids=None, search=search, limit=limit)
+        rows = search_employees(db, organisation_id=org, unit_ids=scope, search=search, limit=limit)
         return [{"id": r.id, "name": r.name, "detail": r.unit_name} for r in rows]
     from modules.shared.lookup.unit_lookup import search_units
 
-    rows = search_units(db, allowed_ids=None, organisation_id=org, search=search, limit=limit)
+    rows = search_units(db, allowed_ids=scope, organisation_id=org, search=search, limit=limit)
     return [{"id": r.id, "name": r.name, "detail": r.type} for r in rows]
 
 
@@ -1319,6 +1346,7 @@ def get_submission(
     submission = _load(db, submission_id, principal)
     # allowed first: someone who can't see it mustn't change it either
     _ensure_can_view(submission, principal)
+    ensure_in_reviewer_units(db, submission, principal)
     _check_and_apply_expiry(db, submission)
     return submission
 
@@ -1373,6 +1401,9 @@ def list_submissions(
     if review_in and reviewing:
         # reviews are for reviewers: a respondent's own list isn't filtered by them
         conditions = [*conditions, *repository.review_conditions(review_in, _now())]
+    if reviewing and isinstance(principal, EmployeePrincipal):
+        # their units' responses and their own forms' only, as their results (M5)
+        conditions = [*conditions, *reviewer_conditions(principal)]
 
     items = repository.list_submissions(
         db,
@@ -1505,6 +1536,7 @@ def change_review(
     form = submission.form
     if not form_access.can_review(principal, form):
         raise AppError(403, "submissions.review_denied")
+    ensure_in_reviewer_units(db, submission, principal)
     if submission.status not in FINALIZED:
         raise AppError(409, "submissions.not_finalized")
 
@@ -1592,6 +1624,7 @@ def reveal_submission(
     form = submission.form
     if not form_access.can_review(principal, form):
         raise AppError(403, "submissions.reveal_denied")
+    ensure_in_reviewer_units(db, submission, principal)
     submission.results_revealed = True
     return repository.save(db, submission)
 
@@ -1817,6 +1850,7 @@ def gradable(
     if is_owner(submission, principal):
         # a reviewer who answered it (an admin taking an exam) can't mark it
         raise AppError(403, "submissions.grade_own")
+    ensure_in_reviewer_units(db, submission, principal)
     if submission.status not in FINALIZED:
         raise AppError(409, "submissions.not_finalized")
     form = as_answered(submission)
@@ -1913,7 +1947,11 @@ def bulk_grade(
     if len(set(ids)) != len(ids):
         raise AppError(422, "submissions.bulk_duplicate")
     for submission_id in ids:
-        _load(db, submission_id, principal)  # 404 across organisations
+        # 404 across organisations, and across units for a unit's reviewer (M5);
+        # who reviews nothing is refused per submission (gradable)
+        found = _load(db, submission_id, principal)
+        if isinstance(principal, EmployeePrincipal) and form_access.can_review(principal, found.form):
+            ensure_in_reviewer_units(db, found, principal)
 
     results: list[BulkGradeResult] = []
     for item in payload.items:

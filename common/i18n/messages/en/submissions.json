@@ -91,5 +91,6 @@
   "review_due_zone": "due_at needs a time zone (e.g. 2026-12-10T17:00:00Z)",
   "limit_reached": "This form has reached its limit of {limit} responses and is closed",
   "consent_required": "Please accept the notice before submitting",
-  "problem_options_exclusive": "can't combine \"{option}\" with other options"
+  "problem_options_exclusive": "can't combine \"{option}\" with other options",
+  "problem_number_range": "must be a number between -{max} and {max}"
 }

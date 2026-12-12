@@ -194,18 +194,19 @@ def test_contact_details_are_shown_to_reviewers_only(client, monkeypatch):
 
     form = make_form(type="questionnaire")
     contact = {"email": "ann@acme.io", "first_name": "Annie", "last_name": "Lee", "phone": None}
-    sub = make_submission(form, status="submitted", user_id=None, customer_id=5, contact=contact)
+    # counted under unit 1, the reviewer's (M5)
+    sub = make_submission(form, status="submitted", user_id=None, customer_id=5, contact=contact, subject_unit_id=1)
     sub.employee = None
     sub.customer = Customer(id=5, organisation_id=10, email="ann@acme.io",
                             first_name="Ann", last_name="Lee")
     monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: sub)
 
     reviewer = client.get("/submissions/500/detail",
-                          headers=employee_token(id=9, permissions=["submissions:read"]))
+                          headers=employee_token(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1]))
     assert reviewer.status_code == 200
     assert reviewer.json()["contact"] == contact
     # the name given with this submission, not the stored record's
     assert reviewer.json()["submitter_name"] == "Annie Lee"
 
-    listing = client.get("/submissions/500", headers=employee_token(id=9, permissions=["submissions:read"]))
+    listing = client.get("/submissions/500", headers=employee_token(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1]))
     assert listing.json()["submitter_name"] == "Annie Lee"

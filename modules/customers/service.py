@@ -113,12 +113,17 @@ def delete_customer(db: Session, customer_id: int, organisation_id: int) -> None
 def list_responses(
     db: Session, *, customer_id: int, viewer: EmployeePrincipal, limit: int, offset: int
 ) -> tuple[list, int]:
-    """The customer's responses (T2.5.4). Reviewers (submissions:read, or the
-    admin) see them all; anyone else only those to forms they created, as on
-    the submissions list."""
+    """The customer's responses (T2.5.4). The admin sees them all, other
+    reviewers (submissions:read) those of their units and forms they created;
+    anyone else only those to forms they created, as on the submissions list."""
+    from modules.submissions import service as submissions_service
+
     ensure_customer(db, customer_id, viewer.organisation_id)
     created_by = None if form_access.can_review_all(viewer) else viewer.id
     args = dict(customer_id=customer_id, organisation_id=viewer.organisation_id, form_created_by=created_by)
+    if created_by is None:
+        # a unit's reviewer: their units' responses only (M5)
+        args["conditions"] = submissions_service.reviewer_conditions(viewer)
     items = submissions_repository.list_submissions(db, **args, sort_by="started_at", limit=limit, offset=offset)
     total = submissions_repository.count_submissions(db, **args)
     return items, total

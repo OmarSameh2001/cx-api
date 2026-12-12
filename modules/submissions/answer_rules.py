@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from pydantic import EmailStr, TypeAdapter, ValidationError
 
+from common.dto import _walk
 from common.errors import AppError
 from common.i18n import Phrase
 from modules.forms.dto import (
@@ -28,6 +29,9 @@ from modules.forms.dto import (
 from modules.forms.model import Form, FormField
 
 MAX_TEXT_LENGTH = 5000
+# no number answer (a quantity, an amount, a point) is beyond this, either way:
+# bigger ones overflow averages and sums, and mean nothing
+MAX_NUMBER = 1e15
 MAX_SHORT_LENGTH = 255
 # the respondent's own text for "Other" (T2.10.2)
 MAX_OTHER_LENGTH = 500
@@ -64,24 +68,51 @@ def tidy_answer(field: Any, value: Any) -> Any:
     return value
 
 
+# characters that show nothing: spaces, zero-width and direction marks
+_BLANK = re.compile(r"[\s\u200b-\u200f\u2060\u2066-\u2069\u202a-\u202e\ufeff\u00ad]*")
+
+
 def _is_empty(value: Any) -> bool:
     return value is None or value == "" or value == [] or value == {}
 
 
-def as_number(value: Any) -> Optional[float]:
-    """A number answer as a float: a JSON number, or the text of one."""
+def _raw_number(value: Any) -> Optional[float]:
+    """A number answer as a float (maybe infinite or NaN): a JSON number, or
+    the text of one. An integer too big for a float is infinite."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-    elif isinstance(value, str) and value.strip():
+    if isinstance(value, int):
         try:
-            number = float(value.strip())
-        except ValueError:
+            return float(value)
+        except OverflowError:
+            return math.inf if value > 0 else -math.inf
+    if isinstance(value, float):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value.strip())
+        except (ValueError, OverflowError):
             return None
-    else:
+    return None
+
+
+def as_number(value: Any) -> Optional[float]:
+    """A number answer as a float: a JSON number, or the text of one. None
+    when it isn't one, or is NaN, infinite or beyond MAX_NUMBER."""
+    number = _raw_number(value)
+    if number is None or not math.isfinite(number) or abs(number) > MAX_NUMBER:
         return None
-    return number if math.isfinite(number) else None
+    return number
+
+
+def _number_problem(value: Any) -> Optional[Phrase]:
+    """Why `value` is not a usable number, or None."""
+    if as_number(value) is not None:
+        return None
+    number = _raw_number(value)
+    if number is not None and not math.isnan(number):
+        return _says("number_range", max=f"{MAX_NUMBER:.0f}")
+    return _says("number")
 
 
 def _whole(value: Any) -> Optional[int]:
@@ -92,8 +123,9 @@ def _whole(value: Any) -> Optional[int]:
 
 
 def is_incomplete(field: Any, value: Any) -> bool:
-    """A required question without an answer. A grid needs every row."""
-    if _is_empty(value):
+    """A required question without an answer: nothing, or only spaces and
+    other invisible characters. A grid needs every row."""
+    if _is_empty(value) or (isinstance(value, str) and _BLANK.fullmatch(value)):
         return True
     if field.type in GRID_TYPES:
         config = read_config(field.type, field.config)
@@ -406,9 +438,9 @@ def _problem(field: FormField, value: Any, *, draft: bool) -> Optional[Phrase]:
         ok = point is not None and low <= point <= high
         return None if ok else _says("point", min=low, max=high)
     if type_ in ("number", "currency", "slider"):
+        if problem := _number_problem(value):
+            return problem
         number = as_number(value)
-        if number is None:
-            return _says("number")
         config = read_config(type_, field.config)
         if config is None or draft:
             return None
@@ -470,6 +502,10 @@ def validate_answer_values(
         field = by_id.get(key)
         if field is None or _is_empty(value):
             continue
+        try:
+            _walk(value)
+        except ValueError:  # NUL or a lone surrogate: the database can't hold it
+            raise AppError(422, "validation.bad_text") from None
         problem = _problem(field, value, draft=draft)
         if problem and problem.code == CUSTOM:
             raise AppError(

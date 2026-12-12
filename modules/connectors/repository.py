@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional, Sequence
 
 from sqlalchemy import func, select
@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from modules.forms.model import Form
+from modules.organisations.model import Organisation
 
 from .model import Connection, ConnectorLink
 
@@ -88,6 +89,7 @@ def get_link(db: Session, link_id: int) -> Optional[ConnectorLink]:
 
 def claim_due(
     db: Session, *, now: datetime, limit: int, hold: timedelta, organisation_id: Optional[int] = None,
+    today: Optional[date] = None,
 ) -> list[ConnectorLink]:
     """Takes up to `limit` links that are due, of enabled connections: pending
     ones, and ones left "sending" by a worker that died. They become
@@ -104,6 +106,13 @@ def claim_due(
         .limit(limit)
         .with_for_update(of=ConnectorLink, skip_locked=True)
     )
+    if today is not None:
+        # organisations whose subscription has ended aren't synced; their links
+        # stay pending and go out if the subscription is renewed
+        ended = select(Organisation.id).where(
+            Organisation.subscription_end.is_not(None), Organisation.subscription_end < today,
+        )
+        stmt = stmt.where(ConnectorLink.organisation_id.not_in(ended))
     if organisation_id is not None:
         stmt = stmt.where(ConnectorLink.organisation_id == organisation_id)
     rows = list(db.scalars(stmt))

@@ -21,7 +21,8 @@ from modules.submissions import service as subs_service
 from tests.conftest import employee_token, customer_token, make_form, make_submission, republish
 
 CREATOR = employee_token(id=1, permissions=["forms:create"])
-REVIEWER = employee_token(id=9, permissions=["submissions:read"])
+# reviews unit 1, where the responses below count (M5)
+REVIEWER = employee_token(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1])
 RESPONDENT = employee_token(id=2)
 
 
@@ -348,7 +349,7 @@ def graded(monkeypatch):
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
     monkeypatch.setattr(results_repo, "delete_values", lambda db, sid: None)
     monkeypatch.setattr(results_repo, "add_values", lambda db, rows: None)
-    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: None)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 1)
     return sub
 
 
@@ -408,7 +409,7 @@ def test_respondents_see_no_grading_before_results_are_revealed(client, graded):
 def test_regrading_by_hand_keeps_who_graded_an_unchanged_mark(client, graded):
     client.put("/submissions/500/grading", headers=REVIEWER, json={"questions": {"103": {"points": 2}}})
     first = dict(graded.grading["questions"]["103"])
-    other = employee_token(id=11, permissions=["submissions:read"])
+    other = employee_token(id=11, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1])
     client.put("/submissions/500/grading", headers=other, json={
         "questions": {"103": {"points": 2}, "101": {"comment": "Right"}},
     })
@@ -546,7 +547,7 @@ def test_an_unscored_or_unpublished_form_cant_be_regraded(client, monkeypatch):
 def test_a_regrade_keeps_scores_from_older_rules(db, monkeypatch):
     monkeypatch.setattr(results_repo, "delete_values", lambda db, sid: None)
     monkeypatch.setattr(results_repo, "add_values", lambda db, rows: None)
-    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: None)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 1)
     form = make_form()
     legacy = make_submission(form, status="submitted", answers={"101": "A"}, score=1.0, scores=None)
     assert subs_service.regrade_submission(db, legacy, update_score=True, keep_legacy=True) == "differs"
@@ -560,7 +561,7 @@ def test_a_regrade_keeps_scores_from_older_rules(db, monkeypatch):
 def test_a_regrade_keeps_what_graders_entered(db, monkeypatch):
     monkeypatch.setattr(results_repo, "delete_values", lambda db, sid: None)
     monkeypatch.setattr(results_repo, "add_values", lambda db, rows: None)
-    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: None)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 1)
     form = essay_exam()
     sub = make_submission(form, status="submitted", answers={"101": "A", "103": "essay"}, score=100.0,
                           scores={"total": 100.0}, grading={"questions": {"103": {"points": 3}}})

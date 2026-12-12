@@ -27,7 +27,8 @@ from modules.submissions.text_grading import MismatchPolicy, TextMark
 from tests.conftest import employee_token, make_form, make_submission, republish
 from tests.test_scoring import q
 
-REVIEWER = employee_token(id=9, permissions=["submissions:read"])
+# reviews unit 1, where the responses below count (M5)
+REVIEWER = employee_token(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1])
 RESPONDENT = employee_token(id=2)
 
 
@@ -331,7 +332,7 @@ def stubs(monkeypatch):
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
     monkeypatch.setattr(results_repo, "delete_values", lambda db, sid: None)
     monkeypatch.setattr(results_repo, "add_values", lambda db, rows: None)
-    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: None)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 1)
 
     def use(sub):
         monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: sub if sid == sub.id else None)

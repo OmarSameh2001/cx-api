@@ -3,6 +3,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from common.dto import Page
+from modules.auth.dto import EmployeePrincipal
 
 from . import service
 from .dto import AssignmentCreate, AssignmentRead, AssignmentUpdate
@@ -11,7 +12,7 @@ from .dto import AssignmentCreate, AssignmentRead, AssignmentUpdate
 def list_assignments(
     db: Session,
     *,
-    organisation_id: int,
+    actor: EmployeePrincipal,
     user_id: Optional[int],
     unit_id: Optional[int],
     assigned_by: Optional[int],
@@ -20,7 +21,7 @@ def list_assignments(
 ) -> Page[AssignmentRead]:
     items, total = service.list_assignments(
         db,
-        organisation_id=organisation_id,
+        actor=actor,
         user_id=user_id,
         unit_id=unit_id,
         assigned_by=assigned_by,
@@ -35,29 +36,20 @@ def list_assignments(
     )
 
 
-def get_assignment(db: Session, assignment_id: int, organisation_id: int) -> AssignmentRead:
-    return AssignmentRead.model_validate(
-        service.get_assignment(db, assignment_id, organisation_id)
-    )
+def get_assignment(db: Session, assignment_id: int, actor: EmployeePrincipal) -> AssignmentRead:
+    return AssignmentRead.model_validate(service.get_assignment(db, assignment_id, actor))
 
 
-def create_assignment(
-    db: Session, payload: AssignmentCreate, organisation_id: int, employee_id: int
-) -> AssignmentRead:
-    assignment = service.create_assignment(
-        db, payload=payload, organisation_id=organisation_id, employee_id=employee_id
-    )
-    return AssignmentRead.model_validate(assignment)
+def create_assignment(db: Session, payload: AssignmentCreate, actor: EmployeePrincipal) -> AssignmentRead:
+    return AssignmentRead.model_validate(service.create_assignment(db, payload=payload, actor=actor))
 
 
 def update_assignment(
-    db: Session, assignment_id: int, payload: AssignmentUpdate, organisation_id: int
+    db: Session, assignment_id: int, payload: AssignmentUpdate, actor: EmployeePrincipal
 ) -> AssignmentRead:
-    assignment = service.update_assignment(
-        db, assignment_id=assignment_id, payload=payload, organisation_id=organisation_id
-    )
+    assignment = service.update_assignment(db, assignment_id=assignment_id, payload=payload, actor=actor)
     return AssignmentRead.model_validate(assignment)
 
 
-def delete_assignment(db: Session, assignment_id: int, organisation_id: int) -> None:
-    service.delete_assignment(db, assignment_id=assignment_id, organisation_id=organisation_id)
+def delete_assignment(db: Session, assignment_id: int, actor: EmployeePrincipal) -> None:
+    service.delete_assignment(db, assignment_id=assignment_id, actor=actor)

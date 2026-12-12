@@ -2,12 +2,12 @@
 Every query is scoped to the importing organisation, except emails and
 usernames: they are sign-ins, unique across the platform."""
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from modules.customers import repository as customers_repository
 from modules.employees import repository as employees_repository
 from modules.employees.model import Employee
-from modules.roles.model import Role
+from modules.roles.model import Role, RolePermission
 from modules.units import repository as units_repository
 
 
@@ -16,7 +16,13 @@ def units(db: Session, organisation_id: int):
 
 
 def roles_by_name(db: Session, organisation_id: int) -> dict[str, Role]:
-    rows = db.execute(select(Role).where(Role.organisation_id == organisation_id)).scalars().all()
+    # with their permissions: an importer who isn't an admin gives only roles
+    # that hold nothing they don't
+    stmt = (
+        select(Role).where(Role.organisation_id == organisation_id)
+        .options(selectinload(Role.role_permissions).selectinload(RolePermission.permission))
+    )
+    rows = db.execute(stmt).scalars().all()
     return {r.name.strip().lower(): r for r in rows}
 
 

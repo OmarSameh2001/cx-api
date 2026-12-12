@@ -42,12 +42,14 @@ def test_who_lists_all_submissions_of_a_form(client, listing, who, sees_everyone
     "who, allowed",
     [
         (dict(id=9, is_admin=True), True),
-        (dict(id=9, permissions=["submissions:read"]), True),
+        # a reviewer of the unit it counts under; another unit's is missing (M5)
+        (dict(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1]), True),
+        (dict(id=9, permissions=["submissions:read"], unit_id=2, assigned_unit_ids=[2]), False),
         (dict(id=9, permissions=["forms:read"]), False),
     ],
 )
 def test_who_can_reveal_a_result(client, monkeypatch, who, allowed):
-    sub = make_submission(make_form(), status="submitted")
+    sub = make_submission(make_form(), status="submitted", subject_unit_id=1)
     monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: sub)
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
     res = client.post("/submissions/500/reveal", headers=employee_token(**who))

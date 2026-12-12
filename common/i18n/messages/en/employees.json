@@ -10,5 +10,7 @@
   "own_role": "You can't change your own role",
   "own_manager": "An employee can't be their own manager",
   "manager_loop": "That manager reports to this employee, so the reporting line would go round in a loop",
-  "in_use": "This employee has responses, assignments or forms, so they can't be deleted; deactivate them instead"
+  "in_use": "This employee has responses, assignments or forms, so they can't be deleted; deactivate them instead",
+  "role_stronger": "This role has permissions you don't hold, so only the organisation admin can give it",
+  "stronger_account": "This employee's role has permissions you don't hold, so only the organisation admin can change their account"
 }

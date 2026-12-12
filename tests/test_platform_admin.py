@@ -171,7 +171,10 @@ def test_org_admin_form_echoing_billing_fields_still_saves(client, orgs, db):
     assert ORGS[10].name == "Acme Two"
 
 
-def test_platform_admin_changes_billing_fields(client, orgs, db):
+def test_platform_admin_changes_billing_fields(client, orgs, db, monkeypatch):
+    from modules.subscriptions import repository as subscriptions_repository
+
+    monkeypatch.setattr(subscriptions_repository, "get_plan", lambda db, plan_id: object())
     res = client.patch("/organisations/20", json={"subscription_plan_id": 2}, headers=platform())
     assert res.status_code == 200
     assert ORGS[20].subscription_plan_id == 2

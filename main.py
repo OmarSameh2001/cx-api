@@ -9,7 +9,17 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import models  # noqa: F401  -- register all SQLAlchemy mappers
 from common.errors import http_exception_handler, validation_exception_handler
-from common.middleware import AuthenticationMiddleware, BodySizeLimitMiddleware, RequestContextMiddleware
+from common.middleware import (
+    AuthenticationMiddleware,
+    BodySizeLimitMiddleware,
+    CookieOriginMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
+import re
+from loguru import logger
+from common.services import captcha
+from config import AuthEnv, SSOEnv
 from db import engine
 from modules.assignments.route import router as assignments_router
 from modules.audit.route import router as audit_router
@@ -23,6 +33,7 @@ from modules.forms.route import router as forms_router
 from modules.jobs.route import router as jobs_router
 from modules.notifications.route import router as notifications_router
 from modules.organisations.route import router as organisations_router
+from modules.subscriptions.route import router as subscriptions_router
 from modules.retention.route import router as retention_router
 from modules.slack.route import router as slack_router
 from modules.public_api.route import router as public_router
@@ -37,24 +48,41 @@ from modules.connectors.route import router as connectors_router
 from modules.kiosks.route import public_router as kiosk_public_router, router as kiosks_router
 from modules.ai.route import router as ai_router
 from modules.sso.route import PUBLIC_PATTERNS as SSO_PUBLIC_PATTERNS, router as sso_router
+from modules.passwords.route import PUBLIC_PATTERNS as PASSWORD_PUBLIC_PATTERNS, router as passwords_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with engine.connect() as conn:
         conn.execute(text("SELECT 1"))
+    if AuthEnv.IS_PRODUCTION and not captcha.is_enabled():
+        # forms that ask for a CAPTCHA go without one when no provider is set up
+        logger.warning(
+            "CAPTCHA is off in production (CAPTCHA_PROVIDER, CAPTCHA_SITE_KEY, CAPTCHA_SECRET_KEY): "
+            "public forms set to require it are not protected"
+        )
     yield
 
 
-app = FastAPI(title="cx-api", lifespan=lifespan)
+# the interactive docs and the schema list every route: dev only
+_docs = {} if not AuthEnv.IS_PRODUCTION else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+app = FastAPI(title="cx-api", lifespan=lifespan, **_docs)
 # every error in the caller's language, with a stable code (common/i18n)
 app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
+APP_ORIGINS = ["http://localhost:3000", "https://cx-front-azure.vercel.app"]
+# cookie sessions: a state-changing request must come from the app's own origin
+# (inside CORS, so its refusal still carries CORS headers)
+app.add_middleware(
+    CookieOriginMiddleware,
+    app_origins=[*APP_ORIGINS, SSOEnv.SSO_APP_URL],
+    skip_patterns=[re.compile(p) for p in SSO_PUBLIC_PATTERNS],
+)
 app.add_middleware(
     AuthenticationMiddleware,
     public_prefixes=["/public/", "/internal/"],
-    public_patterns=SSO_PUBLIC_PATTERNS,
+    public_patterns=[*SSO_PUBLIC_PATTERNS, *PASSWORD_PUBLIC_PATTERNS],
 )
 # answers are small; cap what respondents can send (inside CORS so a 413 still
 # carries CORS headers the browser can read)
@@ -63,7 +91,6 @@ app.add_middleware(
     max_bytes=256 * 1024,
     path_prefixes=["/public/", "/submissions"],
 )
-APP_ORIGINS = ["http://localhost:3000", "https://cx-front-azure.vercel.app"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=APP_ORIGINS,
@@ -77,9 +104,11 @@ app.add_middleware(
 app.add_middleware(CustomDomainCorsMiddleware, app_origins=APP_ORIGINS)
 # outermost: every request, refused ones included, gets a correlation ID
 app.add_middleware(RequestContextMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(auth_router)
 app.include_router(sso_router)
+app.include_router(passwords_router)
 app.include_router(imports_router)
 app.include_router(employees_router)
 app.include_router(forms_router)
@@ -88,6 +117,7 @@ app.include_router(results_router)
 app.include_router(assignments_router)
 app.include_router(roles_router)
 app.include_router(organisations_router)
+app.include_router(subscriptions_router)
 app.include_router(units_router)
 app.include_router(lookup_lists_router)
 app.include_router(custom_domains_router)

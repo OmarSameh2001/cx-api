@@ -121,6 +121,33 @@ TEMPLATES: dict[str, dict[str, Text]] = {
             "لم يعد بإمكان حساب {provider} تسجيل الدخول إلى حسابك. إذا لم تكن أنت من قام بذلك، فغيّر كلمة المرور.",
         ),
     },
+    # password reset and change (modules/passwords); {minutes} is how long the link works
+    "password.reset": {
+        "en": Text(
+            "Reset your password",
+            "Hello {name},\n\nWe received a request to reset your password. Use the link below to choose a new one. "
+            "It works once and expires in {minutes} minutes. If you didn't ask for this, ignore this email: "
+            "your password stays as it is.",
+        ),
+        "ar": Text(
+            "إعادة تعيين كلمة المرور",
+            "مرحبًا {name}،\n\nوصلنا طلب لإعادة تعيين كلمة المرور. استخدم الرابط أدناه لاختيار كلمة مرور جديدة. "
+            "يعمل الرابط مرة واحدة وتنتهي صلاحيته خلال {minutes} دقيقة. إذا لم تطلب ذلك فتجاهل هذه الرسالة، "
+            "وستبقى كلمة مرورك كما هي.",
+        ),
+    },
+    "password.changed": {
+        "en": Text(
+            "Your password was changed",
+            "Hello {name},\n\nThe password of your account was just changed and you were signed out of your other "
+            "devices. If this wasn't you, reset your password now and tell your administrator.",
+        ),
+        "ar": Text(
+            "تم تغيير كلمة المرور",
+            "مرحبًا {name}،\n\nتم تغيير كلمة مرور حسابك للتو وتم تسجيل خروجك من أجهزتك الأخرى. "
+            "إذا لم تكن أنت من فعل ذلك، فأعد تعيين كلمة المرور الآن وأبلغ مسؤولك.",
+        ),
+    },
     "task.overdue": {
         "en": Text("Overdue: {task}", "{task} was due {due} and is not done yet."),
         "ar": Text("متأخرة: {task}", "كان موعد المهمة {task} في {due} ولم تُنجز بعد."),

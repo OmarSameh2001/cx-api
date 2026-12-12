@@ -3,6 +3,8 @@ from typing import Annotated, Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from modules.subscriptions.dto import PlanSummary, SubscriptionStatus
+
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 
 
@@ -56,6 +58,7 @@ class OrganisationSummary(BaseModel):
     industry: Optional[str]
     subscription_end: Optional[date]
     subscription_plan_id: Optional[int]
+    subscription: Optional[SubscriptionStatus] = None
 
 
 class OrganisationRead(BaseModel):
@@ -71,6 +74,9 @@ class OrganisationRead(BaseModel):
     contact_info: Optional[str]
     subscription_end: Optional[date]
     subscription_plan_id: Optional[int]
+    # the plan's name and benefits, and where the subscription stands
+    subscription_plan: Optional[PlanSummary] = None
+    subscription: Optional[SubscriptionStatus] = None
     branding: dict[str, Any] = {}
 
     @field_validator("branding", mode="before")

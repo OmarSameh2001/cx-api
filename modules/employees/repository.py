@@ -118,11 +118,13 @@ def list_employees(
     limit: int = 100,
     offset: int = 0,
 ) -> list[Employee]:
+    """`unit_ids`: only employees of these units (none: nobody); None: the
+    whole organisation (the service passes it for admins only)."""
     stmt = select(Employee).where(Employee.organisation_id == organisation_id)
-    if unit_ids:
+    if unit_ids is not None:
+        if not unit_ids:
+            return []
         stmt = stmt.where(Employee.unit_id.in_(unit_ids))
-    else:
-        return []
     stmt = (
         stmt.options(joinedload(Employee.role), joinedload(Employee.unit), joinedload(Employee.manager))
         .order_by(Employee.last_name, Employee.first_name)
@@ -139,10 +141,10 @@ def count_employees(
     unit_ids: list[int] | None = None,
 ) -> int:
     stmt = select(func.count()).select_from(Employee).where(Employee.organisation_id == organisation_id)
-    if unit_ids:
+    if unit_ids is not None:
+        if not unit_ids:
+            return 0
         stmt = stmt.where(Employee.unit_id.in_(unit_ids))
-    else:
-        return 0
     return db.execute(stmt).scalar_one()
 
 

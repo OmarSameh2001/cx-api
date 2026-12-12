@@ -1,11 +1,67 @@
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import any_, event, func, literal, select
 from sqlalchemy.orm import Session
 
 from config import AuthEnv
 from modules.employees.model import Employee
+from modules.organisations.model import Organisation
 from modules.roles.model import Permission, Role, RolePermission
+
+
+@event.listens_for(Employee.is_active, "set")
+def _deactivation_ends_sessions(target, value, oldvalue, initiator) -> None:
+    """Deactivating an employee ends every session they have, wherever it is
+    done, so reactivating them later doesn't revive old refresh tokens."""
+    if value is False:
+        target.refresh_tokens = []
+
+
+def session_state(db: Session, employee_id: int, jti: str) -> Optional[dict]:
+    """What an access token must still match, in one query: the employee's
+    live flags, whether the token's session (its jti) is still open, and the
+    permissions of their role as they are now. None if there is no such
+    employee."""
+    stmt = session_statement(employee_id, jti)
+    row = db.execute(stmt).first()
+    if row is None:
+        return None
+    return {
+        "is_active": row.is_active,
+        "organisation_id": row.organisation_id,
+        "role_id": row.role_id,
+        "unit_id": row.unit_id,
+        "is_platform_admin": bool(row.is_platform_admin),
+        "session_open": bool(row.session_open),
+        "is_admin": bool(row.is_system),
+        # the organisation's last day (None: no end), read in the same query
+        "subscription_end": row.subscription_end,
+        "permissions": [p for p in (row.permissions or []) if p is not None],
+    }
+
+
+def session_statement(employee_id: int, jti: str):
+    perm = Permission.resource + ":" + Permission.action
+    return (
+        select(
+            Employee.is_active,
+            Employee.organisation_id,
+            Employee.role_id,
+            Employee.unit_id,
+            Employee.is_platform_admin,
+            (literal(jti) == any_(Employee.refresh_tokens)).label("session_open"),
+            Role.is_system,
+            Organisation.subscription_end,
+            func.array_agg(perm).label("permissions"),
+        )
+        .select_from(Employee)
+        .outerjoin(Role, Role.id == Employee.role_id)
+        .outerjoin(Organisation, Organisation.id == Employee.organisation_id)
+        .outerjoin(RolePermission, RolePermission.role_id == Role.id)
+        .outerjoin(Permission, Permission.id == RolePermission.permission_id)
+        .where(Employee.id == employee_id)
+        .group_by(Employee.id, Role.id, Organisation.id)
+    )
 
 
 def get_employee_by_email(db: Session, email: str) -> Optional[Employee]:

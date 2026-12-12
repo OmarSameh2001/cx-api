@@ -20,5 +20,6 @@
   "kind_not_allowed": "This kind of file can't be uploaded here",
   "no_variant": "File has no {variant} version",
   "form_media_denied": "Only people who edit forms can upload form pictures",
-  "form_media_invalid": "Picture {file_id} can't be used in this form; upload it again"
+  "form_media_invalid": "Picture {file_id} can't be used in this form; upload it again",
+  "content_mismatch": "The file's content doesn't match its type"
 }

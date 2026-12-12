@@ -315,9 +315,12 @@ def test_a_response_lists_its_questions_and_sections_in_that_order(client, monke
     form.fields.reverse()
     republish(form)
     sub = make_submission(form, status="submitted", submitted_at=NOW, answers={"101": "A"}, score=50.0,
-                          scores={"scored": True, "total": 50.0, "sections": [{"id": 2, "score": 1, "weight": 1}]})
+                          scores={"scored": True, "total": 50.0, "sections": [{"id": 2, "score": 1, "weight": 1}]},
+                          subject_unit_id=1)
     monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: sub)
-    body = client.get("/submissions/500/detail", headers=employee_token(id=9, permissions=["submissions:read"])).json()
+    # a reviewer of unit 1, where it counts (M5)
+    reviewer = employee_token(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1])
+    body = client.get("/submissions/500/detail", headers=reviewer).json()
     assert [f["id"] for f in body["fields"]] == [101, 102]
     assert body["sections"] == [{"id": 1, "title": "Basics"}, {"id": 2, "title": "More"}]
     # the owner, before results are revealed, gets neither

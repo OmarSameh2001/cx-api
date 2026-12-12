@@ -14,6 +14,7 @@ def list_employees(
     assigned_unit_ids: list[int],
     limit: int,
     offset: int,
+    whole_organisation: bool = False,
 ) -> Page[EmployeeSummary]:
     items, total = service.list_employees(
         db,
@@ -21,6 +22,7 @@ def list_employees(
         assigned_unit_ids=assigned_unit_ids,
         limit=limit,
         offset=offset,
+        whole_organisation=whole_organisation,
     )
     summaries: list[EmployeeSummary] = []
     for e in items:

@@ -23,7 +23,7 @@ def list_units(
     # e.g. "branch": only units of that type
     type: Optional[str] = Query(default=None, max_length=64),
     limit: int = Query(default=200, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):

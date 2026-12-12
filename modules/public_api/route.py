@@ -1,5 +1,6 @@
 from typing import Optional
 
+from common.dto import CleanStr
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
@@ -133,7 +134,7 @@ def public_lookup_options(
     token: str,
     field_id: int,
     request: Request,
-    search: str = Query(default="", max_length=100),
+    search: CleanStr = Query(default="", max_length=100),
     country: Optional[str] = Query(default=None, min_length=2, max_length=2),
     # instead of searching: the labels of these codes (an answer already given)
     codes: Optional[list[str]] = Query(default=None, max_length=50),

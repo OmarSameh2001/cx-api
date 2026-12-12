@@ -95,7 +95,7 @@ def list_files(
     attached_type: Optional[Literal["submission", "organisation"]] = Query(default=None),
     attached_id: Optional[int] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):

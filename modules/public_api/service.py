@@ -5,6 +5,7 @@ from typing import Any, Optional
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from common.dto import is_clean_text
 from common.errors import AppError
 from common.services import captcha
 from config import FormsEnv
@@ -59,6 +60,8 @@ def _now() -> datetime:
 def _get_form_for_public(db: Session, token: str) -> PublishedForm:
     """The form behind a public link, as its current version: respondents
     always answer what was last published, never the draft."""
+    if not is_clean_text(token):
+        raise AppError(404, "forms.not_found")
     form = forms_repository.get_form_by_token(db, token)
     if form is None:
         raise AppError(404, "forms.not_found")
@@ -69,6 +72,13 @@ def _get_form_for_public(db: Session, token: str) -> PublishedForm:
 
     custom_domains.ensure_form_on_its_domain(db, request_context.current().origin, form.organisation_id)
     if form.is_archived or not form.is_active:
+        raise AppError(409, "public_forms.closed")
+    # an ended subscription closes every public link, customer link and kiosk
+    # (they all come through here); respondents are told only that the form
+    # isn't taking responses
+    from modules.subscriptions import service as subscriptions
+
+    if not subscriptions.organisation_is_active(db, form.organisation_id):
         raise AppError(409, "public_forms.closed")
     if form.type != "questionnaire":
         raise AppError(403, "public_forms.no_public_link")
@@ -484,9 +494,13 @@ def save_draft(
     _ensure_resume_allowed(form)
     behaviour.ensure_taking_responses(form, prefix="public_forms", responses=submissions_service.response_count(db, form))
     _check_captcha(form, payload.captcha_token, ip)
+    anonymous = behaviour.is_anonymous(form)
+    # the same rule as a direct submit: without a device id, a form that limits
+    # responses per person could be filled with drafts
+    if anonymous and behaviour.max_attempts(form) is not None and not payload.device_id:
+        raise AppError(422, "public_forms.device_required")
     prefill = submissions_service.prefilled(form, form, payload.prefill, code="public_forms.prefill_invalid")
     answers = _draft_answers(form, payload.answers)
-    anonymous = behaviour.is_anonymous(form)
     invited = None if anonymous else assignments.invited_customer(db, form, payload.invite)
     about = subjects.from_link(db, form, prefill)
 
@@ -605,6 +619,9 @@ def start_upload(db: Session, *, token: str, payload):
     from modules.files import controller as files_controller
 
     form = _get_form_for_public(db, token)
+    behaviour.ensure_taking_responses(
+        form, prefix="public_forms", grace=GRACE, responses=submissions_service.response_count(db, form),
+    )
     return files_controller.start_public_upload(db, form.id, payload)
 
 

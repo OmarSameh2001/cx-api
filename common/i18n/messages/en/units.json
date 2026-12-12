@@ -7,5 +7,6 @@
   "in_use": "This unit is still in use (employees, assignments, sub-units or responses about it); move them first, or deactivate it",
   "head_not_found": "Unit head not found in this organisation",
   "external_id_in_use": "External ID already in use by another unit",
-  "type_unknown": "type must be one of {types}"
+  "type_unknown": "type must be one of {types}",
+  "move_outside_scope": "You can only move one of your units, and only under one of your units"
 }

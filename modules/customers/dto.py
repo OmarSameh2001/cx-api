@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from common.dto import CleanModel
+from pydantic import ConfigDict, EmailStr, Field, field_validator
 
 
 def _blank_is_none(v):
@@ -11,7 +12,7 @@ def _blank_is_none(v):
     return v
 
 
-class CustomerCreate(BaseModel):
+class CustomerCreate(CleanModel):
     model_config = ConfigDict(extra="forbid")
     first_name: str = Field(min_length=1, max_length=120)
     last_name: str = Field(min_length=1, max_length=120)
@@ -24,7 +25,7 @@ class CustomerCreate(BaseModel):
     _blank = field_validator("phone", "external_id")(classmethod(lambda cls, v: _blank_is_none(v)))
 
 
-class CustomerUpdate(BaseModel):
+class CustomerUpdate(CleanModel):
     model_config = ConfigDict(extra="forbid")
     first_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     last_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
@@ -35,7 +36,7 @@ class CustomerUpdate(BaseModel):
     _blank = field_validator("phone", "external_id")(classmethod(lambda cls, v: _blank_is_none(v)))
 
 
-class CustomerSummary(BaseModel):
+class CustomerSummary(CleanModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     first_name: str

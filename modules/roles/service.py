@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from common.errors import AppError
 
 from modules.audit import service as audit
+from modules.auth.dto import EmployeePrincipal
 
 from . import repository
 from .dto import PermissionCreate, RoleCreate, RoleUpdate
@@ -26,15 +27,53 @@ def _ensure_permission(db: Session, permission_id: int) -> Permission:
     return permission
 
 
-def _ensure_permissions_exist(db: Session, permission_ids: list[int]) -> None:
+def _ensure_permissions_exist(db: Session, permission_ids: list[int]) -> list[Permission]:
     unique_ids = list(dict.fromkeys(permission_ids))
     if not unique_ids:
-        return
+        return []
     found = repository.list_permissions_by_ids(db, unique_ids)
     found_ids = {p.id for p in found}
     missing = [pid for pid in unique_ids if pid not in found_ids]
     if missing:
         raise AppError(404, "roles.permissions_not_found", missing=missing)
+    return found
+
+
+def is_org_admin(actor: EmployeePrincipal) -> bool:
+    """The organisation admin (the system role) or a platform admin: they
+    may hand out any permission."""
+    return actor.is_admin or actor.is_platform_admin
+
+
+def permission_keys(role: Role) -> set[str]:
+    """The role's permissions as "resource:action" names, as tokens carry them."""
+    return {f"{rp.permission.resource}:{rp.permission.action}" for rp in role.role_permissions}
+
+
+def holds_all(actor: EmployeePrincipal, keys: set[str]) -> bool:
+    """The actor holds every one of these permissions (an admin holds all).
+    Someone who isn't an admin can only hand out, or act on people with,
+    what they hold themselves."""
+    return is_org_admin(actor) or set(keys) <= set(actor.permissions or [])
+
+
+def _ensure_may_grant(actor: EmployeePrincipal, permissions: list[Permission]) -> None:
+    if not holds_all(actor, {f"{p.resource}:{p.action}" for p in permissions}):
+        raise AppError(403, "roles.grant_not_held")
+
+
+def _ensure_may_change_permissions(role: Role, actor: EmployeePrincipal) -> None:
+    """Who isn't an admin changes the permissions of a role that holds
+    nothing they don't, and never of their own role: their permissions come
+    from it, so they would be widening their own (a token issued before a
+    cut still carries the old ones)."""
+    _ensure_permissions_editable(role)
+    if is_org_admin(actor):
+        return
+    if role.id == actor.role_id:
+        raise AppError(403, "roles.own_role_locked")
+    if not holds_all(actor, permission_keys(role)):
+        raise AppError(403, "roles.stronger_role")
 
 
 def _ensure_permissions_editable(role: Role) -> None:
@@ -87,12 +126,13 @@ def list_roles(
 
 
 def create_role(
-    db: Session, *, payload: RoleCreate, organisation_id: int, employee_id: int
+    db: Session, *, payload: RoleCreate, actor: EmployeePrincipal
 ) -> Role:
+    organisation_id, employee_id = actor.organisation_id, actor.id
     if repository.get_role_by_name(db, payload.name, organisation_id) is not None:
         raise AppError(409, "roles.name_taken")
     if payload.permission_ids:
-        _ensure_permissions_exist(db, payload.permission_ids)
+        _ensure_may_grant(actor, _ensure_permissions_exist(db, payload.permission_ids))
     role = repository.create_role(
         db, name=payload.name, is_system=False, organisation_id=organisation_id
     )
@@ -146,12 +186,12 @@ def replace_role_permissions(
     *,
     role_id: int,
     permission_ids: list[int],
-    organisation_id: int,
-    employee_id: int,
+    actor: EmployeePrincipal,
 ) -> Role:
+    organisation_id, employee_id = actor.organisation_id, actor.id
     role = _ensure_role(db, role_id, organisation_id)
-    _ensure_permissions_editable(role)
-    _ensure_permissions_exist(db, permission_ids)
+    _ensure_may_change_permissions(role, actor)
+    _ensure_may_grant(actor, _ensure_permissions_exist(db, permission_ids))
     before = _current_permission_ids(role)
     repository.replace_role_permissions(
         db, role, permission_ids=permission_ids, updated_by=employee_id
@@ -166,12 +206,12 @@ def add_role_permissions(
     *,
     role_id: int,
     permission_ids: list[int],
-    organisation_id: int,
-    employee_id: int,
+    actor: EmployeePrincipal,
 ) -> Role:
+    organisation_id, employee_id = actor.organisation_id, actor.id
     role = _ensure_role(db, role_id, organisation_id)
-    _ensure_permissions_editable(role)
-    _ensure_permissions_exist(db, permission_ids)
+    _ensure_may_change_permissions(role, actor)
+    _ensure_may_grant(actor, _ensure_permissions_exist(db, permission_ids))
     before = _current_permission_ids(role)
     repository.add_role_permissions(
         db, role, permission_ids=permission_ids, updated_by=employee_id
@@ -182,10 +222,11 @@ def add_role_permissions(
 
 
 def remove_role_permission(
-    db: Session, *, role_id: int, permission_id: int, organisation_id: int
+    db: Session, *, role_id: int, permission_id: int, actor: EmployeePrincipal
 ) -> None:
+    organisation_id = actor.organisation_id
     role = _ensure_role(db, role_id, organisation_id)
-    _ensure_permissions_editable(role)
+    _ensure_may_change_permissions(role, actor)
     _ensure_permission(db, permission_id)
     before = _current_permission_ids(role)
     if repository.remove_role_permission(db, role_id, permission_id):

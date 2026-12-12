@@ -31,5 +31,6 @@
   "json_invalid": "The request body is not valid JSON",
   "extra_forbidden": "This field is not allowed",
   "value_error": "Is not valid",
-  "email": "Should be a valid email address"
+  "email": "Should be a valid email address",
+  "bad_text": "Text can't contain null or invalid characters"
 }

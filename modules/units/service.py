@@ -80,7 +80,23 @@ def create_unit(db: Session, *, payload: UnitCreate, organisation_id: int) -> Un
     return repository.get_unit(db, unit.id)
 
 
-def update_unit(db: Session, unit_id: int, organisation_id: int, *, payload: UnitUpdate) -> Unit:
+def _ensure_may_move(unit: Unit, new_parent_id: Optional[int], actor: Optional[EmployeePrincipal]) -> None:
+    """Who isn't an admin moves only a unit of theirs, and only under one of
+    theirs: what someone sees is their unit and everything under it, so
+    moving another unit under theirs would widen it."""
+    if actor is None or actor.is_admin or actor.is_platform_admin:
+        return
+    if new_parent_id == unit.parent_unit_id:
+        return
+    mine = set(actor.assigned_unit_ids or [])
+    if unit.id not in mine or (new_parent_id is not None and new_parent_id not in mine):
+        raise AppError(403, "units.move_outside_scope")
+
+
+def update_unit(
+    db: Session, unit_id: int, organisation_id: int, *, payload: UnitUpdate,
+    actor: Optional[EmployeePrincipal] = None,
+) -> Unit:
     unit = _ensure_unit(db, unit_id, organisation_id)
     data = payload.model_dump(exclude_unset=True)
     if not data:
@@ -99,6 +115,8 @@ def update_unit(db: Session, unit_id: int, organisation_id: int, *, payload: Uni
             raise AppError(400, "units.own_parent")
         if data["parent_unit_id"] in repository.get_descendant_unit_ids(db, unit_id):
             raise AppError(400, "units.under_own_child")
+    if "parent_unit_id" in data:
+        _ensure_may_move(unit, data["parent_unit_id"], actor)
     before = audit.snapshot(unit)
     repository.update_unit(db, unit, data=data)
     audit.record_changes(db, unit, before)

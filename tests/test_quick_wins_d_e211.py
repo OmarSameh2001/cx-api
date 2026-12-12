@@ -23,7 +23,8 @@ from modules.submissions import repository as subs_repo
 from modules.submissions import service as subs_service
 from tests.conftest import employee_token, make_form, make_submission, republish
 
-REVIEWER = employee_token(id=9, permissions=["submissions:read"])
+# reviews unit 1, where the responses below count (M5)
+REVIEWER = employee_token(id=9, permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1])
 RESPONDENT = employee_token(id=2)
 ADMIN = employee_token(id=1, organisation_id=10, is_admin=True, permissions=["customers:read"])
 
@@ -126,7 +127,7 @@ def pile(monkeypatch):
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
     monkeypatch.setattr(results_repo, "delete_values", lambda db, sid: None)
     monkeypatch.setattr(results_repo, "add_values", lambda db, rows: None)
-    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: None)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 1)
     return subs
 
 

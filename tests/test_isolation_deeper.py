@@ -53,6 +53,24 @@ def test_unit_lookup_is_limited_to_the_callers_organisation(client, monkeypatch)
     assert seen.get("organisation_id") == 10
 
 
+def test_assignable_units_are_the_callers_own_unit_tree_even_for_admins(client, monkeypatch):
+    # the employee dialog offers only units create/update_employee accept
+    seen = {}
+    monkeypatch.setattr(lookup_route, "search_units", lambda db, **kw: seen.update(kw) or [])
+    res = client.get("/lookups/units?scope=assignable",
+                     headers=employee_token(organisation_id=10, is_admin=True, assigned_unit_ids=[3, 4]))
+    assert res.status_code == 200
+    assert seen["allowed_ids"] == [3, 4] and seen["organisation_id"] == 10
+    # an admin's ordinary lookup still sees every unit of the organisation
+    client.get("/lookups/units", headers=employee_token(organisation_id=10, is_admin=True, assigned_unit_ids=[3, 4]))
+    assert seen["allowed_ids"] is None and seen["organisation_id"] == 10
+    # nobody's own units: nothing to offer
+    client.get("/lookups/units?scope=assignable", headers=employee_token(organisation_id=10, assigned_unit_ids=[]))
+    assert seen["allowed_ids"] == []
+    res = client.get("/lookups/units?scope=everything", headers=employee_token(organisation_id=10))
+    assert res.status_code == 422
+
+
 def test_admin_cannot_move_own_employee_into_another_organisations_unit(client, db, monkeypatch):
     from modules.employees import repository as employees_repo
 

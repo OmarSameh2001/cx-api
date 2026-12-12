@@ -1,10 +1,11 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional, Sequence
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from modules.employees.model import Employee
+from modules.organisations.model import Organisation
 
 from .model import Notification, NotificationDelivery
 
@@ -70,6 +71,25 @@ def mark_unread(db: Session, *, recipient_id: int, notification_id: int) -> int:
 
 
 # --- deliveries -------------------------------------------------------------------
+
+
+def skip_due_of_ended_subscriptions(db: Session, *, today) -> int:
+    """Marks pending deliveries of organisations whose subscription has ended
+    as skipped, so nothing is sent for them (and nothing piles up to go out
+    in a burst if they renew). Returns how many."""
+    ended = select(Organisation.id).where(
+        Organisation.subscription_end.is_not(None), Organisation.subscription_end < today,
+    )
+    result = db.execute(
+        update(NotificationDelivery)
+        .where(
+            NotificationDelivery.status == "pending",
+            NotificationDelivery.organisation_id.in_(ended),
+        )
+        .values(status="skipped", last_error="subscription_expired")
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount or 0
 
 
 def claim_due(db: Session, *, now: datetime, limit: int, hold: timedelta) -> list[NotificationDelivery]:

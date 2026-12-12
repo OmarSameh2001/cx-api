@@ -2,6 +2,7 @@ import os
 from typing import Literal, cast
 
 from dotenv import load_dotenv
+from loguru import logger
 
 load_dotenv()
 
@@ -34,3 +35,34 @@ COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN") or None
 # header (the API is reached directly), so nobody can pick their own IP to
 # get round the per-IP limits.
 TRUSTED_PROXY_COUNT = max(0, int(os.getenv("TRUSTED_PROXY_COUNT", "1")))
+
+# Production is where the login cookies must be Secure (COOKIE_SECURE=true).
+IS_PRODUCTION = COOKIE_SECURE
+
+DEFAULT_JWT_SECRET = "dev-insecure-change-me"
+MIN_SECRET_BYTES = 32
+
+
+def secret_problems() -> list[str]:
+    """Why the signing secrets can't be trusted (empty when they can)."""
+    problems = []
+    if JWT_SECRET == DEFAULT_JWT_SECRET:
+        problems.append("JWT_SECRET is not set (the built-in default lets anyone forge a login)")
+    if len(JWT_SECRET.encode()) < MIN_SECRET_BYTES:
+        problems.append(f"JWT_SECRET is shorter than {MIN_SECRET_BYTES} bytes")
+    if "JWT_REFRESH_SECRET" in os.environ and len(JWT_REFRESH_SECRET.encode()) < MIN_SECRET_BYTES:
+        problems.append(f"JWT_REFRESH_SECRET is shorter than {MIN_SECRET_BYTES} bytes")
+    return problems
+
+
+def check_secrets() -> None:
+    """Production refuses to start with a weak secret; dev only warns."""
+    problems = secret_problems()
+    if not problems:
+        return
+    if IS_PRODUCTION:
+        raise RuntimeError("Refusing to start in production: " + "; ".join(problems))
+    logger.warning("INSECURE DEV SETTINGS (production would refuse to start): {}", "; ".join(problems))
+
+
+check_secrets()

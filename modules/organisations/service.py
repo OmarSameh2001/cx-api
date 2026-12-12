@@ -8,6 +8,7 @@ from common.errors import AppError
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.roles import service as roles_service
+from modules.subscriptions import service as subscriptions
 
 from . import repository
 from .dto import OrganisationBranding, OrganisationCreate, OrganisationUpdate, RespondentBrand
@@ -52,6 +53,7 @@ def create_organisation(db: Session, *, payload: OrganisationCreate) -> Organisa
         existing = repository.get_organisation_by_external_id(db, payload.external_id)
         if existing:
             raise AppError(409, "employees.external_id_in_use")
+    subscriptions.ensure_plan_exists(db, payload.subscription_plan_id)
     org = repository.create_organisation(
         db,
         name=payload.name,
@@ -85,6 +87,10 @@ def update_organisation(
             raise AppError(403, "organisations.platform_fields", changed=', '.join(changed))
         for f in PLATFORM_ONLY_FIELDS:
             data.pop(f, None)
+    if data.get("name") is None:
+        data.pop("name", None)  # an explicit null can't blank the name
+    if data.get("subscription_plan_id") is not None:
+        subscriptions.ensure_plan_exists(db, data["subscription_plan_id"])
     if "branding" in data:
         # only the colours set; null or {} goes back to the app's own
         data["branding"] = {k: v for k, v in (data["branding"] or {}).items() if v}

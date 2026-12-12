@@ -55,7 +55,7 @@ def update_unit(
     payload: UnitUpdate,
 ) -> UnitRead:
     org = service.resolve_organisation(viewer, organisation_id)
-    return _read(service.update_unit(db, unit_id, org, payload=payload))
+    return _read(service.update_unit(db, unit_id, org, payload=payload, actor=viewer))
 
 
 def delete_unit(

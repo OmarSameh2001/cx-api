@@ -72,8 +72,9 @@ def set_session_cookies(response: Response, access: str, refresh: str) -> None:
     _set_access_cookie(response, access)
 
 
-def employee_info(employee, claims: dict) -> EmployeeInfo:
+def employee_info(employee, claims: dict, subscription=None) -> EmployeeInfo:
     return EmployeeInfo(
+        subscription=subscription,
         id=employee.id,
         organisation_id=employee.organisation_id,
         first_name=employee.first_name,
@@ -101,14 +102,21 @@ def employee_login(
         db, email=payload.email, password=payload.password, user_agent=user_agent, ip=ip
     )
     set_session_cookies(response, access, refresh)
-    return EmployeeLoginResponse(user=employee_info(employee, claims))
+    return EmployeeLoginResponse(user=employee_info(employee, claims, _subscription(db, employee)))
+
+
+def _subscription(db: Session, employee):
+    from modules.subscriptions import policy
+    from modules.subscriptions.repository import subscription_end_of
+
+    return policy.status_of(subscription_end_of(db, employee.organisation_id))
 
 
 def session(db: Session, principal: EmployeePrincipal) -> EmployeeLoginResponse:
     """The signed-in employee, read fresh (after signing in with Google or
     Microsoft, the frontend has nothing else to go on)."""
     employee, claims = service.current_session(db, employee_id=principal.id)
-    return EmployeeLoginResponse(user=employee_info(employee, claims))
+    return EmployeeLoginResponse(user=employee_info(employee, claims, _subscription(db, employee)))
 
 
 def update_preferences(db: Session, principal: EmployeePrincipal, payload: PreferencesUpdate) -> Preferences:

@@ -141,7 +141,8 @@ def test_a_request_id_that_isnt_a_uuid_is_replaced(client, role):
 
 
 def test_permission_changes_list_the_keys_added_and_removed(client, db, role):
-    res = client.put("/roles/1/permissions", json={"permission_ids": [5, 7]}, headers=role_admin())
+    # the admin: role 1 holds permissions role_admin() doesn't (they'd be refused)
+    res = client.put("/roles/1/permissions", json={"permission_ids": [5, 7]}, headers=role_admin(is_admin=True))
     assert res.status_code == 200, res.text
     [event] = events(db, "role.permissions_changed")
     assert event.changes == {"permissions": {"added": ["roles:update"], "removed": ["forms:delete"]}}

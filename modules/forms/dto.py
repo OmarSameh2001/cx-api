@@ -3,6 +3,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
 
+from common.dto import CleanModel
 from pydantic import (
     BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator,
 )
@@ -84,7 +85,7 @@ SectionTarget = Union[int, Literal["end"]]
 # Stored without its defaults; every read fills them in (config_with_defaults).
 
 
-class MediaRef(BaseModel):
+class MediaRef(CleanModel):
     """An image uploaded for the form (files purpose `form_media`). Readers
     get its link from the form's `media` map, keyed by file id."""
     model_config = ConfigDict(extra="forbid")
@@ -102,7 +103,7 @@ def _distinct(values: list[str], what: str) -> list[str]:
     return values
 
 
-class NoConfig(BaseModel):
+class NoConfig(CleanModel):
     """Every question type's config: an optional image shown with the
     question (T2.1.14)."""
     model_config = ConfigDict(extra="forbid")
@@ -152,7 +153,7 @@ def compile_pattern(pattern: str):
         raise ValueError("the pattern isn't a valid regular expression") from None
 
 
-class _Validation(BaseModel):
+class _Validation(CleanModel):
     model_config = ConfigDict(extra="forbid")
     # shown to a respondent whose answer fails the rule; None: the standard text
     message: ValidationMessage = None
@@ -240,7 +241,7 @@ class ChoiceConfig(NoConfig):
     shuffle_options: bool = False
 
 
-class _Selection(BaseModel):
+class _Selection(CleanModel):
     """How many options a several-answer question takes (T2.10.3); the same
     number for both means exactly that many."""
     min_selected: Optional[int] = Field(default=None, ge=1, le=MAX_OPTIONS)
@@ -463,12 +464,12 @@ class LikertConfig(GridConfig):
     )
 
 
-class ParagraphConfig(BaseModel):
+class ParagraphConfig(CleanModel):
     """Heading and paragraph blocks: `question` is the title, `help_text` the body."""
     model_config = ConfigDict(extra="forbid")
 
 
-class ImageBlockConfig(BaseModel):
+class ImageBlockConfig(CleanModel):
     model_config = ConfigDict(extra="forbid")
     image: MediaRef
 
@@ -480,7 +481,7 @@ _VIDEO_URL = re.compile(
 )
 
 
-class VideoBlockConfig(BaseModel):
+class VideoBlockConfig(CleanModel):
     model_config = ConfigDict(extra="forbid")
     url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 
@@ -630,7 +631,7 @@ def media_ids_in_config(config: Any) -> set[int]:
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 
 
-class FormTheme(BaseModel):
+class FormTheme(CleanModel):
     """How the respondent view looks (T2.1.15)."""
     model_config = ConfigDict(extra="forbid")
     cover: Optional[MediaRef] = None
@@ -689,7 +690,7 @@ def default_points(field_type: Any, config: Any) -> Optional[list[float]]:
     return [float(start + i) for i in range(count)]
 
 
-class QuestionScoring(BaseModel):
+class QuestionScoring(CleanModel):
     """Points for a scale, rating, NPS or Likert question. An answer earns
     the question's weight times its points over the most points."""
     model_config = ConfigDict(extra="forbid")
@@ -718,7 +719,7 @@ class QuestionScoring(BaseModel):
 MAX_ACCEPTED_ANSWERS = 50
 
 
-class TextScoring(BaseModel):
+class TextScoring(CleanModel):
     """A short answer's accepted answers, as a Google Forms quiz has them
     (T2.10.5): the answer is right when it is one of them, ignoring case,
     spaces and Arabic spelling variants. Without any, the reference answer
@@ -746,7 +747,7 @@ FEEDBACK_TYPES = {"single_choice", "multi_choice", "dropdown", "image_choice"}
 MAX_FEEDBACK_CHARS = 1000
 
 
-class FeedbackScoring(BaseModel):
+class FeedbackScoring(CleanModel):
     """An explanation per option (T2.11.17), kept with the answer key
     (scoring), never in config: respondents receive config before answering.
     They read it only after submitting, when the form shows results."""
@@ -897,20 +898,20 @@ def read_question_scoring(scoring: Any) -> QuestionScoring:
 GapRule = Literal["zero", "exclude"]
 
 
-class GradeBand(BaseModel):
+class GradeBand(CleanModel):
     """A grade from `min_score` (0-100) up to the next band."""
     model_config = ConfigDict(extra="forbid")
     label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
     min_score: float = Field(ge=0, le=100)
 
 
-class SectionPassMark(BaseModel):
+class SectionPassMark(CleanModel):
     model_config = ConfigDict(extra="forbid")
     section_id: int
     min_score: float = Field(ge=0, le=100)
 
 
-class FormScoring(BaseModel):
+class FormScoring(CleanModel):
     """How a form is scored (E2.4), stored in forms.scoring and frozen into
     each version. A new key needs a default here and no migration."""
     model_config = ConfigDict(extra="forbid")
@@ -975,7 +976,7 @@ _REDIRECT_URL = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.IGNORECASE)
 HiddenKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 
 
-class EndingScreen(BaseModel):
+class EndingScreen(CleanModel):
     """What a respondent sees after submitting (T2.2.2). The first ending
     whose conditions all hold is shown; one without conditions catches the rest."""
     model_config = ConfigDict(extra="forbid")
@@ -1012,7 +1013,7 @@ class EndingScreen(BaseModel):
         return self
 
 
-class NotifySettings(BaseModel):
+class NotifySettings(CleanModel):
     """Who hears about each response (T2.2.3): employees of the form's organisation."""
     model_config = ConfigDict(extra="forbid")
     employee_ids: list[int] = Field(default_factory=list, max_length=MAX_NOTIFY_RECIPIENTS)
@@ -1027,7 +1028,7 @@ class NotifySettings(BaseModel):
 SubjectMode = Literal["off", "optional", "required"]
 
 
-class SubjectSettings(BaseModel):
+class SubjectSettings(CleanModel):
     """Whether a response records the employee and the branch (unit) it is
     about (T2.5.1). Signed prefilled links set them for anyone; with a mode
     other than "off", signed-in respondents pick them. "required": a
@@ -1041,7 +1042,7 @@ MAX_CONSENT_LENGTH = 2000
 MAX_RESPONSE_LIMIT = 1_000_000
 
 
-class ConsentSettings(BaseModel):
+class ConsentSettings(CleanModel):
     """A notice with a tick box before answering (T2.11.10). With `required`,
     a response can't be handed in without the tick; when it was ticked is
     kept with the response either way."""
@@ -1058,7 +1059,7 @@ class ConsentSettings(BaseModel):
         return v
 
 
-class HiddenField(BaseModel):
+class HiddenField(CleanModel):
     """A value a prefilled link carries and the response keeps (T2.2.7),
     e.g. the branch or the employee the response is about."""
     model_config = ConfigDict(extra="forbid")
@@ -1070,7 +1071,7 @@ class HiddenField(BaseModel):
 FormLanguage = Literal["auto", "en", "ar"]
 
 
-class FormSettings(BaseModel):
+class FormSettings(CleanModel):
     """How a form behaves, stored in forms.settings. A new setting needs a
     default here and no migration: rows without it read the default."""
     model_config = ConfigDict(extra="forbid")
@@ -1204,7 +1205,7 @@ def _fold_legacy_settings(data: Any) -> Any:
     return data
 
 
-class SectionRoute(BaseModel):
+class SectionRoute(CleanModel):
     """After a section: when `when` (a rule, see modules/forms/logic.py)
     holds, go to `to`. A section's routes are tried in order (E2.3)."""
     model_config = ConfigDict(extra="forbid")
@@ -1216,7 +1217,7 @@ class SectionRoute(BaseModel):
 FieldKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,32}$")]
 
 
-class FormSectionPayload(BaseModel):
+class FormSectionPayload(CleanModel):
     id: int
     title: str = Field(min_length=1, max_length=255)
     description: Optional[str] = None
@@ -1272,7 +1273,7 @@ def measures_metric(tag: str, field_type: Any, config: Any) -> bool:
     return True
 
 
-class FormFieldBase(BaseModel):
+class FormFieldBase(CleanModel):
     # a display block's title or text; image and video blocks may leave it empty
     question: str
     type: FieldType
@@ -1469,7 +1470,7 @@ class FormFieldRead(FormFieldBase):
         return config_with_defaults(info.data.get("type"), v)
 
 
-class FormBase(BaseModel):
+class FormBase(CleanModel):
     name: str = Field(min_length=1, max_length=255)
     source_type: Optional[str] = None
     type: FormType = "questionnaire"
@@ -1535,7 +1536,7 @@ class FormCreate(FormBase):
         return self
 
 
-class FormUpdate(BaseModel):
+class FormUpdate(CleanModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     source_type: Optional[str] = None
     type: Optional[FormType] = None
@@ -1569,7 +1570,7 @@ class FormUpdate(BaseModel):
         return self
 
 
-class FormVersionRef(BaseModel):
+class FormVersionRef(CleanModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     number: int
@@ -1617,7 +1618,7 @@ class FormRead(FormBase):
     draft_etag: Optional[str] = None
 
 
-class FormSummary(BaseModel):
+class FormSummary(CleanModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     name: str
@@ -1672,7 +1673,7 @@ class FormVersionRead(FormVersionRef):
         return v if isinstance(v, FormScoring) else read_scoring(v)
 
 
-class DiffItem(BaseModel):
+class DiffItem(CleanModel):
     # questions: their key; sections: their id
     ref: Union[str, int]
     label: str
@@ -1680,13 +1681,13 @@ class DiffItem(BaseModel):
     changes: list[str] = []
 
 
-class DiffPart(BaseModel):
+class DiffPart(CleanModel):
     added: list[DiffItem] = []
     removed: list[DiffItem] = []
     changed: list[DiffItem] = []
 
 
-class FormRegradeRead(BaseModel):
+class FormRegradeRead(CleanModel):
     """A regrade started (T2.4.7): the answer key of `version` was given to
     the older versions in `versions_fixed` (those that differed), with the
     keys of the questions it changed. The responses are regraded in the
@@ -1696,7 +1697,7 @@ class FormRegradeRead(BaseModel):
     questions: list[str] = []
 
 
-class FormVersionDiff(BaseModel):
+class FormVersionDiff(CleanModel):
     # None: the empty form before version 1
     from_number: Optional[int]
     # a version number, or "draft"
@@ -1714,13 +1715,13 @@ class FormVersionDiff(BaseModel):
         )
 
 
-class LookupOption(BaseModel):
+class LookupOption(CleanModel):
     """An answer a picker offers (T2.10.10): what is stored, and what is shown."""
     code: str
     label: str
 
 
-class PrefillLinkCreate(BaseModel):
+class PrefillLinkCreate(CleanModel):
     """A signed link (T2.2.7): `hidden` values are kept with the response and
     can't be changed; `answers` (by question id) are where the respondent starts.
     `subject_*` say who and which branch the responses are about (T2.5.1),
@@ -1733,7 +1734,7 @@ class PrefillLinkCreate(BaseModel):
     expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
-class PrefillLinkRead(BaseModel):
+class PrefillLinkRead(CleanModel):
     # add as ?prefill=<token> to the form's link
     token: str
     expires_at: Optional[datetime] = None
@@ -1742,13 +1743,13 @@ class PrefillLinkRead(BaseModel):
 # --- dry run (T2.10.26) ---------------------------------------------------------
 
 
-class DryRunRespondent(BaseModel):
+class DryRunRespondent(CleanModel):
     model_config = ConfigDict(extra="forbid")
     unit: Optional[int] = Field(default=None, ge=1, strict=True)
     role: Optional[int] = Field(default=None, ge=1, strict=True)
 
 
-class DryRunRequest(BaseModel):
+class DryRunRequest(CleanModel):
     """Answers to try a form's logic with. Nothing is saved."""
     model_config = ConfigDict(extra="forbid")
     # by question id or by question key
@@ -1763,7 +1764,7 @@ class DryRunRequest(BaseModel):
     respondent: DryRunRespondent = Field(default_factory=DryRunRespondent)
 
 
-class DryRunQuestion(BaseModel):
+class DryRunQuestion(CleanModel):
     field_id: int
     key: Optional[str] = None
     question: str
@@ -1771,7 +1772,7 @@ class DryRunQuestion(BaseModel):
     section_id: Optional[int] = None
 
 
-class DryRunProblem(BaseModel):
+class DryRunProblem(CleanModel):
     """What a real submit would refuse."""
     field_id: Optional[int] = None
     key: Optional[str] = None
@@ -1779,7 +1780,7 @@ class DryRunProblem(BaseModel):
     detail: str
 
 
-class LogicWarning(BaseModel):
+class LogicWarning(CleanModel):
     """Something in the form's logic that is probably a mistake (T2.11.12)."""
     # unreached_section, route_never_holds, route_shadowed, question_never_shown,
     # rule_reads_missing, section_empty
@@ -1790,11 +1791,11 @@ class LogicWarning(BaseModel):
     key: Optional[str] = None
 
 
-class LogicCheckRead(BaseModel):
+class LogicCheckRead(CleanModel):
     warnings: list[LogicWarning] = []
 
 
-class DryRunRead(BaseModel):
+class DryRunRead(CleanModel):
     # the published version number tried, None for the draft
     version: Optional[int] = None
     # sections visited, in order; None when the form has no sections

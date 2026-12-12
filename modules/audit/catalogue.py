@@ -54,6 +54,11 @@ ACTIONS: dict[str, Action] = {
     "auth.login_blocked": Action(S.WARNING, "Sign-in to a disabled account"),
     "auth.logout": Action(S.INFO, "Signed out"),
     "auth.logout_all": Action(S.NOTICE, "Signed out everywhere"),
+    # password reset and change (modules/passwords)
+    "auth.password_reset_requested": Action(S.INFO, "Password reset link requested"),
+    "auth.password_reset_link_sent": Action(S.NOTICE, "Password reset link sent by an admin"),
+    "auth.password_reset": Action(S.WARNING, "Password reset with an emailed link"),
+    "auth.password_changed": Action(S.NOTICE, "Password changed"),
     # Google, Microsoft... accounts used to sign in (E1.11)
     "auth.identity_linked": Action(S.WARNING, "Sign-in account linked"),
     "auth.identity_unlinked": Action(S.NOTICE, "Sign-in account removed"),
@@ -72,6 +77,10 @@ ACTIONS: dict[str, Action] = {
     "unit.created": Action(S.INFO, "Unit added"),
     "unit.updated": Action(S.INFO, "Unit changed"),
     "unit.deleted": Action(S.NOTICE, "Unit removed"),
+    # who is assigned to which unit (assignments)
+    "assignment.created": Action(S.INFO, "Assignment added"),
+    "assignment.updated": Action(S.INFO, "Assignment changed"),
+    "assignment.deleted": Action(S.NOTICE, "Assignment removed"),
     "lookup_list.created": Action(S.INFO, "Answer list added"),
     "lookup_list.updated": Action(S.INFO, "Answer list changed"),
     "lookup_list.deleted": Action(S.NOTICE, "Answer list removed"),
@@ -99,6 +108,11 @@ ACTIONS: dict[str, Action] = {
     "organisation.created": Action(S.NOTICE, "Organisation created"),
     "organisation.updated": Action(S.NOTICE, "Organisation changed"),
     "organisation.deleted": Action(S.CRITICAL, "Organisation deleted"),
+    # the platform's plan catalogue (no organisation); an organisation's own
+    # subscription_end / plan changes are in "organisation.updated"
+    "subscription_plan.created": Action(S.NOTICE, "Subscription plan created"),
+    "subscription_plan.updated": Action(S.NOTICE, "Subscription plan changed"),
+    "subscription_plan.deleted": Action(S.NOTICE, "Subscription plan deleted"),
     "organisation.sign_in_settings_changed": Action(S.WARNING, "Sign-in settings changed"),
     # data retention (T2.10.24). These entries are never removed by it: they
     # are the legal record that data was deleted or handed over
@@ -191,6 +205,8 @@ TRACKED: dict[str, Tracked] = {
         escalate={"parent_unit_id": S.NOTICE},
         title_attr="name",
     ),
+    # an employee assigned to a unit; its organisation is its unit's
+    "Assignment": Tracked("assignment", fields=("user_id", "unit_id", "description")),
     # every field is personal data: only which ones changed is recorded
     "Customer": Tracked(
         "customer",
@@ -204,6 +220,11 @@ TRACKED: dict[str, Tracked] = {
         hidden=frozenset({"contact_info"}),
         organisation_attr="id",
         title_attr="name",
+        # renewing or ending a subscription is a billing decision worth noticing
+        escalate={"subscription_end": S.WARNING, "subscription_plan_id": S.WARNING},
+    ),
+    "SubscriptionPlan": Tracked(
+        "subscription_plan", fields=("name", "benefits"), organisation_attr=None, title_attr="name",
     ),
     # an organisation's answer list for picker questions (T2.10.10)
     # items are logged as codes added and removed (lookup_lists.service), not

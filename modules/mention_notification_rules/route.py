@@ -20,7 +20,7 @@ router = APIRouter(prefix="/mention-notification-rules", tags=["mention_notifica
 def list_mention_notification_rules(
     tenant_id: uuid.UUID,
     limit: int = Query(default=100, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):

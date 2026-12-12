@@ -16,7 +16,8 @@ from modules.submissions import repository as subs_repo
 from modules.submissions.repository import review_conditions
 from tests.conftest import employee_token, make_form, make_submission
 
-REVIEWER = employee_token(id=1, permissions=["submissions:read", "submissions:update"])
+# reviews unit 1, the unit the response counts under (M5)
+REVIEWER = employee_token(id=1, permissions=["submissions:read", "submissions:update"], unit_id=1, assigned_unit_ids=[1])
 ADMIN = employee_token(id=1, is_admin=True)
 OUTSIDER = employee_token(id=3, permissions=["forms:read"])
 OTHER_ORG = employee_token(id=1, organisation_id=99, is_admin=True)
@@ -25,7 +26,8 @@ OTHER_ORG = employee_token(id=1, organisation_id=99, is_admin=True)
 @pytest.fixture
 def response(monkeypatch):
     form = make_form(published=True, created_by=9)
-    sub = make_submission(form, status="submitted", submitted_at=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    sub = make_submission(form, status="submitted", submitted_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                          subject_unit_id=1)
     monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: sub if sid == sub.id else None)
     monkeypatch.setattr(subs_repo, "lock_submission", lambda db, sid: None)
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
@@ -152,7 +154,12 @@ def test_a_responses_history_is_for_the_forms_reviewers(db, response):
                     assigned_unit_ids=[], unit_id=None, jti="t")
         return EmployeePrincipal(**{**base, **kw})
 
-    assert access.check(db, principal(permissions=["submissions:read"]), "submission", 500).organisation_id == 10
+    assert access.check(db, principal(permissions=["submissions:read"], unit_id=1, assigned_unit_ids=[1]),
+                        "submission", 500).organisation_id == 10
+    # a reviewer of another unit: missing (M5)
+    with pytest.raises(AppError) as e:
+        access.check(db, principal(permissions=["submissions:read"], unit_id=2, assigned_unit_ids=[2]), "submission", 500)
+    assert e.value.status_code == 404
     with pytest.raises(AppError) as e:
         access.check(db, principal(id=3, permissions=["forms:read"]), "submission", 500)
     assert e.value.status_code == 403

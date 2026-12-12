@@ -1,0 +1,5 @@
+{
+  "not_found": "Subscription plan not found",
+  "in_use": "Organisations still use this plan, so it can't be deleted",
+  "name_taken": "A plan with this name already exists"
+}

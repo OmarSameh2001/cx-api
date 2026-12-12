@@ -91,5 +91,6 @@
   "review_due_zone": "يحتاج due_at إلى منطقة زمنية (مثل 2026-12-10T17:00:00Z)",
   "limit_reached": "بلغ هذا النموذج حدّه الأقصى من الردود ({limit}) وتم إغلاقه",
   "consent_required": "يرجى الموافقة على الإشعار قبل الإرسال",
-  "problem_options_exclusive": "لا يمكن الجمع بين \"{option}\" وخيارات أخرى"
+  "problem_options_exclusive": "لا يمكن الجمع بين \"{option}\" وخيارات أخرى",
+  "problem_number_range": "يجب أن تكون رقمًا بين -{max} و {max}"
 }

@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta, timezone
+import hashlib
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -44,6 +45,41 @@ def _burn_password_check(password: str) -> None:
     verify_password(password, _dummy_hash)
 
 
+# a token without a lifetime would never expire
+REQUIRED_CLAIMS = ["exp", "iat", "iss"]
+
+
+def permission_signature(permissions, is_admin: bool) -> str:
+    """A short fingerprint of what a role grants, carried in the access token
+    (claim "ps") so a change to the role ends tokens issued before it."""
+    text = ("admin|" if is_admin else "|") + ",".join(sorted(set(permissions)))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def verify_session(db: Session, payload: dict) -> Optional[date]:
+    """Refuses an access token whose employee was deactivated or deleted,
+    whose session was ended (sign-out, sign-out everywhere, pushed out by newer
+    sign-ins), or whose organisation, role, permissions, unit or platform
+    status changed since it was issued. One query, which also returns the
+    organisation's subscription end date (None: no end) for the caller."""
+    state = repository.session_state(db, int(payload.get("id")), str(payload.get("jti")))
+    if state is None or not state["is_active"] or not state["session_open"]:
+        raise AuthError("auth.session_ended")
+    if (
+        state["organisation_id"] != payload.get("organisation_id")
+        or state["role_id"] != payload.get("role_id")
+        or state["unit_id"] != payload.get("unit_id")
+        or state["is_platform_admin"] != bool(payload.get("is_platform_admin"))
+    ):
+        raise AuthError("auth.session_ended")
+    token_signature = payload.get("ps")
+    if token_signature is not None and token_signature != permission_signature(
+        state["permissions"], state["is_admin"]
+    ):
+        raise AuthError("auth.session_ended")
+    return state.get("subscription_end")
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -66,6 +102,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
         AuthEnv.JWT_SECRET,
         algorithms=[AuthEnv.JWT_ALGORITHM],
         issuer=AuthEnv.JWT_ISSUER,
+        options={"require": REQUIRED_CLAIMS},
     )
     if payload.get("typ") != "access":
         raise jwt.InvalidTokenError("Wrong token type")
@@ -103,6 +140,7 @@ def _decode_refresh_token(token: str) -> dict[str, Any]:
         AuthEnv.JWT_REFRESH_SECRET,
         algorithms=[AuthEnv.JWT_ALGORITHM],
         issuer=AuthEnv.JWT_ISSUER,
+        options={"require": REQUIRED_CLAIMS},
     )
     if payload.get("typ") != "refresh":
         raise jwt.InvalidTokenError("Wrong token type")
@@ -132,6 +170,7 @@ def _build_employee_claims(db: Session, employee) -> dict:
         "is_admin": is_admin,
         "is_platform_admin": bool(employee.is_platform_admin),
         "permissions": permissions,
+        "ps": permission_signature(permissions, is_admin),
         "unit_id": employee.unit_id,
         "assigned_unit_ids": assigned_unit_ids,
         # the language saved on the account, for messages sent to them
@@ -251,6 +290,11 @@ def refresh_session(
     principal_id = int(payload["id"])
 
     if not repository.remove_refresh_jti(db, principal_type, principal_id, jti):
+        # a token that was already used (or revoked) is being shown again:
+        # someone holds a copy. End every session of this account, so the
+        # copy the thief got from the newest rotation stops working too.
+        if principal_type == "employee":
+            repository.clear_refresh_jtis(db, principal_type, principal_id)
         raise AuthError("auth.refresh_revoked")
 
     if principal_type == "employee":

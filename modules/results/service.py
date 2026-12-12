@@ -159,6 +159,17 @@ def _visible_units(employee: EmployeePrincipal) -> set[int]:
     return units
 
 
+def visible_units(employee: EmployeePrincipal) -> set[int]:
+    """The units whose results a reviewer who isn't an admin sees: their own
+    and those under it. Submissions are limited the same way (M5)."""
+    return _visible_units(employee)
+
+
+def reviews_whole_organisation(employee: EmployeePrincipal, form=None) -> bool:
+    """An admin, and a form's creator for that form, see every unit (E1.6)."""
+    return employee.is_admin or (form is not None and form.created_by == employee.id)
+
+
 def _json_value(v: Any) -> Any:
     if isinstance(v, datetime):
         return v.isoformat()
@@ -195,7 +206,7 @@ def _scope(
         if form is None or form.organisation_id != employee.organisation_id:
             raise AppError(404, "forms.not_found")
 
-    whole_organisation = employee.is_admin or (form is not None and form.created_by == employee.id)
+    whole_organisation = reviews_whole_organisation(employee, form)
     if not whole_organisation and not form_access.can_review_all(employee):
         raise AppError(403, "results.view_denied")
 

@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from common.dto import CleanModel
+from pydantic import ConfigDict, Field, StringConstraints, field_validator
 
 from modules.organisations.dto import RespondentBrand
 from modules.forms.dto import FormTheme, SectionTarget, respondent_config
@@ -20,7 +21,7 @@ def _theme_or_none(v: Any) -> Optional[FormTheme]:
         return None
 
 
-class SubmissionStartRequest(BaseModel):
+class SubmissionStartRequest(CleanModel):
     form_id: int
     # a signed prefilled link's token (T2.2.7); used when a new attempt starts
     prefill: Optional[str] = Field(default=None, max_length=8192)
@@ -30,7 +31,7 @@ class SubmissionStartRequest(BaseModel):
     subject_unit_id: Optional[int] = None
 
 
-class SubjectPick(BaseModel):
+class SubjectPick(CleanModel):
     """A signed-in respondent's choice of subject (T2.5.1). Both are replaced:
     null clears one."""
     model_config = ConfigDict(extra="forbid")
@@ -38,14 +39,14 @@ class SubjectPick(BaseModel):
     unit_id: Optional[int] = None
 
 
-class SubjectOption(BaseModel):
+class SubjectOption(CleanModel):
     id: int
     name: str
     # employees: their unit; units: their type
     detail: Optional[str] = None
 
 
-class RespondentSubject(BaseModel):
+class RespondentSubject(CleanModel):
     """What the form asks about the subject and what is set (T2.5.1)."""
     employee: Literal["off", "optional", "required"] = "off"
     unit: Literal["off", "optional", "required"] = "off"
@@ -61,7 +62,7 @@ MAX_GRADE_COMMENT = 2000
 MAX_OVERRIDE_REASON = 500
 
 
-class QuestionGrade(BaseModel):
+class QuestionGrade(CleanModel):
     """A grader's marks on one question (T2.4.6)."""
     model_config = ConfigDict(extra="forbid")
     # up to the question's weight; None: its own score stands (or, graded by
@@ -76,14 +77,14 @@ class QuestionGrade(BaseModel):
         return v or None
 
 
-class ScoreOverride(BaseModel):
+class ScoreOverride(CleanModel):
     model_config = ConfigDict(extra="forbid")
     score: float = Field(ge=0, le=100)
     # why: for reviewers and the audit log, never the respondent
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_OVERRIDE_REASON)]
 
 
-class GradingUpdate(BaseModel):
+class GradingUpdate(CleanModel):
     """Everything graders entered on a submission; replaces what it had."""
     model_config = ConfigDict(extra="forbid")
     questions: dict[int, QuestionGrade] = Field(default_factory=dict, max_length=500)
@@ -93,7 +94,7 @@ class GradingUpdate(BaseModel):
 MAX_BULK_GRADES = 100
 
 
-class BulkGradeItem(BaseModel):
+class BulkGradeItem(CleanModel):
     """Marks for one submission in a bulk grade (T2.11.16): the questions
     named are marked, the others keep what they had."""
     model_config = ConfigDict(extra="forbid")
@@ -101,12 +102,12 @@ class BulkGradeItem(BaseModel):
     questions: dict[int, QuestionGrade] = Field(min_length=1, max_length=500)
 
 
-class BulkGrading(BaseModel):
+class BulkGrading(CleanModel):
     model_config = ConfigDict(extra="forbid")
     items: list[BulkGradeItem] = Field(min_length=1, max_length=MAX_BULK_GRADES)
 
 
-class BulkGradeResult(BaseModel):
+class BulkGradeResult(CleanModel):
     submission_id: int
     ok: bool
     score: Optional[float] = None
@@ -115,18 +116,18 @@ class BulkGradeResult(BaseModel):
     message: Optional[str] = None
 
 
-class BulkGradingResponse(BaseModel):
+class BulkGradingResponse(CleanModel):
     graded: int
     failed: int
     results: list[BulkGradeResult]
 
 
-class SubmissionEdit(BaseModel):
+class SubmissionEdit(CleanModel):
     """A submitted response's new answers, all of them (T2.2.11)."""
     answers: dict[str, Any]
 
 
-class EndingRead(BaseModel):
+class EndingRead(CleanModel):
     """The ending screen a response earned (T2.2.2)."""
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -137,13 +138,13 @@ class EndingRead(BaseModel):
     next_form_token: Optional[str] = None
 
 
-class SubmissionDraftUpdate(BaseModel):
+class SubmissionDraftUpdate(CleanModel):
     answers: dict[str, Any]
     # sent: replaces the picked subject (T2.5.1)
     subject: Optional[SubjectPick] = None
 
 
-class SubmissionFinalize(BaseModel):
+class SubmissionFinalize(CleanModel):
     answers: Optional[dict[str, Any]] = None
     # the form's consent notice was ticked (T2.11.10); the server stamps the time
     consent: bool = False
@@ -157,7 +158,7 @@ ReviewFilterT = Literal["none", "in_review", "approved", "rejected", "overdue"]
 REVIEW_FILTERS = ("none", "in_review", "approved", "rejected", "overdue")
 
 
-class ReviewRead(BaseModel):
+class ReviewRead(CleanModel):
     """A finished response's review (T2.10.13), for the form's reviewers."""
     status: Optional[ReviewStatusT] = None
     assignee_id: Optional[int] = None
@@ -170,7 +171,7 @@ class ReviewRead(BaseModel):
     reason: Optional[str] = None
 
 
-class ReviewUpdate(BaseModel):
+class ReviewUpdate(CleanModel):
     """A change to a response's review. Keys left out stay as they are; an
     assignee or due date sent as null is taken off. Assigning someone to a
     response nobody reviews yet puts it in review."""
@@ -193,7 +194,7 @@ class ReviewUpdate(BaseModel):
         return v.strip() or None if v is not None else None
 
 
-class SubmissionRead(BaseModel):
+class SubmissionRead(CleanModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     form_id: int
@@ -231,7 +232,7 @@ class SubmissionRead(BaseModel):
     review: Optional[ReviewRead] = None
 
 
-class SubmissionDetailField(BaseModel):
+class SubmissionDetailField(CleanModel):
     """A form field as exposed in a submission detail; sensitive bits are
     optional and only filled by the service when the caller is allowed to see
     them (reveal-gated)."""
@@ -259,12 +260,12 @@ class SubmissionDetailField(BaseModel):
     grading: Optional[Literal["key", "points", "manual"]] = None
 
 
-class SubmissionDetailSection(BaseModel):
+class SubmissionDetailSection(CleanModel):
     id: int
     title: str
 
 
-class SubmissionContact(BaseModel):
+class SubmissionContact(CleanModel):
     email: str
     first_name: str
     last_name: str
@@ -298,7 +299,7 @@ class SubmissionDetail(SubmissionRead):
     media: dict[str, str] = {}
 
 
-class RespondentField(BaseModel):
+class RespondentField(CleanModel):
     """A question as the respondent sees it: no correct answer, no grading."""
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -320,13 +321,13 @@ class RespondentField(BaseModel):
         return respondent_config(info.data.get("type"), v)
 
 
-class RespondentConsent(BaseModel):
+class RespondentConsent(CleanModel):
     """The notice to tick before answering (T2.11.10)."""
     text: str
     required: bool = True
 
 
-class RespondentSection(BaseModel):
+class RespondentSection(CleanModel):
     # only what paging needs; score weights stay with the reviewers
     id: int
     title: str
@@ -343,7 +344,7 @@ class RespondentSection(BaseModel):
         return v or []
 
 
-class RespondentForm(BaseModel):
+class RespondentForm(CleanModel):
     """The form a respondent is filling in, served through their own
     in-progress submission so questions can't be read before starting."""
     model_config = ConfigDict(from_attributes=True)

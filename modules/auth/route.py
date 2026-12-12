@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Optional
 
 import jwt
@@ -8,6 +9,7 @@ from common.errors import AppError
 from common.rate_limit import client_ip, count_failure, enforce, refuse_if_full
 from config import AuthEnv, SSOEnv
 from db import get_db
+from modules.subscriptions import policy as subscription_policy
 
 from . import controller, service
 from .dto import (
@@ -41,14 +43,32 @@ def _access_token(
     raise AppError(401, "auth.missing_access_token", headers={"WWW-Authenticate": "Bearer"})
 
 
-def current_principal(token: str = Depends(_access_token)) -> Principal:
+def current_principal(
+    request: Request, token: str = Depends(_access_token), db: Session = Depends(get_db),
+) -> Principal:
     try:
         payload = service.decode_access_token(token)
     except jwt.PyJWTError as e:
         raise AppError(401, "auth.invalid_access_token", headers={"WWW-Authenticate": "Bearer"}, error=e)
     principal_type = payload.get("principal")
     if principal_type == "employee":
-        return EmployeePrincipal(**payload)
+        # the token is a signature, not the truth: check it still holds
+        # (one query), so deactivation, sign-out and role changes act at once
+        try:
+            subscription_end = service.verify_session(db, payload)
+        except service.AuthError as e:
+            raise AppError(401, e.code, headers={"WWW-Authenticate": "Bearer"})
+        principal = EmployeePrincipal(**payload)
+        # an ended subscription makes the organisation read-only: one rule,
+        # here, for every authenticated route (policy.py), using the date the
+        # session check above already read
+        if not isinstance(subscription_end, date):
+            subscription_end = None
+        subscription_policy.ensure_writable(
+            subscription_end, method=request.method, path=request.url.path,
+            is_platform_admin=principal.is_platform_admin,
+        )
+        return principal
     # Customers no longer log in (they answer by public link); any customer
     # token still in circulation is refused like an unknown one.
     raise AppError(401, "auth.unknown_principal")
@@ -81,16 +101,21 @@ def employee_login(
     user_agent: Optional[str] = Header(default=None, alias="User-Agent"),
 ):
     # guessing passwords: every attempt counts per IP; per account only the
-    # failures count (so many IPs can't share the work, and signing in often
-    # never locks anyone out)
-    enforce(f"login-ip:{client_ip(request)}", SSOEnv.LOGINS_PER_MINUTE_PER_IP, 60)
-    account = f"login-fail:{payload.email.strip().lower()}"
+    # failures count, once per (account, IP) so a stranger's wrong guesses can't
+    # lock the real owner out, and once for the account across all IPs at a
+    # much higher limit (a guessing run spread over many addresses)
+    ip = client_ip(request)
+    enforce(f"login-ip:{ip}", SSOEnv.LOGINS_PER_MINUTE_PER_IP, 60)
+    email = payload.email.strip().lower()
     window = SSOEnv.LOGIN_FAILURE_WINDOW_MINUTES * 60
-    refuse_if_full(account, SSOEnv.LOGIN_FAILURES_PER_EMAIL, window)
+    here, everywhere = f"login-fail:{email}:{ip}", f"login-fail-all:{email}"
+    refuse_if_full(here, SSOEnv.LOGIN_FAILURES_PER_EMAIL, window)
+    refuse_if_full(everywhere, SSOEnv.LOGIN_FAILURES_PER_EMAIL_ALL_IPS, window)
     try:
         return controller.employee_login(db, payload, response, user_agent, _client_ip(request))
     except service.AuthError:
-        count_failure(account, SSOEnv.LOGIN_FAILURES_PER_EMAIL, window)
+        count_failure(here, SSOEnv.LOGIN_FAILURES_PER_EMAIL, window)
+        count_failure(everywhere, SSOEnv.LOGIN_FAILURES_PER_EMAIL_ALL_IPS, window)
         raise
 
 

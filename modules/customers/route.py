@@ -1,5 +1,6 @@
 from typing import Optional
 
+from common.dto import CleanStr
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
@@ -21,9 +22,9 @@ router = APIRouter(prefix="/customers", tags=["customers"])
 @require_permission("customers:read")
 def list_customers(
     # name, email, phone or external id
-    search: Optional[str] = Query(default=None, max_length=100),
+    search: Optional[CleanStr] = Query(default=None, max_length=100),
     limit: int = Query(default=25, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
@@ -55,7 +56,7 @@ def get_customer(
 def list_customer_responses(
     customer_id: int,
     limit: int = Query(default=25, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):

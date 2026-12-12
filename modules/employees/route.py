@@ -17,7 +17,7 @@ router = APIRouter(prefix="/employees", tags=["employees"])
 @require_permission("employees:read")
 def list_employees(
     limit: int = Query(default=100, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
@@ -27,6 +27,7 @@ def list_employees(
         assigned_unit_ids=employee.assigned_unit_ids,
         limit=limit,
         offset=offset,
+        whole_organisation=employee.is_admin or employee.is_platform_admin,
     )
 
 

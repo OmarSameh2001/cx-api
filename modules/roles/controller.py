@@ -1,6 +1,7 @@
 from sqlalchemy.orm import Session
 
 from common.dto import Page
+from modules.auth.dto import EmployeePrincipal
 
 from . import service
 from .dto import (
@@ -45,14 +46,8 @@ def get_role(db: Session, role_id: int, organisation_id: int) -> RoleRead:
     return _to_role_read(service.get_role(db, role_id, organisation_id))
 
 
-def create_role(
-    db: Session, payload: RoleCreate, organisation_id: int, employee_id: int
-) -> RoleRead:
-    return _to_role_read(
-        service.create_role(
-            db, payload=payload, organisation_id=organisation_id, employee_id=employee_id
-        )
-    )
+def create_role(db: Session, payload: RoleCreate, actor: EmployeePrincipal) -> RoleRead:
+    return _to_role_read(service.create_role(db, payload=payload, actor=actor))
 
 
 def update_role(
@@ -70,47 +65,25 @@ def delete_role(db: Session, role_id: int, organisation_id: int) -> None:
 
 
 def replace_role_permissions(
-    db: Session,
-    role_id: int,
-    payload: RolePermissionsReplace,
-    organisation_id: int,
-    employee_id: int,
+    db: Session, role_id: int, payload: RolePermissionsReplace, actor: EmployeePrincipal
 ) -> RoleRead:
     return _to_role_read(
-        service.replace_role_permissions(
-            db,
-            role_id=role_id,
-            permission_ids=payload.permission_ids,
-            organisation_id=organisation_id,
-            employee_id=employee_id,
-        )
+        service.replace_role_permissions(db, role_id=role_id, permission_ids=payload.permission_ids, actor=actor)
     )
 
 
 def add_role_permissions(
-    db: Session,
-    role_id: int,
-    payload: RolePermissionsAdd,
-    organisation_id: int,
-    employee_id: int,
+    db: Session, role_id: int, payload: RolePermissionsAdd, actor: EmployeePrincipal
 ) -> RoleRead:
     return _to_role_read(
-        service.add_role_permissions(
-            db,
-            role_id=role_id,
-            permission_ids=payload.permission_ids,
-            organisation_id=organisation_id,
-            employee_id=employee_id,
-        )
+        service.add_role_permissions(db, role_id=role_id, permission_ids=payload.permission_ids, actor=actor)
     )
 
 
 def remove_role_permission(
-    db: Session, role_id: int, permission_id: int, organisation_id: int
+    db: Session, role_id: int, permission_id: int, actor: EmployeePrincipal
 ) -> None:
-    service.remove_role_permission(
-        db, role_id=role_id, permission_id=permission_id, organisation_id=organisation_id
-    )
+    service.remove_role_permission(db, role_id=role_id, permission_id=permission_id, actor=actor)
 
 
 def list_permissions(db: Session) -> list[PermissionRead]:

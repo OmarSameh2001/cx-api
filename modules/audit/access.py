@@ -77,6 +77,8 @@ def _submission(db: Session, employee: EmployeePrincipal, record_id: int) -> Rec
         raise AppError(404, "submissions.not_found")
     if not access.can_review(employee, form):
         raise AppError(403, "submissions.view_denied")
+    # another unit's response, for a unit's reviewer (M5)
+    service.ensure_in_reviewer_units(db, submission, employee)
     # an anonymous response's edits are its respondent's: entries written
     # before edits stopped naming them must not name them either
     anonymous = service.is_anonymous_row(submission) or behaviour.is_anonymous(form)

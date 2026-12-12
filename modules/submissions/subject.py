@@ -84,25 +84,37 @@ def from_link(db: Session, form, prefill: Optional[behaviour.Prefill]) -> Subjec
     return subject
 
 
+def pick_scope(db: Session, form) -> Optional[list[int]]:
+    """The units a respondent picks a subject from: for a form meant for some
+    units, those units and the ones under them (who it is about is someone
+    there); None: the whole organisation, for a form meant for everyone."""
+    targeted = list(form.assigned_to_units or [])
+    if not targeted:
+        return None
+    return sorted(units_repository.descendants_in_organisation(db, targeted, form.organisation_id))
+
+
 def picked(
     db: Session, form, *, employee_id: Optional[int], unit_id: Optional[int]
 ) -> Subject:
     """A signed-in respondent's choice, checked against the form's settings:
-    only what the form asks for, active and in its organisation."""
+    only what the form asks for, active, in its organisation and among what
+    subject_options offers (pick_scope)."""
     employee_mode, unit_mode = modes(form)
     if employee_id is not None and employee_mode == "off":
         raise AppError(422, "submissions.subject_not_asked")
     if unit_id is not None and unit_mode == "off":
         raise AppError(422, "submissions.subject_not_asked")
     org = form.organisation_id
+    scope = pick_scope(db, form) if employee_id is not None or unit_id is not None else None
     employee = unit = None
     if employee_id is not None:
         employee = _employee(db, employee_id, org)
-        if employee is None or not employee.is_active:
+        if employee is None or not employee.is_active or (scope is not None and employee.unit_id not in scope):
             raise AppError(404, "submissions.subject_not_found")
     if unit_id is not None:
         unit = _unit(db, unit_id, org)
-        if unit is None or not unit.is_active:
+        if unit is None or not unit.is_active or (scope is not None and unit.id not in scope):
             raise AppError(404, "submissions.subject_not_found")
     if unit is None and employee is not None and employee.unit_id:
         unit = _unit(db, employee.unit_id, org)

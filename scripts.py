@@ -280,6 +280,29 @@ def db_seed():
         db.close()
 
 
+@cli.command("password-reset:link")
+@click.argument("email")
+def password_reset_link(email: str):
+    """Print the newest password reset link queued for EMAIL (for e2e tests,
+    which have no inbox). Prints nothing, and exits 1, if there is none."""
+    from config import NotificationsEnv
+
+    db = SessionLocal()
+    try:
+        link = db.execute(
+            text(
+                "SELECT link FROM notification_deliveries WHERE template = 'password.reset' "
+                "AND lower(address) = lower(:a) ORDER BY id DESC LIMIT 1"
+            ),
+            {"a": email},
+        ).scalar()
+    finally:
+        db.close()
+    if not link:
+        raise SystemExit(1)
+    click.echo(NotificationsEnv.APP_URL + link if link.startswith("/") else link)
+
+
 @cli.command("platform-admin")
 @click.argument("email")
 @click.option("--revoke", is_flag=True, help="Remove the flag instead of granting it.")

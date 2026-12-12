@@ -57,5 +57,7 @@
   "help_customers_first_name": "الاسم الأول",
   "help_customers_last_name": "اسم العائلة",
   "help_customers_phone": "رقم الهاتف",
-  "help_customers_external_id": "معرّفه في نظام إدارة العملاء، إن وُجد"
+  "help_customers_external_id": "معرّفه في نظام إدارة العملاء، إن وُجد",
+  "role_stronger": "للدور \"{value}\" صلاحيات لا تملكها، لذا لا يمنحه إلا مسؤول المؤسسة",
+  "stronger_account": "لدور هذا الموظف صلاحيات لا تملكها، لذا لا يغيّره إلا مسؤول المؤسسة"
 }

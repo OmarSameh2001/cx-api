@@ -25,6 +25,7 @@ def list_assignments(
     organisation_id: int,
     user_id: Optional[int] = None,
     unit_id: Optional[int] = None,
+    unit_ids: Optional[list[int]] = None,
     assigned_by: Optional[int] = None,
     limit: int = 50,
     offset: int = 0,
@@ -34,6 +35,8 @@ def list_assignments(
         stmt = stmt.where(Assignment.user_id == user_id)
     if unit_id is not None:
         stmt = stmt.where(Assignment.unit_id == unit_id)
+    if unit_ids is not None:
+        stmt = stmt.where(Assignment.unit_id.in_(list(unit_ids)))
     if assigned_by is not None:
         stmt = stmt.where(Assignment.assigned_by == assigned_by)
     stmt = stmt.order_by(Assignment.assigned_at.desc()).limit(limit).offset(offset)
@@ -46,6 +49,7 @@ def count_assignments(
     organisation_id: int,
     user_id: Optional[int] = None,
     unit_id: Optional[int] = None,
+    unit_ids: Optional[list[int]] = None,
     assigned_by: Optional[int] = None,
 ) -> int:
     stmt = _in_organisation(select(func.count()).select_from(Assignment), organisation_id)
@@ -53,6 +57,8 @@ def count_assignments(
         stmt = stmt.where(Assignment.user_id == user_id)
     if unit_id is not None:
         stmt = stmt.where(Assignment.unit_id == unit_id)
+    if unit_ids is not None:
+        stmt = stmt.where(Assignment.unit_id.in_(list(unit_ids)))
     if assigned_by is not None:
         stmt = stmt.where(Assignment.assigned_by == assigned_by)
     return db.execute(stmt).scalar_one()
@@ -73,8 +79,7 @@ def create_assignment(
         assigned_by=assigned_by,
     )
     db.add(assignment)
-    db.commit()
-    db.refresh(assignment)
+    db.flush()
     return assignment
 
 
@@ -83,11 +88,9 @@ def update_assignment(
 ) -> Assignment:
     for key, value in data.items():
         setattr(assignment, key, value)
-    db.commit()
-    db.refresh(assignment)
+    db.flush()
     return assignment
 
 
 def delete_assignment(db: Session, assignment: Assignment) -> None:
     db.delete(assignment)
-    db.commit()

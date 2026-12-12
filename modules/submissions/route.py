@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Literal, Optional
 
+from common.dto import CleanStr
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from common import i18n
@@ -84,12 +85,12 @@ def list_submissions(
     review_in: Optional[str] = Query(
         default=None, description="Comma-separated reviews: none, in_review, approved, rejected, overdue (T2.10.13)",
     ),
-    submitter_search: Optional[str] = Query(default=None, max_length=100),
+    submitter_search: Optional[CleanStr] = Query(default=None, max_length=100),
     filters: Optional[ResultsFilters] = Depends(_list_filters),
     sort_by: str = Query(default="started_at"),
     sort_dir: str = Query(default="desc"),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     principal: Principal = Depends(current_principal),
 ):
@@ -116,7 +117,7 @@ def list_my_submissions(
     sort_by: str = Query(default="started_at"),
     sort_dir: str = Query(default="desc"),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db),
     principal: Principal = Depends(current_principal),
 ):
@@ -159,7 +160,7 @@ def save_draft(
 def subject_options(
     submission_id: int,
     kind: Literal["employee", "unit"] = Query(),
-    search: Optional[str] = Query(default=None, max_length=100),
+    search: Optional[CleanStr] = Query(default=None, max_length=100),
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     principal: Principal = Depends(current_principal),

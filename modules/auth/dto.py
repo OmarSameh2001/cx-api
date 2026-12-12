@@ -3,6 +3,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from common import i18n
+from modules.subscriptions.dto import SubscriptionStatus
 
 
 PrincipalType = Literal["employee", "customer"]
@@ -34,6 +35,8 @@ class EmployeeInfo(BaseModel):
     permissions: list[str] = []
     # the language saved on the account (None: not chosen yet)
     locale: Optional[str] = None
+    # where the organisation's subscription stands (end, expired, days_left)
+    subscription: Optional[SubscriptionStatus] = None
 
 
 class EmployeeLoginResponse(BaseModel):

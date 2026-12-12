@@ -3,9 +3,9 @@ customers is limited to one organisation_id, given by the caller from the
 token (or, in the job, from the organisation being processed)."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, null, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modules.customer_assignments.model import FormCustomerAssignment
@@ -99,6 +99,26 @@ def delete_values(db: Session, *, organisation_id: int, submission_ids: list[int
         .execution_options(synchronize_session=False)
     )
     return result.rowcount or 0
+
+
+def set_choice_value(db: Session, *, organisation_id: int, submission_id: int, field_id: int, kept: Any) -> None:
+    """A choice answer's results row after its "Other" text was taken out:
+    the options left (None: no value), the points it earned stay."""
+    values: dict[str, Any] = {"value_text": None, "value_json": null()}
+    if isinstance(kept, str):
+        values["value_text"] = kept
+    elif kept is not None:
+        values["value_json"] = kept
+    db.execute(
+        update(SubmissionValue)
+        .where(
+            SubmissionValue.organisation_id == organisation_id,
+            SubmissionValue.submission_id == submission_id,
+            SubmissionValue.field_id == field_id,
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def customers_without_responses(db: Session, *, organisation_id: int, customer_ids: set[int]) -> list[Customer]:

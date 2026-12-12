@@ -1,12 +1,13 @@
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from common.dto import CleanModel
+from pydantic import ConfigDict, Field
 
 RetentionAction = Literal["delete", "anonymise"]
 
 
-class RetentionSettings(BaseModel):
+class RetentionSettings(CleanModel):
     """What an organisation does with responses once they are old. No days:
     they are kept for ever."""
 
@@ -15,7 +16,7 @@ class RetentionSettings(BaseModel):
     retention_action: RetentionAction = "anonymise"
 
 
-class RetentionRunResult(BaseModel):
+class RetentionRunResult(CleanModel):
     """What one run did for one organisation."""
 
     responses_deleted: int = 0
@@ -24,7 +25,7 @@ class RetentionRunResult(BaseModel):
     customers_anonymised: int = 0
 
 
-class EraseRequest(BaseModel):
+class EraseRequest(CleanModel):
     # None: what the organisation's retention setting says
     mode: Optional[RetentionAction] = None
 
@@ -33,7 +34,7 @@ class CustomerEraseResult(RetentionRunResult):
     mode: RetentionAction
 
 
-class CustomerExport(BaseModel):
+class CustomerExport(CleanModel):
     """Everything held about one customer, for a data-access request."""
 
     exported_at: datetime

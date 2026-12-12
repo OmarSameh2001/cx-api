@@ -76,6 +76,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
                 AuthEnv.JWT_SECRET,
                 algorithms=[AuthEnv.JWT_ALGORITHM],
                 issuer=AuthEnv.JWT_ISSUER,
+                options={"require": ["exp", "iat", "iss"]},
             )
         except jwt.ExpiredSignatureError:
             return _error(request, "token_expired", "auth.token_expired")
