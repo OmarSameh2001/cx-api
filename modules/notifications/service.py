@@ -25,6 +25,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 from loguru import logger
 from sqlalchemy.orm import Session, object_session
 
+from common.db_scope import organisation_scope
 from common.errors import AppError
 from common.services import messaging
 from config import NotificationsEnv as Env
@@ -272,10 +273,11 @@ def deliver_due(db: Session, *, limit: Optional[int] = None) -> dict[str, int]:
     )
     db.commit()
     for row in rows:
-        send_one(row)
-        _tell(db, row)
-        counts["retrying" if row.status == "pending" else row.status] += 1
-        db.commit()
+        with organisation_scope(db, row.organisation_id):
+            send_one(row)
+            _tell(db, row)
+            counts["retrying" if row.status == "pending" else row.status] += 1
+            db.commit()
     return counts
 
 

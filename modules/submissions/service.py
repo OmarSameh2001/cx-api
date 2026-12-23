@@ -6,6 +6,7 @@ from typing import Any, Optional
 from sqlalchemy.orm import Session
 
 from common import i18n
+from common.db_scope import organisation_scope
 from common.errors import AppError
 from config import GradingEnv
 from modules.audit import service as audit
@@ -820,33 +821,34 @@ def retry_text_grading(db: Session) -> dict[str, int]:
         if submission is None or submission.form is None:
             db.rollback()
             continue
-        form = as_answered(submission)
-        answers = submission.answers or {}
-        was_final = _score_is_final(submission)
-        before = submission.score
-        result = grade_path(
-            form, answers, path_of(form, answers, submission.hidden_fields, respondent_of(submission)), submission.grading,
-            _kept_marks(submission, form, answers),
-        )
-        if any(m.flag == text_grading.UNAVAILABLE for m in result.text.values()):
-            # still no model: the rest would only wait for it too
-            db.rollback()
-            counts["waiting"] += 1
-            break
-        submission.score = result.total
-        submission.scores = result.as_json(form)
-        results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
-        if before != result.total:
-            audit.record(
-                db, "submission.score_changed", entity_type="submission", entity_id=submission.id,
-                organisation_id=form.organisation_id, changes={"score": [before, result.total]},
-                data={"form_id": submission.form_id, "version_id": submission.form_version_id,
-                      "reason": "text_retry"},
+        with organisation_scope(db, submission.form.organisation_id):
+            form = as_answered(submission)
+            answers = submission.answers or {}
+            was_final = _score_is_final(submission)
+            before = submission.score
+            result = grade_path(
+                form, answers, path_of(form, answers, submission.hidden_fields, respondent_of(submission)), submission.grading,
+                _kept_marks(submission, form, answers),
             )
-        if not was_final and _score_is_final(submission):
-            emit_submission_event(db, "submission.graded", submission, organisation_id=form.organisation_id)
-        db.commit()
-        counts["graded"] += 1
+            if any(m.flag == text_grading.UNAVAILABLE for m in result.text.values()):
+                # still no model: the rest would only wait for it too
+                db.rollback()
+                counts["waiting"] += 1
+                break
+            submission.score = result.total
+            submission.scores = result.as_json(form)
+            results_service.replace_values(db, submission, form, result.questions, unit_id=counted_unit(db, submission))
+            if before != result.total:
+                audit.record(
+                    db, "submission.score_changed", entity_type="submission", entity_id=submission.id,
+                    organisation_id=form.organisation_id, changes={"score": [before, result.total]},
+                    data={"form_id": submission.form_id, "version_id": submission.form_version_id,
+                          "reason": "text_retry"},
+                )
+            if not was_final and _score_is_final(submission):
+                emit_submission_event(db, "submission.graded", submission, organisation_id=form.organisation_id)
+            db.commit()
+            counts["graded"] += 1
     return counts
 
 
@@ -870,14 +872,17 @@ def rebuild_results(
 
 
 def counted_unit(db: Session, submission: Submission) -> Optional[int]:
-    """The unit a finished submission's answers count under: the branch it
-    is about (T2.5.1), else the respondent's unit, else (anonymous and public
-    ones) the unit its rows already have."""
+    """The unit a finished submission's answers count under, in the same order
+    as the lists and results (results.repository._counted_unit): the branch it
+    is about (T2.5.1), else the one its rows were stored with, else (no rows
+    yet) the respondent's own. Someone who changes unit leaves their answers
+    where they gave them."""
     if submission.subject_unit_id is not None:
         return submission.subject_unit_id
-    if submission.employee is not None:
-        return submission.employee.unit_id
-    return results_service.unit_of(db, submission.id)
+    unit_id = results_service.unit_of(db, submission.id)
+    if unit_id is None and submission.employee is not None:
+        unit_id = submission.employee.unit_id
+    return unit_id
 
 
 def in_reviewer_units(db: Session, submission: Submission, principal: Principal) -> bool:

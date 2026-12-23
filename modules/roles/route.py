@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from common.decorator.permission import require_permission
-from common.decorator.platform_admin import platform_admin
+from common.decorator.platform_admin import platform_admin, platform_admin_db
 from common.dto import Page
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
@@ -55,7 +55,7 @@ def list_permissions(db: Session = Depends(get_db)):
 
 @router.post("/permissions/seed", response_model=SeedResult)
 def seed_permissions(
-    db: Session = Depends(get_db),
+    db: Session = Depends(platform_admin_db),
     _: EmployeePrincipal = Depends(platform_admin),
 ):
     return controller.seed_permissions(db)

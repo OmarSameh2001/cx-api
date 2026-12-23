@@ -4,7 +4,7 @@ from celery import Task
 from loguru import logger
 
 from config import RedisEnv
-from db import SessionLocal
+from db import system_session
 
 
 class JobTask(Task):
@@ -23,7 +23,7 @@ class JobTask(Task):
 
         logger.error("job {} [{}] failed for good: {!r}", self.name, task_id, exc)
         try:
-            with SessionLocal() as db:
+            with system_session() as db:
                 jobs_service.record_failure(
                     db,
                     task_id=task_id,

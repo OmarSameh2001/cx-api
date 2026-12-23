@@ -3,6 +3,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
+from common.decorator.platform_admin import db_for_caller
 from common.dto import Page
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
@@ -33,7 +34,7 @@ router = APIRouter(prefix="/files", tags=["files"])
 @router.post("/uploads", response_model=UploadStartResponse, status_code=status.HTTP_201_CREATED)
 def start_upload(
     payload: UploadRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.start_upload(db, payload, employee)
@@ -55,7 +56,7 @@ def get_question_limits(
 def get_limits(
     purpose: PurposeName,
     organisation_id: Optional[int] = Query(default=None, description="platform admins: another organisation"),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.effective_limits(db, purpose=purpose, actor=employee, organisation_id=organisation_id)
@@ -67,7 +68,7 @@ def set_limits(
     payload: LimitWrite,
     scope: Literal["organisation", "platform"] = Query(default="organisation"),
     organisation_id: Optional[int] = Query(default=None, description="platform admins: another organisation"),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     """scope=platform sets the default for every organisation (platform
@@ -81,7 +82,7 @@ def delete_limits(
     purpose: PurposeName,
     scope: Literal["organisation", "platform"] = Query(default="organisation"),
     organisation_id: Optional[int] = Query(default=None),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     org_id = None if scope == "platform" else (organisation_id or employee.organisation_id)
@@ -106,12 +107,12 @@ def list_files(
 
 
 @router.get("/{file_id}", response_model=FileRead)
-def get_file(file_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee)):
+def get_file(file_id: int, db: Session = Depends(db_for_caller), employee: EmployeePrincipal = Depends(current_employee)):
     return controller.get(db, file_id, employee)
 
 
 @router.post("/{file_id}/complete", response_model=FileRead)
-def complete_upload(file_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee)):
+def complete_upload(file_id: int, db: Session = Depends(db_for_caller), employee: EmployeePrincipal = Depends(current_employee)):
     return controller.complete_upload(db, file_id, employee)
 
 
@@ -119,7 +120,7 @@ def complete_upload(file_id: int, db: Session = Depends(get_db), employee: Emplo
 def replace_content(
     file_id: int,
     payload: ReplaceRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     """Replace the bytes: upload to the returned target, then POST complete."""
@@ -130,14 +131,14 @@ def replace_content(
 def rename_file(
     file_id: int,
     payload: RenameRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.rename(db, file_id, payload.name, employee)
 
 
 @router.delete("/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_file(file_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee)):
+def delete_file(file_id: int, db: Session = Depends(db_for_caller), employee: EmployeePrincipal = Depends(current_employee)):
     controller.delete(db, file_id, employee)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -147,7 +148,7 @@ def file_link(
     file_id: int,
     variant: Optional[Literal["thumb"]] = Query(default=None),
     inline: bool = Query(default=False, description="images only: show instead of download"),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.link(db, file_id, employee, variant=variant, inline=inline)

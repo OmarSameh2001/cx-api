@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Sequence
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from .model import OutboxEvent, ProcessedEvent
@@ -23,15 +23,19 @@ def pending_event_ids(db: Session, *, now: datetime, limit: int) -> list[int]:
     return list(db.execute(stmt).scalars().all())
 
 
-def lock_pending_event(db: Session, event_id: int) -> Optional[OutboxEvent]:
+def lock_pending_event(
+    db: Session, event_id: int, *, due_by: Optional[datetime] = None, attempt: Optional[int] = None,
+) -> Optional[OutboxEvent]:
     """The event, locked for this transaction, unless another relay already
-    holds it or it's no longer pending."""
-    stmt = (
-        select(OutboxEvent)
-        .where(OutboxEvent.id == event_id, OutboxEvent.status == "pending")
-        .with_for_update(skip_locked=True)
-    )
-    return db.execute(stmt).scalar_one_or_none()
+    holds it or it's no longer pending. `due_by`: nor if one has just claimed
+    it, which pushes available_at back. `attempt`: nor if one has claimed it
+    since that attempt."""
+    stmt = select(OutboxEvent).where(OutboxEvent.id == event_id, OutboxEvent.status == "pending")
+    if due_by is not None:
+        stmt = stmt.where(OutboxEvent.available_at <= due_by)
+    if attempt is not None:
+        stmt = stmt.where(OutboxEvent.attempts == attempt)
+    return db.execute(stmt.with_for_update(skip_locked=True)).scalar_one_or_none()
 
 
 def processed_handlers(db: Session, event_id: int) -> set[str]:
@@ -45,12 +49,26 @@ def mark_processed(db: Session, event_id: int, handler: str) -> None:
 
 
 def delete_finished_before(db: Session, cutoff: datetime) -> int:
-    """Deletes handled events (their processed_events rows go with them)."""
+    """Deletes handled events (their processed_events rows go with them).
+    Failed ones stay, to be replayed."""
     result = db.execute(
-        delete(OutboxEvent).where(
-            OutboxEvent.status.in_(("done", "failed")),
-            OutboxEvent.processed_at < cutoff,
-        )
+        delete(OutboxEvent).where(OutboxEvent.status == "done", OutboxEvent.processed_at < cutoff)
     )
+    db.commit()
+    return result.rowcount or 0
+
+
+def failed_events(db: Session, event_ids: Optional[Sequence[int]] = None) -> list[OutboxEvent]:
+    stmt = select(OutboxEvent).where(OutboxEvent.status == "failed").order_by(OutboxEvent.id)
+    if event_ids is not None:
+        stmt = stmt.where(OutboxEvent.id.in_(event_ids))
+    return list(db.execute(stmt).scalars().all())
+
+
+def replay_failed(db: Session, event_ids: Optional[Sequence[int]] = None, *, now: datetime) -> int:
+    stmt = update(OutboxEvent).where(OutboxEvent.status == "failed")
+    if event_ids is not None:
+        stmt = stmt.where(OutboxEvent.id.in_(event_ids))
+    result = db.execute(stmt.values(status="pending", attempts=0, available_at=now, processed_at=None))
     db.commit()
     return result.rowcount or 0

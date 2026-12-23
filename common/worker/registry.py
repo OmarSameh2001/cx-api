@@ -4,6 +4,10 @@ Each job is a plain function that opens its own DB session and calls a
 module service. The Celery tasks (tasks.py) and the inline runner
 (inline.py) both run these same functions, so switching JOBS_RUNNER changes
 who runs a job, not what it does. Jobs must be safe to run more than once.
+
+Jobs work for every organisation, so theirs is a system session. One that
+goes through organisations one by one says whose turn it is with
+db_scope.organisation_scope.
 """
 
 from dataclasses import dataclass
@@ -13,7 +17,7 @@ from loguru import logger
 
 import models  # noqa: F401  -- register all SQLAlchemy mappers
 from config import AuditEnv, ConnectorsEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv, RetentionEnv
-from db import SessionLocal
+from db import system_session
 from modules.audit import service as audit_service
 from modules.connectors import service as connectors_service
 from modules.events import service as events_service
@@ -33,7 +37,7 @@ class Job:
 
 
 def expire_abandoned_attempts() -> int:
-    with SessionLocal() as db:
+    with system_session() as db:
         count = submissions_service.expire_abandoned_attempts(db)
     if count:
         logger.info("expired {} abandoned attempt(s)", count)
@@ -41,7 +45,7 @@ def expire_abandoned_attempts() -> int:
 
 
 def purge_failed_jobs() -> int:
-    with SessionLocal() as db:
+    with system_session() as db:
         count = jobs_service.purge_old_failures(db)
     if count:
         logger.info("purged {} old failed job(s)", count)
@@ -49,7 +53,7 @@ def purge_failed_jobs() -> int:
 
 
 def relay_events() -> dict:
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = events_service.relay(db)
     if any(counts.values()):
         logger.info("events relay: {}", counts)
@@ -57,7 +61,7 @@ def relay_events() -> dict:
 
 
 def purge_old_events() -> int:
-    with SessionLocal() as db:
+    with system_session() as db:
         count = events_service.purge_old_events(db)
     if count:
         logger.info("purged {} old event(s)", count)
@@ -65,7 +69,7 @@ def purge_old_events() -> int:
 
 
 def cleanup_files() -> dict:
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = files_service.cleanup(db)
     if any(counts.values()):
         logger.info("files cleanup: {}", counts)
@@ -74,7 +78,7 @@ def cleanup_files() -> dict:
 
 def purge_audit_log() -> dict:
     """Deletes audit entries past their severity's retention (E1.8)."""
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = audit_service.purge(db)
     if counts:
         logger.info("audit purge: {}", counts)
@@ -83,7 +87,7 @@ def purge_audit_log() -> dict:
 
 def deliver_notifications() -> dict:
     """Sends due email, SMS, WhatsApp and Slack deliveries (E1.9)."""
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = notifications_service.deliver_due(db)
     if any(counts.values()):
         logger.info("notifications: {}", counts)
@@ -91,7 +95,7 @@ def deliver_notifications() -> dict:
 
 
 def purge_notifications() -> dict:
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = notifications_service.purge(db)
     if any(counts.values()):
         logger.info("notifications purge: {}", counts)
@@ -101,7 +105,7 @@ def purge_notifications() -> dict:
 def deliver_connectors() -> dict:
     """Sends queued customer responses to the organisations' connected
     systems, such as Odoo (T2.10.20)."""
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = connectors_service.deliver_due(db)
     if any(counts.values()):
         logger.info("connectors: {}", counts)
@@ -111,7 +115,7 @@ def deliver_connectors() -> dict:
 def apply_retention() -> dict:
     """Deletes or anonymises responses older than their organisation's
     retention period (T2.10.24). Audit entries are never touched."""
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = retention_service.apply_retention(db)
     if any(counts.values()):
         logger.info("retention: {}", counts)
@@ -124,7 +128,7 @@ def rebuild_results(
     """Regrades finished submissions and rewrites their answer rows (E1.6).
     Dispatch-only: after a form's answer key is fixed (T2.4.7), or
     `scripts.py results:backfill`."""
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = submissions_service.rebuild_results(
             db, form_id=form_id, update_score=update_score, keep_legacy=keep_legacy,
         )
@@ -135,7 +139,7 @@ def rebuild_results(
 def retry_text_grading() -> dict:
     """Marks written answers that came in while the grading model couldn't
     be reached (T2.8.2)."""
-    with SessionLocal() as db:
+    with system_session() as db:
         counts = submissions_service.retry_text_grading(db)
     if any(counts.values()):
         logger.info("text grading retry: {}", counts)

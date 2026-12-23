@@ -27,6 +27,7 @@ from typing import Any, Optional
 from loguru import logger
 from sqlalchemy.orm import Session
 
+from common.db_scope import organisation_scope
 from common.errors import AppError
 from config import RetentionEnv
 from modules.audit import service as audit
@@ -270,7 +271,8 @@ def apply_retention(db: Session) -> dict[str, Any]:
     failed: list[int] = []
     for organisation_id in repository.organisation_ids_with_retention(db):
         try:
-            result = apply_for_organisation(db, organisation_id)
+            with organisation_scope(db, organisation_id):
+                result = apply_for_organisation(db, organisation_id)
         except Exception as exc:
             db.rollback()
             failed.append(organisation_id)

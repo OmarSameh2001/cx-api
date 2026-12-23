@@ -3,11 +3,16 @@ import sys
 from logging.config import fileConfig
 
 from alembic import context
+from sqlalchemy import create_engine
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import models  # noqa: F401  registers all models on Base.metadata
-from db import Base, engine
+from db import DATABASE_URL, Base
+
+# Migrations own the tables, so they run as postgres, not as the role the API
+# connects with.
+engine = create_engine(os.getenv("MIGRATIONS_DATABASE_URL") or DATABASE_URL, future=True)
 
 config = context.config
 

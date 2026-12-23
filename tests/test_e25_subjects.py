@@ -9,6 +9,7 @@ from modules.employees import repository as employees_repo
 from modules.employees.model import Employee
 from modules.forms import behaviour
 from modules.forms import repository as forms_repo
+from modules.results import repository as results_repo
 from modules.results.model import SubmissionValue
 from modules.submissions import repository as subs_repo
 from modules.submissions import service as subs_service
@@ -82,13 +83,21 @@ def test_the_signed_link_carries_the_subject():
     assert (read.subject_employee_id, read.subject_unit_id) == (12, 3)
 
 
-def test_answers_count_under_the_branch_they_are_about(db):
+def test_answers_count_under_the_branch_they_are_about(db, monkeypatch):
+    """The order of results.repository._counted_unit: the branch, the rows'
+    unit, then the respondent's own."""
+    stored = {500: 5}
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: stored.get(sid))
     form = questionnaire()
     sub = make_submission(form, status="submitted", subject_unit_id=3)
     sub.employee = Employee(id=2, organisation_id=10, first_name="R", last_name="S", unit_id=7)
     assert subs_service.counted_unit(db, sub) == 3
     sub.subject_unit_id = None
+    assert subs_service.counted_unit(db, sub) == 5  # answered in 5, in 7 now
+    stored.clear()  # not graded yet
     assert subs_service.counted_unit(db, sub) == 7
+    sub.employee = None  # an anonymous or public one
+    assert subs_service.counted_unit(db, sub) is None
 
 
 # ── prefilled links ─────────────────────────────────────────────────────────

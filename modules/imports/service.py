@@ -31,6 +31,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.errors import AppError
+from db import system_session
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.service import hash_password
@@ -269,6 +270,19 @@ class _UnitFinder:
 # --- employees -------------------------------------------------------------------------
 
 
+def _used_elsewhere(org: int, emails: list[str], usernames: list[str]) -> tuple[set[str], set[str]]:
+    """Which of these emails and usernames another organisation's employees
+    have: both are unique across organisations. Only the file's own values
+    come back, never whose they are."""
+    with system_session() as db:
+        by_email = repository.employees_by_emails(db, emails)
+        by_username = repository.employees_by_usernames(db, usernames)
+        return (
+            {value for value, e in by_email.items() if e.organisation_id != org},
+            {value for value, e in by_username.items() if e.organisation_id != org},
+        )
+
+
 def _plan_employees(db: Session, rows: list[Row], actor: EmployeePrincipal, password: Optional[str]) -> Plan:
     org = actor.organisation_id
     plan = Plan(rows=len(rows))
@@ -281,8 +295,9 @@ def _plan_employees(db: Session, rows: list[Row], actor: EmployeePrincipal, pass
     by_email = repository.employees_by_emails(db, emails + managers)
     finder = _UnitFinder(repository.units(db, org))
     roles = repository.roles_by_name(db, org)
-    wanted_usernames = [r.values.get("username") or r.values.get("email") for r in rows]
-    by_username = repository.employees_by_usernames(db, [u for u in wanted_usernames if u])
+    wanted_usernames = [u for r in rows if (u := r.values.get("username") or r.values.get("email"))]
+    by_username = repository.employees_by_usernames(db, wanted_usernames)
+    emails_elsewhere, usernames_elsewhere = _used_elsewhere(org, emails, wanted_usernames)
     by_external = repository.employees_by_external_ids(
         db, org, [r.values["external_id"] for r in rows if "external_id" in r.values]
     )
@@ -300,7 +315,7 @@ def _plan_employees(db: Session, rows: list[Row], actor: EmployeePrincipal, pass
             continue
         before = len(plan.problems)
         existing = by_email.get(v["email"])
-        if existing is not None and existing.organisation_id != org:
+        if v["email"] in emails_elsewhere or (existing is not None and existing.organisation_id != org):
             plan.problems.append(Problem(row.number, "email", "email_in_use"))
             continue
         node = existing.id if existing is not None else ("row", row.number)
@@ -348,7 +363,9 @@ def _plan_employees(db: Session, rows: list[Row], actor: EmployeePrincipal, pass
         username = v.get("username") or (None if existing is not None else v["email"])
         if username is not None:
             taken = by_username.get(username)
-            if taken is not None and (existing is None or taken.id != existing.id):
+            if username in usernames_elsewhere or (
+                taken is not None and (existing is None or taken.id != existing.id)
+            ):
                 plan.problems.append(Problem(row.number, "username", "username_in_use", {"value": username}))
             data["username"] = username
 

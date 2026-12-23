@@ -37,6 +37,11 @@ def lock_form(db: Session, form_id: int) -> None:
     db.execute(select(Form.id).where(Form.id == form_id).with_for_update())
 
 
+def organisation_of_token(db: Session, token: str) -> Optional[int]:
+    """Whose form a public link opens, and nothing else about it."""
+    return db.scalar(select(Form.organisation_id).where(Form.public_token == token))
+
+
 def get_form_by_token(db: Session, token: str) -> Optional[Form]:
     stmt = (
         select(Form)

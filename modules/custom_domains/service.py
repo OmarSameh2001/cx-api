@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from common.errors import AppError
 from common.services import domains as provider
 from config import DomainsEnv as Env
+from db import system_session
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 
@@ -65,7 +66,10 @@ def add_domain(db: Session, payload: CustomDomainCreate, employee: EmployeePrinc
     _not_ours(hostname)
     if not provider.enabled():
         raise _unavailable()
-    if repository.get_by_hostname(db, hostname) is not None:
+    # another organisation's domain counts too, so this looks at them all
+    with system_session() as system_db:
+        taken = repository.get_by_hostname(system_db, hostname) is not None
+    if taken:
         raise AppError(409, "custom_domains.taken", hostname=hostname)
     if repository.count_domains(db, employee.organisation_id) >= Env.MAX_DOMAINS_PER_ORGANISATION:
         raise AppError(409, "custom_domains.too_many", limit=Env.MAX_DOMAINS_PER_ORGANISATION)

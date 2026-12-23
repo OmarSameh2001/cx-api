@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from common.errors import CodedHTTPException
 from common.rate_limit import client_ip, enforce
 from config import AuthEnv, SSOEnv
-from db import get_db
+from db import get_db, get_system_db
 from modules.auth import service as auth_service
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -68,7 +68,8 @@ def callback(
     code: Optional[str] = Query(default=None, max_length=4096),
     state: Optional[str] = Query(default=None, max_length=512),
     error: Optional[str] = Query(default=None, max_length=256),
-    db: Session = Depends(get_db),
+    # finds the account by the provider's identity or email, in any organisation
+    db: Session = Depends(get_system_db),
     flow_cookie: Optional[str] = Cookie(default=None, alias=SSOEnv.SSO_FLOW_COOKIE_NAME),
     user_agent: Optional[str] = Header(default=None, alias="User-Agent"),
 ):

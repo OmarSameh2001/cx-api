@@ -6,14 +6,12 @@ METHODS = "GET, POST, PUT, DELETE, OPTIONS"
 
 
 def _verified_owner(origin: str):
-    from db import SessionLocal
+    from db import system_session
     from modules.custom_domains import service
 
-    db = SessionLocal()
-    try:
+    # reads every organisation's domains: whose this one is isn't known yet
+    with system_session() as db:
         return service.organisation_for_origin(db, origin)
-    finally:
-        db.close()
 
 
 class CustomDomainCorsMiddleware:

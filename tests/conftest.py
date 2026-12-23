@@ -4,6 +4,10 @@ Requests go through the real app (middleware, auth, routing, error handlers)
 with real signed tokens. `get_db` yields a FakeSession that records writes,
 and each test stubs the repository functions it relies on. TestClient is
 used without a `with` block, so the app's startup DB ping never runs.
+
+Code that looks across organisations opens `db.system_session()` itself, past
+the `get_db` override: it gets the same FakeSession, marked as a system one.
+A test that still reaches a real engine fails (see _no_real_database).
 """
 
 import os
@@ -16,8 +20,11 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
+import db as database
 import main
+from common import db_scope
 from common.rate_limit import limiter
 from db import get_db
 from modules.auth.service import _encode_access_token
@@ -31,6 +38,7 @@ class FakeSession:
         self.deleted = []
         self.commits = 0
         self.rollbacks = 0
+        self.info = {}  # where db_scope keeps the session's organisation
         self._next_id = 1000
 
     def _assign_id(self, obj):
@@ -74,6 +82,18 @@ class FakeSession:
         raise AssertionError("unexpected query: stub the repository function instead")
 
 
+class FakeSystemSession:
+    """The test's FakeSession as `system_session()` opens it: writes land in
+    the same place, but it's marked as one that sees every organisation."""
+
+    def __init__(self, db):
+        self._db = db
+        self.info = {db_scope.SYSTEM: True}
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
 @pytest.fixture
 def db():
     return FakeSession()
@@ -81,9 +101,41 @@ def db():
 
 @pytest.fixture
 def client(db):
-    main.app.dependency_overrides[get_db] = lambda: db
+    def session_of_a_request():
+        # the app opens a new session per request; here one is shared, so
+        # it forgets the organisation the last request worked for
+        db.info.clear()
+        return db
+
+    main.app.dependency_overrides[get_db] = session_of_a_request
     yield TestClient(main.app)
     main.app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def _system_sessions_are_fake(monkeypatch, db):
+    monkeypatch.setattr(database, "SystemSession", lambda: FakeSystemSession(db))
+
+
+_real_connections: list[str] = []
+
+
+def _refuse_to_connect(dialect, record, args, params):
+    _real_connections.append(str(params.get("host")))
+    raise AssertionError("a test tried to connect to a real database: stub what it reads instead")
+
+
+for _engine in (database.engine, database.system_engine):
+    event.listen(_engine, "do_connect", _refuse_to_connect)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_database():
+    # checked again at the end, as code under test may swallow the error
+    yield
+    tried = len(_real_connections)
+    _real_connections.clear()
+    assert not tried, "the test tried to connect to a real database"
 
 
 from modules.auth import service as _auth_service  # noqa: E402
@@ -126,6 +178,24 @@ REAL_PUBLIC_ORIGIN = _custom_domains_service.public_origin
 
 
 @pytest.fixture(autouse=True)
+def _links_know_their_organisation(monkeypatch):
+    # a public link, or a tablet's code or token, is first looked up for its
+    # organisation only; tests stub the full lookup, so the answer is its row's
+    from modules.forms import repository as forms_repo
+    from modules.kiosks import repository as kiosks_repo
+
+    def organisation_of(row):
+        return row.organisation_id if row is not None else None
+
+    monkeypatch.setattr(forms_repo, "organisation_of_token",
+                        lambda db, token: organisation_of(forms_repo.get_form_by_token(db, token)))
+    monkeypatch.setattr(kiosks_repo, "organisation_of_token_hash",
+                        lambda db, hashed: organisation_of(kiosks_repo.get_by_token_hash(db, hashed)))
+    monkeypatch.setattr(kiosks_repo, "organisation_of_code_hash",
+                        lambda db, hashed: organisation_of(kiosks_repo.get_by_code_hash(db, hashed)))
+
+
+@pytest.fixture(autouse=True)
 def _no_brand(monkeypatch):
     # respondent pages carry the organisation's brand (T2.10.16), read from
     # its row; tests of it put the real one back (REAL_BRAND_FOR)
@@ -136,9 +206,12 @@ def _no_brand(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_custom_domain(monkeypatch):
-    # emailed links go on the organisation's verified domain (T2.10.17); none
-    # unless a test sets one
+    # emailed links go on the organisation's verified domain (T2.10.17), and a
+    # request from another origin asks whose it is; none unless a test sets one
+    from modules.custom_domains import repository as custom_domains_repo
+
     monkeypatch.setattr(_custom_domains_service, "public_origin", lambda db, organisation_id: None)
+    monkeypatch.setattr(custom_domains_repo, "verified_hosts", lambda db: {})
 
 
 @pytest.fixture(autouse=True)

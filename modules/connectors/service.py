@@ -23,6 +23,7 @@ from loguru import logger
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from common.db_scope import organisation_scope
 from common.errors import AppError
 from common.services import safe_http, secrets
 from config import ConnectorsEnv as Env
@@ -345,7 +346,8 @@ def deliver_due(db: Session, *, limit: Optional[int] = None, organisation_id: Op
     )
     db.commit()
     for link in rows:
-        send_one(db, link)
-        counts["retrying" if link.status == "pending" else link.status] += 1
-        db.commit()
+        with organisation_scope(db, link.organisation_id):
+            send_one(db, link)
+            counts["retrying" if link.status == "pending" else link.status] += 1
+            db.commit()
     return counts

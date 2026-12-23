@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from common.errors import AppError
 from common.rate_limit import client_ip, count_failure, enforce, refuse_if_full
 from config import AuthEnv, SSOEnv
-from db import get_db
+from db import get_db, get_system_db
 from modules.subscriptions import policy as subscription_policy
 
 from . import controller, service
@@ -97,7 +97,8 @@ def employee_login(
     payload: LoginRequest,
     response: Response,
     request: Request,
-    db: Session = Depends(get_db),
+    # signing in finds the account before its organisation is known
+    db: Session = Depends(get_system_db),
     user_agent: Optional[str] = Header(default=None, alias="User-Agent"),
 ):
     # guessing passwords: every attempt counts per IP; per account only the
@@ -123,7 +124,7 @@ def employee_login(
 def refresh(
     response: Response,
     request: Request,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_system_db),
     refresh_token: Optional[str] = Cookie(default=None, alias=AuthEnv.REFRESH_COOKIE_NAME),
     user_agent: Optional[str] = Header(default=None, alias="User-Agent"),
 ):
@@ -133,7 +134,7 @@ def refresh(
 @router.post("/logout", response_model=LogoutResponse)
 def logout(
     response: Response,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_system_db),
     refresh_token: Optional[str] = Cookie(default=None, alias=AuthEnv.REFRESH_COOKIE_NAME),
 ):
     return controller.logout(db, refresh_token, response)

@@ -5,7 +5,7 @@ from common.decorator.permission import require_permission
 from common.errors import AppError
 from common.rate_limit import client_ip, count_failure, enforce, refuse_if_full
 from config import PasswordsEnv as Env
-from db import get_db
+from db import get_db, get_system_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
@@ -20,7 +20,7 @@ def forgot(
     payload: ForgotRequest,
     request: Request,
     background: BackgroundTasks,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_system_db),
 ):
     """Public. Always the same 202: nothing says whether the email has an
     account. The email (if there is one) is made and sent after the answer."""
@@ -33,7 +33,9 @@ def forgot(
 
 
 @router.post("/reset", response_model=Done)
-def reset(payload: ResetRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+def reset(
+    payload: ResetRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_system_db),
+):
     """Public: the emailed link's token is the credential."""
     ip = client_ip(request)
     enforce(f"pwd-reset-ip:{ip}", Env.PASSWORD_RESETS_PER_MINUTE_PER_IP, 60)

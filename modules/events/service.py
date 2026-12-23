@@ -8,17 +8,21 @@ each pending event to its registered handlers, one event per transaction:
   handler that succeeded is never run again for that event;
 - a handler that fails is retried on a later run with backoff; after
   EVENTS_MAX_ATTEMPTS the event is marked failed and logged to failed_jobs;
-- rows are locked with SKIP LOCKED, so two relays never take the same event.
+- the attempt is saved before the handlers run, so one that takes the process
+  down counts as failed too and can't hold up the events behind it;
+- rows are locked with SKIP LOCKED, so two relays never take the same event;
+- failed events are kept until replay_failed() queues them again.
 """
 
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from loguru import logger
 from sqlalchemy.orm import Session
 
-from common.events.registry import handlers_for
+from common.db_scope import organisation_scope
+from common.events.registry import Handler, handlers_for
 from config import EventsEnv
 from modules.jobs import service as jobs_service
 
@@ -61,13 +65,30 @@ def _backoff(attempts: int) -> timedelta:
     return timedelta(seconds=seconds)
 
 
+def _claim(db: Session, event: OutboxEvent) -> Optional[OutboxEvent]:
+    """Counts this attempt and pushes the event back, in a commit of its own:
+    if a handler takes the process down, both are already saved.
+
+    The commit lets go of the event's lock, so it's taken again for the
+    handlers. In between, other relays find the event not due. If this process
+    stalled for so long that one did take it, the attempts have moved on and
+    it's theirs: None."""
+    event_id, attempt = event.id, event.attempts + 1
+    event.attempts = attempt
+    event.available_at = _now() + _backoff(attempt)
+    db.commit()
+    return repository.lock_pending_event(db, event_id, attempt=attempt)
+
+
+def _unfinished(db: Session, event: OutboxEvent) -> dict[str, Handler]:
+    finished = repository.processed_handlers(db, event.id)
+    return {name: fn for name, fn in handlers_for(event.event_type).items() if name not in finished}
+
+
 def _process(db: Session, event: OutboxEvent) -> list[tuple[str, BaseException]]:
     """Runs the handlers that haven't finished for this event yet."""
-    finished = repository.processed_handlers(db, event.id)
     errors: list[tuple[str, BaseException]] = []
-    for name, fn in handlers_for(event.event_type).items():
-        if name in finished:
-            continue
+    for name, fn in _unfinished(db, event).items():
         try:
             with db.begin_nested():
                 fn(db, event)
@@ -87,13 +108,22 @@ def relay(db: Session) -> dict[str, int]:
     for event_id in ids:
         if time.monotonic() - started > EventsEnv.EVENTS_RELAY_MAX_SECONDS:
             break  # the rest wait for the next run
-        event = repository.lock_pending_event(db, event_id)
+        event = repository.lock_pending_event(db, event_id, due_by=_now())
+        # out of attempts but still pending: the last one never came back
+        crashed = event is not None and event.attempts >= EventsEnv.EVENTS_MAX_ATTEMPTS
+        if event is not None and not crashed:
+            event = _claim(db, event)
         if event is None:
             db.rollback()
             counts["skipped"] += 1
             continue
 
-        errors = _process(db, event)
+        if crashed:
+            stopped = RuntimeError("the process stopped before the last attempt finished")
+            errors = [(name, stopped) for name in _unfinished(db, event)]
+        else:
+            with organisation_scope(db, event.organisation_id):
+                errors = _process(db, event)
         now = _now()
         given_up: list[tuple[str, BaseException]] = []
         if not errors:
@@ -101,7 +131,6 @@ def relay(db: Session) -> dict[str, int]:
             event.processed_at = now
             counts["done"] += 1
         else:
-            event.attempts += 1
             event.last_error = "; ".join(f"{n}: {type(e).__name__}: {e}" for n, e in errors)[:_MAX_ERROR]
             if event.attempts >= EventsEnv.EVENTS_MAX_ATTEMPTS:
                 event.status = "failed"
@@ -128,6 +157,25 @@ def relay(db: Session) -> dict[str, int]:
     return counts
 
 
+def failed_events(db: Session, event_ids: Optional[Sequence[int]] = None) -> list[OutboxEvent]:
+    """The events given up on: all of them, or those among `event_ids`."""
+    return repository.failed_events(db, event_ids)
+
+
+def unfinished_handlers(db: Session, event: OutboxEvent) -> list[str]:
+    """What a replay of this event would run, handlers added since included."""
+    finished = repository.processed_handlers(db, event.id)
+    return [name for name in handlers_for(event.event_type) if name not in finished]
+
+
+def replay_failed(db: Session, event_ids: Optional[Sequence[int]] = None) -> int:
+    """Queues failed events again (all, or those among `event_ids`) with all
+    their attempts back, for the next relay run. Handlers that had finished
+    are not run again. Returns how many."""
+    return repository.replay_failed(db, event_ids, now=_now())
+
+
 def purge_old_events(db: Session) -> int:
+    """Deletes events handled long ago. Failed ones are kept: see replay_failed."""
     cutoff = _now() - timedelta(days=EventsEnv.EVENTS_RETENTION_DAYS)
     return repository.delete_finished_before(db, cutoff)

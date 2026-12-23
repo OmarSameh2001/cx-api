@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from common.decorator.permission import require_permission
+from common.decorator.platform_admin import db_for_caller
 from common.dto import Page
-from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
@@ -24,7 +24,7 @@ def list_units(
     type: Optional[str] = Query(default=None, max_length=64),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0, le=1_000_000),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.list_units(
@@ -36,7 +36,7 @@ def list_units(
 @require_permission("units:create")
 def create_unit(
     payload: UnitCreate,
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.create_unit(db, payload, employee)
@@ -48,7 +48,7 @@ def get_unit(
     unit_id: int,
     # optional: defaults to the caller's own; another org is platform admins only
     organisation_id: Optional[int] = Query(default=None),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.get_unit(db, unit_id, employee, organisation_id)
@@ -61,7 +61,7 @@ def update_unit(
     payload: UnitUpdate,
     # optional: defaults to the caller's own; another org is platform admins only
     organisation_id: Optional[int] = Query(default=None),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.update_unit(db, unit_id, employee, organisation_id, payload)
@@ -73,7 +73,7 @@ def delete_unit(
     unit_id: int,
     # optional: defaults to the caller's own; another org is platform admins only
     organisation_id: Optional[int] = Query(default=None),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     controller.delete_unit(db, unit_id, employee, organisation_id)

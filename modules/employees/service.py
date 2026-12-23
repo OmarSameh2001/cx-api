@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from common.errors import AppError
+from db import system_session
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.service import hash_password
@@ -131,15 +132,30 @@ def employee_for_edit(db: Session, employee_id: int, actor: EmployeePrincipal) -
     return employee
 
 
+def _email_in_use(email: str, *, except_id: Optional[int] = None) -> bool:
+    """Emails are unique across organisations, so this looks at them all. It
+    says only yes or no: whose it is stays here."""
+    with system_session() as db:
+        found = repository.get_employee_by_email(db, email)
+        return found is not None and found.id != except_id
+
+
+def _username_in_use(username: str, *, except_id: Optional[int] = None) -> bool:
+    """The same for usernames."""
+    with system_session() as db:
+        found = repository.get_employee_by_username(db, username)
+        return found is not None and found.id != except_id
+
+
 def create_employee(
     db: Session, *, payload: EmployeeCreate, actor: EmployeePrincipal
 ) -> Employee:
     organisation_id, assigned_unit_ids = actor.organisation_id, actor.assigned_unit_ids
     if payload.unit_id not in assigned_unit_ids:
         raise AppError(403, "employees.unit_not_assigned")
-    if repository.get_employee_by_email(db, str(payload.email)) is not None:
+    if _email_in_use(str(payload.email)):
         raise AppError(409, "employees.email_in_use")
-    if repository.get_employee_by_username(db, payload.username) is not None:
+    if _username_in_use(payload.username):
         raise AppError(409, "employees.username_in_use")
     if payload.external_id and repository.get_employee_by_external_id(
         db, payload.external_id, organisation_id
@@ -190,12 +206,10 @@ def update_employee(
             raise AppError(403, "employees.own_role")
     if "email" in data:
         data["email"] = str(data["email"])
-        existing = repository.get_employee_by_email(db, data["email"])
-        if existing is not None and existing.id != employee_id:
+        if _email_in_use(data["email"], except_id=employee_id):
             raise AppError(409, "employees.email_in_use")
     if "username" in data:
-        existing = repository.get_employee_by_username(db, data["username"])
-        if existing is not None and existing.id != employee_id:
+        if _username_in_use(data["username"], except_id=employee_id):
             raise AppError(409, "employees.username_in_use")
     if "external_id" in data and data["external_id"]:
         existing = repository.get_employee_by_external_id(db, data["external_id"], organisation_id)

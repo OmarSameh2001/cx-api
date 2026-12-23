@@ -21,6 +21,16 @@ def get_kiosk(db: Session, kiosk_id: int) -> Optional[Kiosk]:
     return db.get(Kiosk, kiosk_id)
 
 
+def organisation_of_token_hash(db: Session, token_hash: str) -> Optional[int]:
+    """Whose kiosk a tablet's token belongs to, and nothing else about it."""
+    return db.scalar(select(Kiosk.organisation_id).where(Kiosk.token_hash == token_hash))
+
+
+def organisation_of_code_hash(db: Session, code_hash: str) -> Optional[int]:
+    """Whose kiosk a pairing code is for, and nothing else about it."""
+    return db.scalar(select(Kiosk.organisation_id).where(Kiosk.pairing_code_hash == code_hash))
+
+
 def get_by_token_hash(db: Session, token_hash: str) -> Optional[Kiosk]:
     return db.scalars(select(Kiosk).where(Kiosk.token_hash == token_hash)).first()
 

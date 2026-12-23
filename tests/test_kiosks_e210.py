@@ -100,7 +100,7 @@ def test_reading_needs_no_more_than_kiosks_read(client, kiosks):
     assert _create(client, headers=READER).status_code == 403
 
 
-def test_a_code_pairs_one_tablet_once_and_a_new_code_unpairs_it(client, kiosks):
+def test_a_code_pairs_one_tablet_once_and_a_new_code_unpairs_it(client, db, kiosks):
     kid = _create(client).json()["id"]
     code = client.post(f"/kiosks/{kid}/pairing", headers=ADMIN).json()["code"]
     assert len(code) == 8
@@ -111,10 +111,10 @@ def test_a_code_pairs_one_tablet_once_and_a_new_code_unpairs_it(client, kiosks):
     assert client.post("/public/kiosk/pair", json={"code": code}).status_code == 404
     row = kiosks[kid]
     assert row.token_hash and token not in str(vars(row))  # only its hash is kept
-    assert kiosks_service.device(None, token) is row
+    assert kiosks_service.device(db, token) is row
     client.post(f"/kiosks/{kid}/pairing", headers=ADMIN)
     with pytest.raises(Exception) as err:
-        kiosks_service.device(None, token)
+        kiosks_service.device(db, token)
     assert "kiosks.unpaired" in str(err.value.__dict__)
 
 

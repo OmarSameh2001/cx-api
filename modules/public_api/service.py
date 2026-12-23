@@ -5,10 +5,12 @@ from typing import Any, Optional
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from common.db_scope import enter_organisation
 from common.dto import is_clean_text
 from common.errors import AppError
 from common.services import captcha
 from config import FormsEnv
+from db import system_session
 from modules.customer_assignments import service as assignments
 from modules.customers import repository as customers_repository
 from modules.customers.model import Customer
@@ -62,15 +64,23 @@ def _get_form_for_public(db: Session, token: str) -> PublishedForm:
     always answer what was last published, never the draft."""
     if not is_clean_text(token):
         raise AppError(404, "forms.not_found")
-    form = forms_repository.get_form_by_token(db, token)
-    if form is None:
-        raise AppError(404, "forms.not_found")
-    # on an organisation's own domain only its forms exist (T2.10.17): asked
-    # first, so another's can't even be told apart from a closed one
     from common import request_context
     from modules.custom_domains import service as custom_domains
 
-    custom_domains.ensure_form_on_its_domain(db, request_context.current().origin, form.organisation_id)
+    # Nobody is signed in, so the link says which organisation this is. Only
+    # that is asked across organisations; from there on the request works for
+    # the one organisation, like a signed-in one.
+    with system_session() as system_db:
+        organisation_id = forms_repository.organisation_of_token(system_db, token)
+        if organisation_id is None:
+            raise AppError(404, "forms.not_found")
+        # on an organisation's own domain only its forms exist (T2.10.17): asked
+        # first, so another's can't even be told apart from a closed one
+        custom_domains.ensure_form_on_its_domain(system_db, request_context.current().origin, organisation_id)
+    enter_organisation(db, organisation_id)
+    form = forms_repository.get_form_by_token(db, token)
+    if form is None:
+        raise AppError(404, "forms.not_found")
     if form.is_archived or not form.is_active:
         raise AppError(409, "public_forms.closed")
     # an ended subscription closes every public link, customer link and kiosk

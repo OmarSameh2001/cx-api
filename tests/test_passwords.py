@@ -109,6 +109,16 @@ def test_forgot_answers_the_same_for_a_known_and_an_unknown_email(client, people
     assert started == [7]  # only the real account gets an email
 
 
+def test_forgot_gives_its_connection_back_before_the_email_is_made(client, db, people, monkeypatch):
+    """The request's session outlives the background task, which opens one of
+    its own: holding both, five requests at once would block each other."""
+    people[7] = _person()
+    ended = []
+    monkeypatch.setattr(service, "send_reset_link_to", lambda employee_id, ip: ended.append(db.rollbacks))
+    assert client.post("/passwords/forgot", json={"email": "u7@x.co"}).status_code == 202
+    assert ended == [1]
+
+
 def test_forgot_needs_no_sign_in_and_skips_a_disabled_account(client, people, monkeypatch):
     people[7] = _person(is_active=False)
     started = []
@@ -133,7 +143,6 @@ def test_forgot_per_email_limit_stays_silent_and_per_ip_limit_is_a_429(client, p
 def test_the_link_is_queued_in_the_employees_language_with_an_audit_entry(db, people, mail, monkeypatch):
     person = _person(preferred_locale="ar")
     people[7] = person
-    monkeypatch.setattr("db.SessionLocal", lambda: db)
     monkeypatch.setattr(notifications, "deliver_due", lambda db, limit=None: {})
     service.send_reset_link_to(7, "1.2.3.4")
     (queued,) = mail

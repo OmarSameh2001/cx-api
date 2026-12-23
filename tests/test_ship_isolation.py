@@ -491,6 +491,33 @@ def test_another_units_response_is_missing_for_a_unit_reviewer(client, db, monke
     assert sub.review_status is None and sub.results_revealed is False and db.commits == 0
 
 
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", "/submissions/500", None),
+    ("GET", "/submissions/500/detail", None),
+    ("PUT", "/submissions/500/review", {"status": "in_review"}),
+    ("POST", "/submissions/500/reveal", None),
+])
+def test_a_response_stays_with_the_unit_it_was_answered_in(client, db, monkeypatch, method, path, body):
+    """As the list and results count it: West's (1), not the one its
+    respondent has moved to since, East (9)."""
+    from modules.results import repository as results_repo
+
+    sub = _sub_in_unit(monkeypatch, None)
+    sub.employee = Employee(id=98, organisation_id=MINE, first_name="M", last_name="V", unit_id=9)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 1)
+
+    def ask(unit):
+        return client.request(method, path, json=body, headers=employee_token(
+            id=4, organisation_id=MINE, unit_id=unit, assigned_unit_ids=[unit],
+            permissions=["submissions:read", "submissions:update", "forms:read"]))
+
+    east = ask(9)
+    assert east.status_code == 404 and _code(east) == "submissions.not_found"
+    assert sub.review_status is None and sub.results_revealed is False and db.commits == 0
+    west = ask(1)
+    assert west.status_code == 200, west.text
+
+
 def test_an_admin_and_the_forms_creator_open_any_units_response(client, monkeypatch):
     sub = _sub_in_unit(monkeypatch, 9)
     assert client.get("/submissions/500/detail", headers=_admin()).status_code == 200

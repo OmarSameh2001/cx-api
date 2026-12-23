@@ -17,13 +17,15 @@ Another organisation's kiosk is a 404. Changes go to the audit log.
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from common.db_scope import enter_organisation
 from common.errors import AppError
 from config import KioskEnv as Env
+from db import system_session
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.forms import access as form_access
@@ -150,10 +152,25 @@ def start_pairing(db: Session, kiosk_id: int, employee: EmployeePrincipal) -> tu
 # --- the tablet (no login: its token) ---------------------------------------------------
 
 
+def _enter_its_organisation(db: Session, lookup: Callable[[Session, str], Optional[int]], hashed: str) -> bool:
+    """A tablet isn't signed in: its code or token says whose kiosk it is. Only
+    that is asked across organisations; then the request works for that one
+    organisation. False when nobody's."""
+    with system_session() as system_db:
+        organisation_id = lookup(system_db, hashed)
+    if organisation_id is None:
+        return False
+    enter_organisation(db, organisation_id)
+    return True
+
+
 def pair(db: Session, code: str) -> str:
     """The device token for a valid code, which then stops working. A wrong,
     used or expired code all read the same."""
-    row = repository.get_by_code_hash(db, _hash(_normal_code(code)), lock=True)
+    hashed = _hash(_normal_code(code))
+    if not _enter_its_organisation(db, repository.organisation_of_code_hash, hashed):
+        raise AppError(404, "kiosks.code_invalid")
+    row = repository.get_by_code_hash(db, hashed, lock=True)
     if row is None or row.pairing_expires_at is None or row.pairing_expires_at < _now() or not row.is_active:
         raise AppError(404, "kiosks.code_invalid")
     token = secrets.token_urlsafe(32)
@@ -171,7 +188,10 @@ def device(db: Session, token: Optional[str]) -> Kiosk:
     replaced by a new pairing, a deleted kiosk) is a 401; paused, a 409."""
     if not token or len(token) > 128:
         raise AppError(401, "kiosks.unpaired")
-    row = repository.get_by_token_hash(db, _hash(token))
+    hashed = _hash(token)
+    if not _enter_its_organisation(db, repository.organisation_of_token_hash, hashed):
+        raise AppError(401, "kiosks.unpaired")
+    row = repository.get_by_token_hash(db, hashed)
     if row is None:
         raise AppError(401, "kiosks.unpaired")
     if not row.is_active:

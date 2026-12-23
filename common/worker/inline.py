@@ -17,7 +17,7 @@ from loguru import logger
 
 from common.services.redis_client import get_redis, key as redis_key
 from config import RedisEnv
-from db import SessionLocal
+from db import system_session
 
 from .registry import JOBS, Job
 
@@ -41,7 +41,7 @@ def _record_failure(job: Job, run_id: str, kwargs: dict, retries: int, exc: Base
     from modules.jobs import service as jobs_service
 
     try:
-        with SessionLocal() as db:
+        with system_session() as db:
             jobs_service.record_failure(
                 db, task_id=run_id, task_name=job.name, args=(), kwargs=kwargs,
                 retries=retries, error=exc, traceback=traceback.format_exc(),

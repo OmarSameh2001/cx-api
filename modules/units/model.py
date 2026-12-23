@@ -40,11 +40,11 @@ class Unit(Base):
         remote_side="Unit.id", back_populates="child_units"
     )
     # left to the database: a unit still in use can't be deleted (units.in_use),
-    # rather than its sub-units and employees being cut loose
+    # rather than its sub-units, employees and assignments being cut loose
     child_units: Mapped[List["Unit"]] = relationship(back_populates="parent_unit", passive_deletes="all")
 
     employees: Mapped[List["Employee"]] = relationship(
         back_populates="unit", foreign_keys="Employee.unit_id", passive_deletes="all"
     )
     head: Mapped[Optional["Employee"]] = relationship(foreign_keys=[head_employee_id])
-    assignments: Mapped[List["Assignment"]] = relationship(back_populates="unit")
+    assignments: Mapped[List["Assignment"]] = relationship(back_populates="unit", passive_deletes="all")

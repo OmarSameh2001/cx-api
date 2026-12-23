@@ -1,14 +1,15 @@
 import code
+import os
 
 import click
 import uvicorn
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import bindparam, select, text
+from sqlalchemy import Engine, bindparam, create_engine, select, text
 
 import models  # noqa: F401  registers all models on Base.metadata
 from db import Base
-from db import SessionLocal, engine
+from db import DATABASE_URL, SystemSession, engine, system_engine
 from modules.auth.service import hash_password
 from modules.customers.model import Customer
 from modules.employees.model import Employee
@@ -20,6 +21,11 @@ from modules.units.model import Unit
 
 def _alembic_cfg() -> Config:
     return Config("alembic.ini")
+
+
+def _owner_engine() -> Engine:
+    """Signed in as the tables' owner, as migrations are (migrations/env.py)."""
+    return create_engine(os.getenv("MIGRATIONS_DATABASE_URL") or DATABASE_URL, future=True, hide_parameters=True)
 
 
 @click.group()
@@ -38,16 +44,17 @@ def dev(host: str, port: int, reload: bool):
 
 @cli.command("db:ping")
 def db_ping():
-    """Verify the database connection."""
-    with engine.connect() as conn:
-        conn.execute(text("SELECT 1"))
-    click.echo(f"OK — connected to {engine.url}")
+    """Verify both database connections (DATABASE_URL and SYSTEM_DATABASE_URL)."""
+    for each in (engine, system_engine):
+        with each.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        click.echo(f"OK — connected to {each.url}")
 
 
 @cli.command("db:create")
 def db_create():
     """Create all tables from SQLAlchemy metadata."""
-    Base.metadata.create_all(engine)
+    Base.metadata.create_all(_owner_engine())
     click.echo("Tables created.")
 
 
@@ -57,7 +64,7 @@ def db_drop(yes: bool):
     """Drop all tables."""
     if not yes:
         click.confirm("Drop ALL tables? This is destructive.", abort=True)
-    Base.metadata.drop_all(engine)
+    Base.metadata.drop_all(_owner_engine())
     click.echo("Tables dropped.")
 
 
@@ -67,8 +74,9 @@ def db_reset(yes: bool):
     """Drop and recreate all tables."""
     if not yes:
         click.confirm("Reset database (drop + create)?", abort=True)
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    owner = _owner_engine()
+    Base.metadata.drop_all(owner)
+    Base.metadata.create_all(owner)
     click.echo("Database reset.")
 
 
@@ -120,10 +128,43 @@ def db_stamp(revision: str):
     command.stamp(_alembic_cfg(), revision)
 
 
+@cli.command("db:rls-check")
+def db_rls_check():
+    """Check that row-level security keeps organisations apart. Only reads;
+    exits 1 if anything is wrong."""
+    import rls_check
+
+    click.echo(f"the API signs in as {engine.url.username}")
+    report = rls_check.run(_owner_engine())
+    for note in report.notes:
+        click.echo(note)
+    for problem in report.problems:
+        click.echo(f"PROBLEM  {problem}")
+    if report.problems:
+        raise SystemExit(1)
+    click.echo("OK — no organisation sees another's rows")
+
+
+@cli.command("db:roles")
+@click.option("--yes", is_flag=True, help="Skip confirmation prompt.")
+def db_roles(yes: bool):
+    """Give cx_app and cx_system a new password each, and write their URLs to
+    db-roles/.env (git ignores it)."""
+    import db_roles as roles
+
+    if not yes:
+        click.confirm("Set new passwords for cx_app and cx_system? Anything using the old ones stops working.", abort=True)
+    try:
+        roles.set_logins(_owner_engine(), DATABASE_URL)
+    except roles.RolesError as exc:
+        raise click.ClickException(str(exc))
+    click.echo(f"Done. The two URLs are in {roles.FILE}")
+
+
 @cli.command("db:seed")
 def db_seed():
     """Seed dummy data for local login (organisation, units, roles, employees, customer)."""
-    db = SessionLocal()
+    db = SystemSession()
     try:
         plan = db.execute(
             select(SubscriptionPlan).where(SubscriptionPlan.name == "Pro")
@@ -280,6 +321,27 @@ def db_seed():
         db.close()
 
 
+@cli.command("db:seed-leave")
+def db_seed_leave():
+    """Seed the "Leave Demo" organisation for the leave-request workflow
+    (units, roles, employees, form). Run again, it changes nothing."""
+    import seed_leave
+
+    db = SystemSession()
+    try:
+        if seed_leave.seed(db):
+            click.echo(f"{seed_leave.ORG_NAME} seeded.")
+        else:
+            click.echo(f"{seed_leave.ORG_NAME} is already there: nothing changed. It was seeded with:")
+        for line in seed_leave.summary():
+            click.echo(line)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 @cli.command("password-reset:link")
 @click.argument("email")
 def password_reset_link(email: str):
@@ -287,7 +349,7 @@ def password_reset_link(email: str):
     which have no inbox). Prints nothing, and exits 1, if there is none."""
     from config import NotificationsEnv
 
-    db = SessionLocal()
+    db = SystemSession()
     try:
         link = db.execute(
             text(
@@ -312,7 +374,7 @@ def platform_admin(email: str, revoke: bool):
     Deliberately CLI-only: no API endpoint sets this flag. The employee must
     log in again for the change to reach their token.
     """
-    db = SessionLocal()
+    db = SystemSession()
     try:
         employee = db.execute(
             select(Employee).where(Employee.email == email)
@@ -400,7 +462,7 @@ def e2e_isolation(remove: bool, tag: str):
     if tag and not tag.isalnum():
         raise click.BadParameter("letters and digits only", param_hint="--tag")
     suffix = f"-{tag.lower()}" if tag else ""
-    db = SessionLocal()
+    db = SystemSession()
     try:
         removed = _e2e_isolation_remove(db, tag)
         db.commit()
@@ -446,7 +508,7 @@ def results_backfill(form_id, rescore: bool):
     the same rows. Without --rescore, stored scores are never changed."""
     from modules.submissions import service as submissions_service
 
-    db = SessionLocal()
+    db = SystemSession()
     try:
         counts = submissions_service.rebuild_results(db, form_id=form_id, update_score=rescore)
         done = counts["same"] + counts["changed"] + counts["differs"]
@@ -457,6 +519,37 @@ def results_backfill(form_id, rescore: bool):
     except Exception:
         db.rollback()
         raise
+    finally:
+        db.close()
+
+
+@cli.command("events:replay")
+@click.argument("event_ids", nargs=-1, type=int)
+@click.option("--yes", is_flag=True, help="Skip confirmation prompt.")
+def events_replay(event_ids: tuple[int, ...], yes: bool):
+    """Queue failed events again: all of them, or only EVENT_IDS. Lists them
+    first, with what would run: handlers that already finished are not run
+    again, and ones added since the event are."""
+    from modules.events import service as events_service
+
+    db = SystemSession()
+    try:
+        failed = events_service.failed_events(db, list(event_ids) or None)
+        ids = [e.id for e in failed]
+        for e in failed:
+            click.echo(f"{e.id}  {e.created_at:%Y-%m-%d %H:%M}  {e.event_type}  {e.aggregate_type} {e.aggregate_id}  "
+                       f"organisation {e.organisation_id}  {' '.join((e.last_error or '').split())[:200]}")
+            click.echo(f"    runs: {', '.join(events_service.unfinished_handlers(db, e)) or 'nothing'}")
+        db.rollback()  # no open transaction while waiting for the answer
+        others = [str(i) for i in event_ids if i not in ids]
+        if others:
+            click.echo(f"not failed events, left alone: {', '.join(others)}")
+        if not ids:
+            click.echo("Nothing to replay.")
+            return
+        if not yes:
+            click.confirm(f"Replay {len(ids)} event(s)?", abort=True)
+        click.echo(f"{events_service.replay_failed(db, ids)} event(s) queued again for the next relay run.")
     finally:
         db.close()
 
@@ -504,7 +597,7 @@ def grading_eval(worst: int):
 @cli.command("shell")
 def shell():
     """Open a Python REPL with `db` session and models loaded."""
-    namespace = {"db": SessionLocal(), "engine": engine, "Base": Base, "models": models}
+    namespace = {"db": SystemSession(), "engine": engine, "Base": Base, "models": models}
     code.interact(banner="cx-api shell — `db`, `engine`, `Base`, `models` available.", local=namespace)
 
 

@@ -5,6 +5,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     Index,
@@ -92,6 +93,11 @@ class Submission(Base):
     subject_source: Mapped[Optional[str]] = mapped_column(String(8))
     user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id"), index=True)
     form_id: Mapped[int] = mapped_column(ForeignKey("forms.id"), nullable=False, index=True)
+    # the form's organisation, for row-level security (E3.2). A trigger in the
+    # database fills it from the form on insert; never set here.
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"), nullable=False, index=True, server_default=FetchedValue()
+    )
     # the published version answered; answers are checked, scored and shown
     # against its questions, whatever the form looks like now
     form_version_id: Mapped[Optional[int]] = mapped_column(

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from common.decorator.permission import require_permission
-from common.decorator.platform_admin import platform_admin
+from common.decorator.platform_admin import db_for_caller, platform_admin, platform_admin_db
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -36,7 +36,7 @@ def catalogue():
 @router.get("/platform-events", response_model=AuditPage)
 def list_platform_events(
     payload: Annotated[AuditQuery, Query()],
-    db: Session = Depends(get_db),
+    db: Session = Depends(platform_admin_db),
     _: EmployeePrincipal = Depends(platform_admin),
 ):
     """Entries with no organisation: platform administration and sign-ins
@@ -50,7 +50,7 @@ def record_history(
     entity_id: int,
     cursor: Optional[str] = Query(default=None, max_length=120),
     limit: int = Query(default=20, ge=1, le=100),
-    db: Session = Depends(get_db),
+    db: Session = Depends(db_for_caller),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     """One record's change log, newest first. Readable by anyone who may

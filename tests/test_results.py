@@ -233,11 +233,18 @@ def test_empty_answers_have_no_row(empty):
 @pytest.fixture
 def finished(exam, db, monkeypatch):
     deleted = []
-    monkeypatch.setattr(results_repo, "delete_values", lambda db, sid: deleted.append(sid))
+    rows = {}  # submission id -> the unit its rows have, while it has any
+
+    def delete_values(db, sid):
+        deleted.append(sid)
+        rows.pop(sid, None)
+
+    monkeypatch.setattr(results_repo, "delete_values", delete_values)
+    monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: rows.get(sid))
     sub = make_submission(exam, status="submitted", submitted_at=START + timedelta(minutes=5),
                           started_at=START, answers={"101": "A", "102": "Because"}, score=62.5)
     sub.employee = Employee(id=2, unit_id=44)
-    return SimpleNamespace(sub=sub, deleted=deleted)
+    return SimpleNamespace(sub=sub, deleted=deleted, rows=rows)
 
 
 def test_regrade_rewrites_the_rows(db, finished):
@@ -245,6 +252,13 @@ def test_regrade_rewrites_the_rows(db, finished):
     assert finished.deleted == [finished.sub.id]
     assert [(r.field_id, r.unit_id, r.duration_seconds) for r in values(db)] == [(101, 44, 300), (102, 44, 300)]
     assert finished.sub.scores["total"] == pytest.approx(62.5)
+
+
+def test_regrade_keeps_the_unit_answered_in_after_the_respondent_moves(db, finished):
+    finished.rows[finished.sub.id] = 40  # answered there; unit 44 is where they are now
+    subs_service.regrade_submission(db, finished.sub, update_score=False)
+    assert finished.deleted == [finished.sub.id]
+    assert [r.unit_id for r in values(db)] == [40, 40]
 
 
 def test_regrade_keeps_a_different_stored_score_unless_asked(db, finished):

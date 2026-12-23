@@ -108,15 +108,13 @@ def _queue_changed_email(db: Session, employee: Employee) -> None:
 def send_pending_emails() -> None:
     """Sends what was just queued, instead of waiting for the next worker
     run. A failure stays queued for the worker to retry."""
-    from db import SessionLocal
+    from db import system_session
 
-    db = SessionLocal()
     try:
-        notifications.deliver_due(db, limit=10)
+        with system_session() as db:
+            notifications.deliver_due(db, limit=10)
     except Exception:
         logger.exception("password emails: sending failed, the worker will retry")
-    finally:
-        db.close()
 
 
 # --- forgot -------------------------------------------------------------------------
@@ -130,28 +128,29 @@ def find_for_forgot(db: Session, email: str) -> Optional[int]:
     if limiter.hit(f"pwd-forgot-email:{email}", Env.PASSWORD_FORGOTS_PER_HOUR_PER_EMAIL, 3600) is not None:
         return None
     employee = auth_repository.get_employee_by_email(db, email)
-    return employee.id if employee is not None and employee.is_active else None
+    employee_id = employee.id if employee is not None and employee.is_active else None
+    # Give the connection back now: the request's session stays open until the
+    # background task is done, and that task needs a connection of its own.
+    db.rollback()
+    return employee_id
 
 
 def send_reset_link_to(employee_id: int, ip: Optional[str]) -> None:
     """The part of "forgot password" that differs for a real account, run
     after the answer was sent. Its own session; never raises."""
-    from db import SessionLocal
+    from db import system_session
 
-    db = SessionLocal()
     try:
-        employee = employees_repository.get_employee(db, employee_id)
-        if employee is None or not employee.is_active:
-            return
-        _queue_reset_email(db, employee)
-        audit.record(db, "auth.password_reset_requested", entity=employee, actor_id=None, ip=ip)
-        db.commit()
-        notifications.deliver_due(db, limit=10)
+        with system_session() as db:
+            employee = employees_repository.get_employee(db, employee_id)
+            if employee is None or not employee.is_active:
+                return
+            _queue_reset_email(db, employee)
+            audit.record(db, "auth.password_reset_requested", entity=employee, actor_id=None, ip=ip)
+            db.commit()
+            notifications.deliver_due(db, limit=10)
     except Exception:
-        db.rollback()
         logger.exception("password reset link for employee {} failed", employee_id)
-    finally:
-        db.close()
 
 
 def send_admin_link(db: Session, employee: Employee, *, actor_id: int, ip: Optional[str]) -> None:
