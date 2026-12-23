@@ -310,9 +310,9 @@ def test_supabase_s_api_roles_may_have_no_rights():
     assert rls_check.api_role_problems({}) == []
     names = ["alembic_version", "assignments", "customers", "employees", "failed_jobs", "forms"]
     assert rls_check.api_role_problems({"authenticated": ["forms"], "anon": names}) == [
-        "anon, a role of Supabase's own API, still has rights on 6 public table(s): "
+        "anon, a role of Supabase's own API, still has rights on 6 public table(s) or function(s): "
         "alembic_version, assignments, customers, employees, failed_jobs...",
-        "authenticated, a role of Supabase's own API, still has rights on 1 public table(s): forms",
+        "authenticated, a role of Supabase's own API, still has rights on 1 public table(s) or function(s): forms",
     ]
 
 
@@ -446,6 +446,11 @@ def test_a_table_open_to_supabase_s_api_is_found(checked):
     # as every table is before migration 9c0d1e2f3a4b
     _, report = checked(open_to=["anon", "authenticated"])
     assert [problem.split(",")[0] for problem in report.problems] == ["anon", "authenticated"]
+
+
+def test_functions_are_looked_at_too():
+    # a new one is open to everyone until its migration says otherwise
+    assert "has_function_privilege(r.oid, p.oid, 'EXECUTE')" in rls_check._API_ROLES
 
 
 def test_it_needs_a_role_that_sees_everything(checked):

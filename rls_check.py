@@ -83,12 +83,12 @@ def setup_problems(tables: Sequence[Table], bypassing: Sequence[str]) -> list[st
     return found
 
 
-def api_role_problems(tables: Mapping[str, Sequence[str]]) -> list[str]:
-    """`tables`: the ones each of Supabase's API roles has any right on."""
+def api_role_problems(open_to: Mapping[str, Sequence[str]]) -> list[str]:
+    """`open_to`: the tables and functions each of Supabase's API roles has any right on."""
     return [
-        f"{role}, a role of Supabase's own API, still has rights on {len(names)} public table(s): "
+        f"{role}, a role of Supabase's own API, still has rights on {len(names)} public table(s) or function(s): "
         f"{', '.join(names[:5])}{'...' if len(names) > 5 else ''}"
-        for role, names in sorted(tables.items()) if names
+        for role, names in sorted(open_to.items()) if names
     ]
 
 
@@ -143,7 +143,9 @@ _BYPASSING = f"""
 SELECT rolname::text FROM pg_roles
 WHERE (rolbypassrls OR rolsuper) AND pg_has_role('{rls.APP}', oid, 'MEMBER')
 """
-# no rows where the roles don't exist: any Postgres but Supabase's
+# no rows where the roles don't exist: any Postgres but Supabase's. Functions
+# too: Postgres lets everyone run a new one, so the migration that adds one has
+# to REVOKE ALL ON FUNCTION ... FROM PUBLIC, anon, authenticated
 _API_ROLES = f"""
 SELECT r.rolname::text AS role, c.relname::text AS name
 FROM pg_roles r CROSS JOIN pg_class c
@@ -151,7 +153,12 @@ WHERE r.rolname IN ({", ".join(f"'{role}'" for role in API_ROLES)})
   AND c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
   AND (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
        OR has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
-ORDER BY c.relname
+UNION ALL
+SELECT r.rolname::text, p.proname::text || '()'
+FROM pg_roles r CROSS JOIN pg_proc p
+WHERE r.rolname IN ({", ".join(f"'{role}'" for role in API_ROLES)})
+  AND p.pronamespace = 'public'::regnamespace AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
+ORDER BY name
 """
 
 

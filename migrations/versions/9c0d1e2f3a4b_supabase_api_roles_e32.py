@@ -59,7 +59,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # what Supabase gives them in a new project
+    # what Supabase had given them in the project this was written for. A newer
+    # project may have started with less
     op.execute(";\n".join([
         "SET LOCAL lock_timeout = '500ms'",
         "SET LOCAL idle_in_transaction_session_timeout = '5s'",
