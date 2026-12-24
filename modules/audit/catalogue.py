@@ -100,6 +100,11 @@ ACTIONS: dict[str, Action] = {
     "connector.deleted": Action(S.NOTICE, "Connection to an outside system removed"),
     "connector.secret_changed": Action(S.WARNING, "Connection credential replaced"),
     "connector.link_retried": Action(S.INFO, "Failed response sent again"),
+    # workflows (E3.3); the document itself is never logged
+    "workflow.created": Action(S.INFO, "Workflow created"),
+    "workflow.updated": Action(S.INFO, "Workflow draft changed"),
+    "workflow.published": Action(S.NOTICE, "Workflow published"),
+    "workflow.retired": Action(S.NOTICE, "Workflow retired"),
     "customer.created": Action(S.INFO, "Customer added"),
     "customer.updated": Action(S.INFO, "Customer changed"),
     "customer.deleted": Action(S.NOTICE, "Customer removed"),
@@ -241,6 +246,8 @@ TRACKED: dict[str, Tracked] = {
         "connector", fields=("name", "provider", "base_url", "enabled", "form_ids", "config"),
         hidden=frozenset({"config"}), sets=frozenset({"form_ids"}), title_attr="name",
     ),
+    # a workflow (E3.3); that its document changed is recorded by the service
+    "Workflow": Tracked("workflow", fields=("name", "description"), title_attr="name"),
     "Form": Tracked(
         "form",
         fields=(

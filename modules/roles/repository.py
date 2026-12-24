@@ -17,6 +17,14 @@ def get_role(db: Session, role_id: int, organisation_id: int) -> Optional[Role]:
     return db.execute(stmt).scalar_one_or_none()
 
 
+def ids_in_organisation(db: Session, role_ids: list[int], organisation_id: int) -> set[int]:
+    """Which of these role ids belong to the organisation, in one query."""
+    if not role_ids:
+        return set()
+    stmt = select(Role.id).where(Role.id.in_(role_ids), Role.organisation_id == organisation_id)
+    return set(db.execute(stmt).scalars().all())
+
+
 def get_role_by_name(db: Session, name: str, organisation_id: int) -> Optional[Role]:
     stmt = select(Role).where(Role.name == name, Role.organisation_id == organisation_id)
     return db.execute(stmt).scalar_one_or_none()

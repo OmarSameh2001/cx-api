@@ -1,0 +1,130 @@
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Header, Query, Request, status
+from sqlalchemy.orm import Session
+
+from common import i18n
+from common.decorator.permission import require_permission
+from common.dto import CleanStr, Page
+from db import get_db
+from modules.auth.dto import EmployeePrincipal
+from modules.auth.route import current_employee
+
+from . import controller
+from .catalogue import NodeTypeRead
+from .dto import (
+    CheckRead,
+    VersionRead,
+    VersionSummary,
+    WorkflowCreate,
+    WorkflowRead,
+    WorkflowStatus,
+    WorkflowSummary,
+    WorkflowUpdate,
+)
+
+# The organisation is always the caller's, from the token.
+router = APIRouter(prefix="/workflows", tags=["workflows"])
+
+
+@router.get("", response_model=Page[WorkflowSummary])
+@require_permission("workflows:read")
+def list_workflows(
+    status: Optional[WorkflowStatus] = None,
+    q: Optional[CleanStr] = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The organisation's workflows, last changed first. `q` searches their names."""
+    return controller.list_workflows(db, employee, status=status, q=q, limit=limit, offset=offset)
+
+
+@router.post("", response_model=WorkflowRead, status_code=status.HTTP_201_CREATED)
+@require_permission("workflows:update")
+def create_workflow(
+    payload: WorkflowCreate, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.create_workflow(db, payload, employee, i18n.request_locale(request))
+
+
+# before /{workflow_id}, which would take "node-types" for an id
+@router.get("/node-types", response_model=list[NodeTypeRead])
+@require_permission("workflows:read")
+def node_types(employee: EmployeePrincipal = Depends(current_employee)):
+    """Every kind of node, with its ports, its schema and a sample."""
+    return controller.node_types()
+
+
+@router.get("/{workflow_id}", response_model=WorkflowRead)
+@require_permission("workflows:read")
+def get_workflow(
+    workflow_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.get_workflow(db, workflow_id, employee)
+
+
+@router.patch("/{workflow_id}", response_model=WorkflowRead)
+@require_permission("workflows:update")
+def update_workflow(
+    workflow_id: int, payload: WorkflowUpdate, request: Request,
+    # the draft_etag the editor last read; required, and an older one is a 409
+    if_match: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Changes the draft. What runs doesn't change until it's published."""
+    return controller.update_workflow(
+        db, workflow_id, payload, employee, if_match=if_match, locale=i18n.request_locale(request)
+    )
+
+
+@router.post("/{workflow_id}/check", response_model=CheckRead)
+@require_permission("workflows:read")
+def check_workflow(
+    workflow_id: int, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """What the saved draft still needs before it can be published."""
+    return controller.check_workflow(db, workflow_id, employee, i18n.request_locale(request))
+
+
+@router.post("/{workflow_id}/publish", response_model=WorkflowRead)
+@require_permission("workflows:publish")
+def publish_workflow(
+    workflow_id: int, request: Request,
+    if_match: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Makes the draft the next version and turns the workflow on. Refused,
+    with the list of what to fix, while the draft doesn't pass the checks."""
+    return controller.publish_workflow(
+        db, workflow_id, employee, if_match=if_match, locale=i18n.request_locale(request)
+    )
+
+
+@router.post("/{workflow_id}/retire", response_model=WorkflowRead)
+@require_permission("workflows:publish")
+def retire_workflow(
+    workflow_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Starts nothing new. What already runs goes on."""
+    return controller.retire_workflow(db, workflow_id, employee)
+
+
+@router.get("/{workflow_id}/versions", response_model=list[VersionSummary])
+@require_permission("workflows:read")
+def list_versions(
+    workflow_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """What was published, newest first."""
+    return controller.list_versions(db, workflow_id, employee)
+
+
+@router.get("/{workflow_id}/versions/{number}", response_model=VersionRead)
+@require_permission("workflows:read")
+def get_version(
+    workflow_id: int, number: int,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.get_version(db, workflow_id, number, employee)

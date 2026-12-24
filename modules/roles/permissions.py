@@ -18,6 +18,9 @@ class PermissionKey:
         # connections to outside systems such as Odoo (T2.10.20); only the
         # admin role holds them until the admin grants them to another
         "connectors",
+        # workflows (E3.3); only the admin role holds them until the admin
+        # grants them to another
+        "workflows",
     ]
 
     ACTIONS = [
@@ -31,6 +34,9 @@ class PermissionKey:
     # the app itself, never through the API, so it can only be read.
     RESOURCE_ACTIONS: dict[str, list[str]] = {
         "audit": ["read"],
+        # creating one needs update, and one is retired, never deleted. publish
+        # decides what runs, so it's apart from editing the draft
+        "workflows": ["read", "update", "publish"],
     }
 
     # Resources that used to be role permissions and must not be any more.

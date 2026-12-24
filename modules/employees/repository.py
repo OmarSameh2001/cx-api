@@ -209,3 +209,13 @@ def ids_in_organisation(db: Session, *, organisation_id: int, employee_ids) -> s
         select(Employee.id).where(Employee.organisation_id == organisation_id, Employee.id.in_(ids))
     ).scalars().all()
     return set(rows)
+
+
+def active_ids_in_organisation(db: Session, employee_ids: list[int], organisation_id: int) -> set[int]:
+    """Which of these employees belong to the organisation and aren't deactivated."""
+    if not employee_ids:
+        return set()
+    stmt = select(Employee.id).where(
+        Employee.id.in_(employee_ids), Employee.organisation_id == organisation_id, Employee.is_active.is_(True),
+    )
+    return set(db.execute(stmt).scalars().all())

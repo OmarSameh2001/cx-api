@@ -33,6 +33,8 @@ from rls_check import Table
 ROOT = pathlib.Path(rls.__file__).resolve().parent.parent
 VERSIONS = sorted((ROOT / "migrations" / "versions").glob("*.py"))
 BEFORE, SUBMISSIONS, POLICIES, API_ROLES = "6f7a8b9c0d1e", "7a8b9c0d1e2f", "8b9c0d1e2f3a", "9c0d1e2f3a4b"
+# tables made after POLICIES: each one's own migration protects it
+LATER = {"workflows", "workflow_versions"}
 
 
 def render(direction: str, start: str, end: str) -> str:
@@ -145,13 +147,13 @@ def test_the_rights_of_cx_app_on_each_table(upgrade):
         "permissions": "SELECT",
         "subscription_plans": "SELECT",
     }
-    none = set(Base.metadata.tables) - set(rights)
+    none = set(Base.metadata.tables) - set(rights) - LATER
     assert none == {
         "tenants", "tenant_platform_configs", "processed_events", "failed_jobs", "keywords", "mentions",
         "mention_keywords", "mention_notification_rules", "mention_notification_deliveries",
     }
     system = set(re.findall(rf"GRANT {everything} ON public\.(\w+) TO cx_system;", upgrade))
-    assert system == set(Base.metadata.tables)
+    assert system == set(Base.metadata.tables) - LATER
 
 
 def test_every_policy_is_for_cx_app_alone(upgrade):

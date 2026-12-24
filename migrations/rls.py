@@ -34,6 +34,7 @@ PARENTS = {
     "form_fields": ("form_id", "forms"),
     "form_versions": ("form_id", "forms"),
     "role_permissions": ("role_id", "roles"),
+    "workflow_versions": ("workflow_id", "workflows"),
 }
 # what cx_app may read without a policy: the same for every organisation
 SHARED = {"permissions", "subscription_plans"}

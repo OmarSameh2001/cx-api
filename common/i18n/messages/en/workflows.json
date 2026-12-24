@@ -1,0 +1,17 @@
+{
+  "not_found": "Workflow not found",
+  "version_not_found": "This workflow has no such version",
+  "if_match_required": "Send the draft_etag you last read as If-Match, so a newer draft isn't overwritten",
+  "draft_changed": "This workflow was changed since you opened it, maybe in another tab. Reload it to continue.",
+  "document_too_large": "The workflow is too large. The limit is {limit_kb} KB",
+  "document_too_deep": "The workflow is nested too deeply",
+  "not_publishable": "This workflow can't be published yet",
+  "nothing_to_publish": "This workflow has no changes to publish",
+  "not_live": "This workflow isn't live",
+  "union_tag_invalid": "Should be one of: {expected_tags}",
+  "union_tag_not_found": "Its {discriminator} is missing",
+  "branch_ids": "Each branch needs its own id, other than \"default\"",
+  "wait_one": "Wait for a duration or until a date, not both",
+  "duplicate_id": "The id {id} is used more than once",
+  "unknown_node": "Edge {edge} joins a node that isn't there: {id}"
+}

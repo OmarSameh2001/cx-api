@@ -56,6 +56,12 @@ EXCEPTIONS = {
     # testing a connection signs in; retrying a failed response sends it again (T2.10.20)
     ("POST", "/connectors/{connection_id}/test"): "connectors:update",
     ("POST", "/connectors/{connection_id}/links/{link_id}/retry"): "connectors:update",
+    # workflows have no create (E3.3): making one is editing. A check only reads,
+    # and turning one on or off is a permission of its own
+    ("POST", "/workflows"): "workflows:update",
+    ("POST", "/workflows/{workflow_id}/check"): "workflows:read",
+    ("POST", "/workflows/{workflow_id}/publish"): "workflows:publish",
+    ("POST", "/workflows/{workflow_id}/retire"): "workflows:publish",
     # a new pairing code changes the kiosk: the old tablet stops working (T2.10.18)
     ("POST", "/kiosks/{kiosk_id}/pairing"): "kiosks:update",
     # assigning a form to customers (T2.5.7) means seeing them; changing the

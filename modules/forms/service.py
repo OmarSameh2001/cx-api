@@ -1,6 +1,4 @@
 import copy
-import hashlib
-import json
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -11,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from common.errors import AppError, CodedHTTPException
+from common.fingerprint import fingerprint, wanted_by
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.events import service as events
@@ -515,24 +514,20 @@ def draft_etag(form: Form) -> str:
     """A short fingerprint of everything the builder edits (T2.10.11): a
     save sent with an older one was made over a newer draft, e.g. from
     another tab, and is refused instead of overwriting it."""
-    state = {
+    return fingerprint({
         **snapshot_of(form),
         "name": form.name,
         "description": form.description,
         "submitter_type": list(form.submitter_type or []),
         "assigned_to_units": list(form.assigned_to_units or []),
         "settings": form.settings,
-    }
-    text = json.dumps(state, sort_keys=True, default=str, ensure_ascii=False)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
+    })
 
 
 def ensure_draft_unchanged(form: Form, if_match: Optional[str]) -> None:
     """409 when the save was made over another draft than the one stored."""
-    if if_match is None:
-        return
-    wanted = if_match.strip().strip('"')
-    if wanted and wanted != "*" and wanted != draft_etag(form):
+    wanted = wanted_by(if_match)
+    if wanted is not None and wanted != draft_etag(form):
         raise AppError(409, "forms.draft_changed")
 
 

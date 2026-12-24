@@ -1,0 +1,303 @@
+"""The workflow document, `workflow/1.x`: what the canvas draws, a draft
+stores and a published version keeps (E3.3).
+
+A document is a list of nodes and the edges between them. Each edge leaves a
+node by one of its ports (`output_ports`): an approval has "approved" and
+"rejected", a condition one per branch and "default", most others "next".
+
+Two levels of strictness:
+- Here, on every save: what is written must be well formed. Wrong types,
+  unknown fields, a malformed rule or an edge to a node that isn't there are
+  refused, with the path of the bad field.
+- In checks.py, before publishing: what is still missing. The canvas saves as
+  it is drawn, so a node just dropped on it is empty and must still save.
+  A field is Optional here for that reason only, and checks.py requires it.
+"""
+
+from typing import Annotated, Any, Literal, Optional, Union
+
+from pydantic import Field, model_validator
+from pydantic_core import PydanticCustomError
+
+from modules.schemas.fields import Document, Label, Name, Part, PartId, Rule, RowId
+
+SCHEMA = "workflow/1.0"
+MAX_NODES = 200
+MAX_EDGES = 500
+MAX_PEOPLE = 10
+MAX_PASSES = 20
+
+TriggerEvent = Literal["submission.submitted", "submission.late", "submission.graded"]
+Channel = Literal["in_app", "email", "sms", "whatsapp", "slack"]
+Fields = Annotated[dict[Name, Rule], Field(max_length=50)]
+
+
+# --- people ---------------------------------------------------------------------
+
+# whose manager or unit: who sent the submission, or who it is about (a rated
+# employee and their branch)
+About = Literal["requester", "subject"]
+
+
+class ManagerRule(Part):
+    """The line manager, `levels` up."""
+    kind: Literal["manager"]
+    of: About = "requester"
+    levels: int = Field(default=1, ge=1, le=10)
+
+
+class UnitHeadRule(Part):
+    """The head of a unit: of `unit_id`, or without one of the person's."""
+    kind: Literal["unit_head"]
+    of: About = "requester"
+    unit_id: Optional[RowId] = None
+
+
+class RoleRule(Part):
+    """Who holds a role in a unit: `unit_id` (HR has its own unit), or
+    without one the person's."""
+    kind: Literal["role"]
+    of: About = "requester"
+    role_id: Optional[RowId] = None
+    unit_id: Optional[RowId] = None
+
+
+class EmployeeRule(Part):
+    kind: Literal["employee"]
+    employee_id: Optional[RowId] = None
+
+
+class RequesterRule(Part):
+    """Who sent the submission. Never an approver: nobody approves their own."""
+    kind: Literal["requester"]
+
+
+ApproverRule = Annotated[
+    Union[ManagerRule, UnitHeadRule, RoleRule, EmployeeRule], Field(discriminator="kind")
+]
+PersonRule = Annotated[
+    Union[ManagerRule, UnitHeadRule, RoleRule, EmployeeRule, RequesterRule], Field(discriminator="kind")
+]
+
+
+# --- what each node type is set to --------------------------------------------------
+
+
+class TriggerConfig(Part):
+    """Starts an instance when one of `events` happens to a response of the
+    form and `filter` holds (none: always). `fields` are worked out then and
+    kept with the instance; later rules read them as fields.<name>.
+
+    No events: only another workflow starts it (a sub_workflow node), whose
+    `inputs` become its fields. It then needs no form."""
+    events: list[TriggerEvent] = Field(default=["submission.submitted"], max_length=3)
+    form_id: Optional[RowId] = None
+    filter: Optional[Rule] = None
+    fields: Fields = {}
+
+
+class Branch(Part):
+    id: PartId  # the port its edge leaves by
+    label: Label = ""
+    when: Optional[Rule] = None
+
+
+class ConditionConfig(Part):
+    """The first branch whose rule holds is taken; none does: "default"."""
+    branches: list[Branch] = Field(default=[], max_length=20)
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        ids = [b.id for b in self.branches]
+        if "default" in ids or len(ids) != len(set(ids)):
+            raise PydanticCustomError("branch_ids", "Each branch needs its own id, other than \"default\"")
+        return self
+
+
+class ApprovalConfig(Part):
+    approvers: list[ApproverRule] = Field(default=[], max_length=MAX_PEOPLE)
+    # sequential: one after the other, in the order listed
+    mode: Literal["any", "all", "majority", "sequential"] = "any"
+    # route: leave by "rejected". return: back to the requester, who edits
+    # and sends it again into the same instance
+    on_reject: Literal["route", "return"] = "route"
+    comment_required_on_reject: bool = False
+
+
+class TaskConfig(Part):
+    """Something a person does and marks as done."""
+    assignees: list[PersonRule] = Field(default=[], max_length=MAX_PEOPLE)
+    instructions: str = Field(default="", max_length=2000)
+
+
+class FormConfig(Part):
+    """A form a person answers before the workflow goes on."""
+    form_id: Optional[RowId] = None
+    assignee: Optional[PersonRule] = None
+
+
+class SetReviewStatus(Part):
+    """The review status of the submission that started the workflow."""
+    action: Literal["submission.set_review_status"]
+    status: Optional[Literal["in_review", "approved", "rejected"]] = None
+
+
+class ActionConfig(Part):
+    """A change the app makes by itself. A new one joins `run` as a union
+    with `action` as its discriminator."""
+    run: Optional[SetReviewStatus] = None
+
+
+class NotifyConfig(Part):
+    """`template` is a key of notifications/templates.py, and `params` fill
+    its placeholders. "system.message" is free text: {title} and {body}."""
+    recipients: list[PersonRule] = Field(default=[], max_length=MAX_PEOPLE)
+    template: Optional[Annotated[str, Field(max_length=100)]] = None
+    params: Fields = {}
+    channels: list[Channel] = Field(default=["in_app"], max_length=5)
+
+
+class Duration(Part):
+    amount: int = Field(ge=1, le=10_000)
+    unit: Literal["minutes", "hours", "days"]
+
+
+class WaitConfig(Part):
+    """Waits for a time after the step starts, or until the date a rule gives."""
+    duration: Optional[Duration] = None
+    until: Optional[Rule] = None
+
+    @model_validator(mode="after")
+    def _one(self):
+        if self.duration is not None and self.until is not None:
+            raise PydanticCustomError("wait_one", "Wait for a duration or until a date, not both")
+        return self
+
+
+class SubWorkflowConfig(Part):
+    """Runs another workflow; `inputs` become its fields."""
+    workflow_id: Optional[RowId] = None
+    inputs: Fields = {}
+
+
+class EndConfig(Part):
+    outcome: Literal["completed", "approved", "rejected"] = "completed"
+
+
+# --- nodes and edges --------------------------------------------------------------
+
+
+class Position(Part):
+    x: float = Field(default=0, ge=-1_000_000, le=1_000_000)
+    y: float = Field(default=0, ge=-1_000_000, le=1_000_000)
+
+
+class NodeBase(Part):
+    id: PartId
+    name: Label = ""
+    position: Position = Field(default_factory=Position)
+
+
+class TriggerNode(NodeBase):
+    type: Literal["trigger"]
+    config: TriggerConfig = Field(default_factory=TriggerConfig)
+
+
+class ConditionNode(NodeBase):
+    type: Literal["condition"]
+    config: ConditionConfig = Field(default_factory=ConditionConfig)
+
+
+class ApprovalNode(NodeBase):
+    type: Literal["approval"]
+    config: ApprovalConfig = Field(default_factory=ApprovalConfig)
+
+
+class TaskNode(NodeBase):
+    type: Literal["task"]
+    config: TaskConfig = Field(default_factory=TaskConfig)
+
+
+class FormNode(NodeBase):
+    type: Literal["form"]
+    config: FormConfig = Field(default_factory=FormConfig)
+
+
+class ActionNode(NodeBase):
+    type: Literal["action"]
+    config: ActionConfig = Field(default_factory=ActionConfig)
+
+
+class NotifyNode(NodeBase):
+    type: Literal["notify"]
+    config: NotifyConfig = Field(default_factory=NotifyConfig)
+
+
+class WaitNode(NodeBase):
+    type: Literal["wait"]
+    config: WaitConfig = Field(default_factory=WaitConfig)
+
+
+class SubWorkflowNode(NodeBase):
+    type: Literal["sub_workflow"]
+    config: SubWorkflowConfig = Field(default_factory=SubWorkflowConfig)
+
+
+class EndNode(NodeBase):
+    type: Literal["end"]
+    config: EndConfig = Field(default_factory=EndConfig)
+
+
+Node = Annotated[
+    Union[
+        TriggerNode, ConditionNode, ApprovalNode, TaskNode, FormNode, ActionNode, NotifyNode, WaitNode,
+        SubWorkflowNode, EndNode,
+    ],
+    Field(discriminator="type"),
+]
+
+
+class Edge(Part):
+    id: PartId
+    source: PartId
+    port: PartId = "next"
+    target: PartId
+    # an edge that leads back must say how often it may be taken in one
+    # instance: a loop without one never has to end. A step that would take it
+    # once more fails, and the instance stops there with that as its reason
+    max_passes: Optional[int] = Field(default=None, ge=1, le=MAX_PASSES)
+
+
+def output_ports(node: Any) -> list[str]:
+    """The ways out of a node, each needing one edge."""
+    if node.type == "end":
+        return []
+    if node.type == "condition":
+        return [*(b.id for b in node.config.branches), "default"]
+    if node.type == "approval":
+        return ["approved"] if node.config.on_reject == "return" else ["approved", "rejected"]
+    return ["next"]
+
+
+class WorkflowDocument(Document):
+    # 1.1 joins 1.0 here and doesn't replace it: stored documents keep theirs
+    schema_: Literal["workflow/1.0"] = Field(default=SCHEMA, alias="schema")
+    nodes: list[Node] = Field(default=[], max_length=MAX_NODES)
+    edges: list[Edge] = Field(default=[], max_length=MAX_EDGES)
+
+    @model_validator(mode="after")
+    def _ids(self):
+        nodes = [n.id for n in self.nodes]
+        edges = [e.id for e in self.edges]
+        for what, ids in (("node", nodes), ("edge", edges)):
+            twice = next((i for i in ids if ids.count(i) > 1), None)
+            if twice is not None:
+                raise PydanticCustomError("duplicate_id", "Two {what}s have the id {id}", {"what": what, "id": twice})
+        known = set(nodes)
+        for edge in self.edges:
+            for end in (edge.source, edge.target):
+                if end not in known:
+                    raise PydanticCustomError(
+                        "unknown_node", "Edge {edge} joins a node that isn't there: {id}", {"edge": edge.id, "id": end}
+                    )
+        return self

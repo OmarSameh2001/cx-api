@@ -39,12 +39,14 @@ from modules.slack.route import router as slack_router
 from modules.public_api.route import router as public_router
 from modules.results.route import router as results_router
 from modules.roles.route import router as roles_router
+from modules.schemas.route import router as schemas_router
 from modules.shared.lookup.route import router as lookups_router
 from modules.submissions.route import router as submissions_router
 from modules.units.route import router as units_router
 from modules.lookup_lists.route import router as lookup_lists_router
 from modules.custom_domains.route import router as custom_domains_router
 from modules.connectors.route import router as connectors_router
+from modules.workflows.route import router as workflows_router
 from modules.kiosks.route import public_router as kiosk_public_router, router as kiosks_router
 from modules.ai.route import router as ai_router
 from modules.sso.route import PUBLIC_PATTERNS as SSO_PUBLIC_PATTERNS, router as sso_router
@@ -123,6 +125,7 @@ app.include_router(lookup_lists_router)
 app.include_router(custom_domains_router)
 app.include_router(kiosks_router)
 app.include_router(connectors_router)
+app.include_router(workflows_router)
 app.include_router(kiosk_public_router)
 app.include_router(customers_router)
 app.include_router(retention_router)
@@ -135,6 +138,7 @@ app.include_router(jobs_router)
 app.include_router(files_router)
 app.include_router(audit_router)
 app.include_router(notifications_router)
+app.include_router(schemas_router)
 
 # Parked (Mentions was dropped; E0.3): the tenants, keywords, mentions,
 # platform-config and mention notification routers stay unmounted. Their

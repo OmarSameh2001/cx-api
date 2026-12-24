@@ -59,7 +59,7 @@ def test_status_counts_days_down_to_the_last_day():
     ("POST", "/auth/refresh"), ("POST", "/auth/logout"), ("PUT", "/auth/me/preferences"),
     ("POST", "/auth/sso/google/link"), ("POST", "/passwords/forgot"), ("POST", "/passwords/reset"),
     ("POST", "/results/summary"), ("POST", "/results/export"), ("POST", "/results/query"),
-    ("POST", "/results/overview"), ("POST", "/forms/7/dry-run"),
+    ("POST", "/results/overview"), ("POST", "/forms/7/dry-run"), ("POST", "/workflows/7/check"),
     ("POST", "/notifications/read-all"), ("POST", "/notifications/5/read"), ("POST", "/notifications/5/unread"),
 ])
 def test_what_an_expired_organisation_can_still_do(method, path):
@@ -74,6 +74,7 @@ def test_what_an_expired_organisation_can_still_do(method, path):
     ("POST", "/ai/forms/generate"), ("POST", "/forms/7/prefill-links"), ("POST", "/customers/import"),
     # lookalikes of the open paths
     ("POST", "/authors"), ("POST", "/results/summary/extra"), ("POST", "/notifications/5/delete"),
+    ("POST", "/workflows/7/publish"), ("POST", "/workflows/7/versions/check"), ("POST", "/forms/7/check"),
 ])
 def test_everything_else_is_a_write(method, path):
     assert not policy.is_read_only_request(method, path)
