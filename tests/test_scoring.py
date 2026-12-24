@@ -401,6 +401,35 @@ def test_an_override_replaces_the_total_and_keeps_its_reason_internal(client, db
     assert mine["can_grade"] is False
 
 
+def events(db):
+    return [o.event_type for o in db.added if isinstance(o, OutboxEvent)]
+
+
+def test_an_override_makes_a_pending_total_final_and_sends_graded_once(client, db, graded):
+    override = {"score": 55, "reason": "Appeal upheld by the panel"}
+    res = client.put("/submissions/500/grading", headers=REVIEWER, json={"override": override})
+    assert res.status_code == 200, res.text
+    assert graded.score == 55 and graded.scores["pending"] == [103]
+    assert events(db) == ["submission.graded"]
+
+    # the essay is marked afterwards: the total stays, and nothing goes out again
+    res = client.put("/submissions/500/grading", headers=REVIEWER, json={
+        "questions": {"103": {"points": 2}}, "override": override,
+    })
+    assert res.status_code == 200, res.text
+    assert graded.score == 55 and graded.scores["pending"] == []
+    assert events(db) == ["submission.graded"]
+
+
+def test_grading_that_leaves_an_answer_pending_sends_no_graded(client, db, graded):
+    res = client.put("/submissions/500/grading", headers=REVIEWER, json={
+        "questions": {"101": {"points": 1}, "103": {"comment": "Still reading"}},
+    })
+    assert res.status_code == 200, res.text
+    assert graded.scores["pending"] == [103]
+    assert events(db) == []
+
+
 def test_respondents_see_no_grading_before_results_are_revealed(client, graded):
     client.put("/submissions/500/grading", headers=REVIEWER, json={"questions": {"103": {"comment": "Hm"}}})
     assert client.get("/submissions/500/detail", headers=RESPONDENT).json()["grading"] is None

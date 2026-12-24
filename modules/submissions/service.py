@@ -115,9 +115,10 @@ def grade_kind(field) -> Optional[str]:
 
 
 def _score_is_final(submission: Submission) -> bool:
-    """The form is scored and no answer is waiting for a grader."""
+    """The form is scored, and no answer is waiting for a grader or the total
+    was set by hand, which no later grade changes."""
     scores = submission.scores or {}
-    return bool(scores.get("scored")) and not scores.get("pending")
+    return bool(scores.get("scored")) and (not scores.get("pending") or bool(scores.get("overridden")))
 
 
 def emit_submission_event(
