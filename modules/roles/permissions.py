@@ -21,6 +21,8 @@ class PermissionKey:
         # workflows (E3.3); only the admin role holds them until the admin
         # grants them to another
         "workflows",
+        # data tables (T3.4.5); who reaches a table's rows is also in its definition
+        "data_tables",
     ]
 
     ACTIONS = [
@@ -37,6 +39,8 @@ class PermissionKey:
         # creating one needs update, and one is retired, never deleted. publish
         # decides what runs, so it's apart from editing the draft
         "workflows": ["read", "update", "publish"],
+        # creating one needs update
+        "data_tables": ["read", "update", "delete"],
     }
 
     # Resources that used to be role permissions and must not be any more.

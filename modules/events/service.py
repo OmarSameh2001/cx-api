@@ -2,10 +2,11 @@
 
 emit() only adds a row to the caller's session; the caller's own commit
 saves the data and the event together. The relay (a background job) hands
-each pending event to its registered handlers, one event per transaction:
+each pending event to its registered handlers, one after the other:
 
-- each handler runs in a savepoint with its processed_events row, so a
-  handler that succeeded is never run again for that event;
+- each handler's changes are committed with its processed_events row before
+  the next one runs, so a handler that succeeded is never run again for that
+  event, and one that takes the process down loses nobody else's work;
 - a handler that fails is retried on a later run with backoff; after
   EVENTS_MAX_ATTEMPTS the event is marked failed and logged to failed_jobs;
 - the attempt is saved before the handlers run, so one that takes the process
@@ -69,13 +70,19 @@ def _claim(db: Session, event: OutboxEvent) -> Optional[OutboxEvent]:
     """Counts this attempt and pushes the event back, in a commit of its own:
     if a handler takes the process down, both are already saved.
 
-    The commit lets go of the event's lock, so it's taken again for the
-    handlers. In between, other relays find the event not due. If this process
-    stalled for so long that one did take it, the attempts have moved on and
-    it's theirs: None."""
-    event_id, attempt = event.id, event.attempts + 1
-    event.attempts = attempt
-    event.available_at = _now() + _backoff(attempt)
+    None when the event is no longer ours: see _commit."""
+    event.attempts += 1
+    event.available_at = _now() + _backoff(event.attempts)
+    return _commit(db, event)
+
+
+def _commit(db: Session, event: OutboxEvent) -> Optional[OutboxEvent]:
+    """Saves what is done so far and goes on with the event.
+
+    The commit lets go of the event's lock, so it's taken again. In between,
+    other relays find the event not due. If this process stalled for so long
+    that one did take it, the attempts have moved on and it's theirs: None."""
+    event_id, attempt = event.id, event.attempts
     db.commit()
     return repository.lock_pending_event(db, event_id, attempt=attempt)
 
@@ -85,8 +92,10 @@ def _unfinished(db: Session, event: OutboxEvent) -> dict[str, Handler]:
     return {name: fn for name, fn in handlers_for(event.event_type).items() if name not in finished}
 
 
-def _process(db: Session, event: OutboxEvent) -> list[tuple[str, BaseException]]:
-    """Runs the handlers that haven't finished for this event yet."""
+def _process(db: Session, event: OutboxEvent) -> Optional[list[tuple[str, BaseException]]]:
+    """Runs the handlers that haven't finished for this event yet, saving each
+    one's work before the next. Returns the errors of those that failed, or
+    None when another relay has taken the event meanwhile."""
     errors: list[tuple[str, BaseException]] = []
     for name, fn in _unfinished(db, event).items():
         try:
@@ -96,6 +105,10 @@ def _process(db: Session, event: OutboxEvent) -> list[tuple[str, BaseException]]
         except Exception as exc:
             logger.warning("event {} ({}): handler {} failed: {!r}", event.id, event.event_type, name, exc)
             errors.append((name, exc))
+            continue
+        # expired by the commit, and read again with the lock
+        if _commit(db, event) is None:
+            return None
     return errors
 
 
@@ -113,17 +126,19 @@ def relay(db: Session) -> dict[str, int]:
         crashed = event is not None and event.attempts >= EventsEnv.EVENTS_MAX_ATTEMPTS
         if event is not None and not crashed:
             event = _claim(db, event)
-        if event is None:
+        errors: Optional[list[tuple[str, BaseException]]] = None
+        if crashed:
+            stopped = RuntimeError("the process stopped before the last attempt finished")
+            errors = [(name, stopped) for name in _unfinished(db, event)]
+        elif event is not None:
+            with organisation_scope(db, event.organisation_id):
+                errors = _process(db, event)
+        if event is None or errors is None:
+            # another relay's: it counts what becomes of it
             db.rollback()
             counts["skipped"] += 1
             continue
 
-        if crashed:
-            stopped = RuntimeError("the process stopped before the last attempt finished")
-            errors = [(name, stopped) for name in _unfinished(db, event)]
-        else:
-            with organisation_scope(db, event.organisation_id):
-                errors = _process(db, event)
         now = _now()
         given_up: list[tuple[str, BaseException]] = []
         if not errors:

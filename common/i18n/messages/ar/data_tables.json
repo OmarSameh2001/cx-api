@@ -1,0 +1,23 @@
+{
+  "not_found": "جدول البيانات غير موجود",
+  "row_not_found": "الصف غير موجود",
+  "write_denied": "لا يمكنك تغيير صفوف هذا الجدول",
+  "name_taken": "يوجد جدول بيانات باسم {name} بالفعل",
+  "if_match_required": "أرسل قيمة etag التي قرأتها آخر مرة في If-Match",
+  "changed": "غيّر شخص آخر هذا الجدول. أعد تحميله",
+  "unknown_roles": "هذه الأدوار ليست في مؤسستك: {ids}",
+  "reserved_column": "لا يمكن تسمية عمود بالاسم {column}",
+  "column_in_use": "توجد قيم في الصفوف للعمود {column}، لذلك لا يمكن حذفه أو تغيير نوعه",
+  "rows_lack_value": "بعض الصفوف بلا قيمة للعمود {column}، لذلك لا يمكن جعله مطلوبًا",
+  "unknown_column": "لا يوجد في الجدول عمود باسم {column}",
+  "value_required": "العمود {column} مطلوب",
+  "not_text": "يجب أن يكون {column} نصًا",
+  "text_too_long": "يجب ألا يزيد {column} على {limit} حرفًا",
+  "not_number": "يجب أن يكون {column} رقمًا",
+  "not_boolean": "يجب أن يكون {column} صحيحًا أو خطأ (true أو false)",
+  "not_date": "يجب أن يكون {column} تاريخًا (YYYY-MM-DD)",
+  "not_datetime": "يجب أن يكون {column} تاريخًا ووقتًا مع المنطقة الزمنية (2026-01-31T14:00:00Z)",
+  "bad_filter": "لا يمكن استخدام عامل التصفية {filter} على هذا الجدول",
+  "too_many_filters": "الحد الأقصى لعوامل التصفية {limit}",
+  "bad_sort": "لا يمكن ترتيب الجدول حسب {column}"
+}

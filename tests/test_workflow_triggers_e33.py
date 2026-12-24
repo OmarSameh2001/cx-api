@@ -107,7 +107,7 @@ def test_the_leave_workflow_starts_with_its_fields(rows, submission):
         fields={"days": {"days_between": [{"var": "q.start_date"}, {"var": "q.end_date"}]}, "who": {"var": "requester.id"}},
     )
     [match] = triggers.matching(None, an_event())
-    assert match == triggers.Match(workflow, version, submission, {"days": 8, "who": 2})
+    assert match == triggers.Match(workflow, version, submission, {"days": 8, "who": 2}, requester_id=2, unit_id=40)
 
 
 def test_a_score_below_three(rows, submission):

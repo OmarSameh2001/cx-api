@@ -175,6 +175,7 @@ def delete_organisation(db: Session, org_id: int) -> None:
         raise AppError(
             409, "organisations.not_empty", employees=contents["employees"], units=contents["units"],
             customers=contents["customers"], forms=contents["forms"], tenants=contents["tenants"],
+            data_tables=contents["data_tables"],
         )
     # the file rows go with the organisation; their stored bytes are
     # deleted once that has committed

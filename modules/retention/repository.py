@@ -5,17 +5,18 @@ token (or, in the job, from the organisation being processed)."""
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import delete, func, null, select, update
+from sqlalchemy import String, cast, delete, func, null, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modules.customer_assignments.model import FormCustomerAssignment
 from modules.customers.model import Customer
 from modules.files.model import StoredFile
 from modules.forms.model import Form
-from modules.notifications.model import NotificationDelivery
+from modules.notifications.model import Notification, NotificationDelivery
 from modules.organisations.model import Organisation
 from modules.results.model import SubmissionValue
 from modules.submissions.model import Submission
+from modules.workflows.model import WorkflowInstance
 
 
 def organisation_ids_with_retention(db: Session) -> list[int]:
@@ -99,6 +100,45 @@ def delete_values(db: Session, *, organisation_id: int, submission_ids: list[int
         .execution_options(synchronize_session=False)
     )
     return result.rowcount or 0
+
+
+def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
+    """Takes the answers and the written words out of the workflows these
+    responses started: the mapped fields, and who decided and what they wrote."""
+    if not submission_ids:
+        return
+    instances = db.execute(
+        select(WorkflowInstance)
+        .where(
+            WorkflowInstance.organisation_id == organisation_id, WorkflowInstance.submission_id.in_(submission_ids),
+        )
+        .order_by(WorkflowInstance.id)
+        .with_for_update()
+    ).scalars()
+    for instance in instances:
+        instance.fields = {}
+        instance.decisions = {
+            node: {k: v for k, v in decision.items() if k not in ("comment", "by")}
+            for node, decision in (instance.decisions or {}).items()
+        }
+
+
+def delete_workflow_messages(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
+    """The messages, sent or not, of the workflows these responses started:
+    they can quote the answers (submission_id: workflows/actions.py)."""
+    if not submission_ids:
+        return
+    wanted = [str(i) for i in submission_ids]
+    for model in (NotificationDelivery, Notification):  # a delivery points at its notification
+        db.execute(
+            delete(model)
+            .where(
+                model.organisation_id == organisation_id,
+                # compared as text: a value that isn't a number would fail a cast to one
+                cast(model.params["submission_id"].as_string(), String).in_(wanted),
+            )
+            .execution_options(synchronize_session=False)
+        )
 
 
 def set_choice_value(db: Session, *, organisation_id: int, submission_id: int, field_id: int, kept: Any) -> None:

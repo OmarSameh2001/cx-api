@@ -85,7 +85,7 @@
   "problem_rank_all": "must put every option in order",
   "problem_rank_top": "must put the first {count} options in order",
   "review_denied": "Only the form's reviewers can review its responses",
-  "review_assignee_invalid": "That person can't review responses here: they aren't an active employee of this organisation",
+  "review_assignee_invalid": "That person can't review this response: they aren't an active employee of this organisation, or they can't open the responses of its unit",
   "review_move": "A review can't go from {from_status} to {to}",
   "review_reason_required": "Say why the response is rejected",
   "review_due_zone": "due_at needs a time zone (e.g. 2026-12-10T17:00:00Z)",

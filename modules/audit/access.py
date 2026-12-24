@@ -92,6 +92,17 @@ def _organisation(db: Session, employee: EmployeePrincipal, record_id: int) -> R
     return RecordAccess(service.get_organisation(db, record_id, viewer=employee).id)
 
 
+def _workflow_instance(db: Session, employee: EmployeePrincipal, record_id: int) -> RecordAccess:
+    """What one run of a workflow did (E3.4)."""
+    from modules.workflows import repository
+
+    _require(employee, "workflows:read")
+    instance = repository.get_instance(db, record_id, employee.organisation_id)
+    if instance is None:
+        raise AppError(404, "workflows.instance_not_found")
+    return RecordAccess(instance.organisation_id)
+
+
 CHECKS: dict[str, Callable[[Session, EmployeePrincipal, int], RecordAccess]] = {
     "role": _role,
     "employee": _employee,
@@ -99,6 +110,7 @@ CHECKS: dict[str, Callable[[Session, EmployeePrincipal, int], RecordAccess]] = {
     "form": _form,
     "organisation": _organisation,
     "submission": _submission,
+    "workflow_instance": _workflow_instance,
 }
 
 

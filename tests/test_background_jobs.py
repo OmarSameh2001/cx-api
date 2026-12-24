@@ -383,6 +383,81 @@ def test_a_relay_that_stalled_leaves_the_event_to_the_one_that_took_it(outbox, m
     assert (outbox.event(1).status, outbox.event(1).attempts) == (status, 2)
 
 
+def _leaves_a_trace(name):
+    """A handler whose own change is a failed_jobs row."""
+    def demo(db, e):
+        db.add(FailedJob(task_id=f"{name}-{e.id}", task_name=name, args=[], kwargs={}, retries=0, error=name))
+        db.flush()
+
+    return demo
+
+
+def test_a_handler_that_dies_leaves_the_earlier_ones_work_and_marker(outbox):
+    ran = []
+
+    def dies(db, e):
+        ran.append("dies")
+        _leaves_a_trace("dies")(db, e)
+        if len(ran) == 1:
+            raise Killed
+
+    outbox.handlers = {"first": _leaves_a_trace("first"), "dies": dies, "last": _leaves_a_trace("last")}
+    outbox.add(1)
+    with pytest.raises(Killed):
+        outbox.relay()
+    assert outbox.finished(1) == {"first"}
+    assert [name for _, name, *_ in outbox.failed_jobs()] == ["first"]
+    assert outbox.event(1).status == "pending"
+
+    outbox.later(minutes=1)
+    assert outbox.relay()["done"] == 1
+    # the first isn't run again, and the others are
+    assert [name for _, name, *_ in outbox.failed_jobs()] == ["first", "dies", "last"]
+    assert outbox.finished(1) == {"first", "dies", "last"}
+
+
+def test_a_failing_handler_does_not_stop_the_others(outbox):
+    def fails(db, e):
+        _leaves_a_trace("fails")(db, e)
+        raise ValueError("no")
+
+    outbox.handlers = {"first": _leaves_a_trace("first"), "fails": fails, "last": _leaves_a_trace("last")}
+    outbox.add(1)
+    assert outbox.relay() == {"done": 0, "retrying": 1, "failed": 0, "skipped": 0}
+    assert [name for _, name, *_ in outbox.failed_jobs()] == ["first", "last"]
+    assert outbox.finished(1) == {"first", "last"}
+    assert outbox.event(1).last_error == "fails: ValueError: no"
+
+
+def test_losing_the_event_midway_does_not_mark_it_done(outbox, monkeypatch):
+    ran, second = [], []
+
+    def stall():
+        """After the first handler is saved, before the event is locked again."""
+        outbox.handlers["last"] = _broken  # so the other relay leaves it pending
+        outbox.later(minutes=5)
+        second.append(outbox.relay())
+
+    outbox.handlers = {"first": lambda db, e: ran.append("first"), "last": lambda db, e: ran.append("last")}
+    outbox.add(1)
+    lock, seen = events_repo.lock_pending_event, []
+
+    def locked(db, event_id, **claim):
+        if claim.get("attempt") == 1:
+            seen.append(1)
+            if len(seen) == 2:
+                stall()
+        return lock(db, event_id, **claim)
+
+    monkeypatch.setattr(events_repo, "lock_pending_event", locked)
+    assert outbox.relay() == {"done": 0, "retrying": 0, "failed": 0, "skipped": 1}
+    assert second == [{"done": 0, "retrying": 1, "failed": 0, "skipped": 0}]
+    assert ran == ["first"]  # "last" is the other relay's to run, or retry
+    e = outbox.event(1)
+    assert (e.status, e.attempts, e.processed_at) == ("pending", 2, None)
+    assert outbox.finished(1) == {"first"}
+
+
 def test_the_relay_locks_with_skip_locked():
     sent = []
 

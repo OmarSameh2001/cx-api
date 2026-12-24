@@ -1,7 +1,10 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text,
+    UniqueConstraint, func, text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -38,6 +41,8 @@ class Workflow(Base):
 
     __table_args__ = (
         CheckConstraint("status IN ('draft', 'live', 'retired')", name="ck_workflows_status"),
+        # what an instance's foreign key points at
+        UniqueConstraint("id", "organisation_id", name="uq_workflows_id_organisation"),
         # the live ones of an organisation are looked up on every submission
         Index("ix_workflows_organisation_status", "organisation_id", "status"),
     )
@@ -56,4 +61,84 @@ class WorkflowVersion(Base):
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     published_by: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
 
-    __table_args__ = (UniqueConstraint("workflow_id", "number", name="uq_workflow_versions_workflow_number"),)
+    __table_args__ = (
+        UniqueConstraint("workflow_id", "number", name="uq_workflow_versions_workflow_number"),
+        # what an instance's foreign key points at
+        UniqueConstraint("id", "workflow_id", name="uq_workflow_versions_id_workflow"),
+    )
+
+
+class WorkflowInstance(Base):
+    """One run of a published version, for one response (E3.4). The engine
+    (engine.py) moves it from node to node."""
+    __tablename__ = "workflow_instances"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    organisation_id: Mapped[int] = mapped_column(ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False)
+    # of the same organisation, and the version of this workflow: see the foreign keys below
+    workflow_id: Mapped[int] = mapped_column(nullable=False)
+    # stays the same when a newer version is published
+    version_id: Mapped[int] = mapped_column(nullable=False, index=True)
+    # the instance holds answers (fields), so it goes with the response.
+    # None: another workflow started it (M4)
+    submission_id: Mapped[Optional[int]] = mapped_column(ForeignKey("submissions.id", ondelete="CASCADE"), index=True)
+    # None when nobody may be told who sent it (context.is_anonymous)
+    requester_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"), index=True)
+    # the unit it counts for, when it started
+    unit_id: Mapped[Optional[int]] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), index=True)
+    # the outbox event that started it, which is purged after a while
+    event_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+
+    # running: its next step is due at available_at. waiting: for a person or
+    # a time. completed: it reached an end node, which gives the outcome.
+    # failed: stopped at error_node_id because of `error`, a code
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running", server_default="running")
+    outcome: Mapped[Optional[str]] = mapped_column(String(16))
+    # the node to run next, or the one it waits, ended or failed at
+    current_node_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    # what the trigger worked out from the answers: {name: value}
+    fields: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    # what people decided (E3.5): {node id: {"outcome", "by", "comment", "at"}},
+    # `at` in ISO format and UTC, as JSONB keeps no order
+    decisions: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    # how often each edge was taken: {edge id: times}
+    passes: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+
+    # steps done so far, and how often the next one was tried
+    step_number: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # when the next step may be taken. A worker that takes it moves this
+    # ahead, so it is also how long the others leave the instance alone
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    error: Mapped[Optional[str]] = mapped_column(String(64))
+    error_node_id: Mapped[Optional[str]] = mapped_column(String(40))
+
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    version: Mapped["WorkflowVersion"] = relationship()
+
+    __table_args__ = (
+        # one per workflow, not per version: a response that is submitted and
+        # then graded, or an event replayed after a new version, starts no second
+        UniqueConstraint("workflow_id", "submission_id", name="uq_workflow_instances_workflow_submission"),
+        ForeignKeyConstraint(
+            ["workflow_id", "organisation_id"], ["workflows.id", "workflows.organisation_id"],
+            ondelete="CASCADE", name="fk_workflow_instances_workflow",
+        ),
+        ForeignKeyConstraint(
+            ["version_id", "workflow_id"], ["workflow_versions.id", "workflow_versions.workflow_id"],
+            ondelete="CASCADE", name="fk_workflow_instances_version",
+        ),
+        CheckConstraint(
+            "status IN ('running', 'waiting', 'completed', 'failed')", name="ck_workflow_instances_status"
+        ),
+        # the engine's queue
+        Index("ix_workflow_instances_due", "available_at", "id", postgresql_where=text("status = 'running'")),
+        Index("ix_workflow_instances_organisation_status", "organisation_id", "status"),
+    )

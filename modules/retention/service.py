@@ -3,13 +3,14 @@
 An organisation may set a period (retention_days) and what happens to a
 response once it is older (retention_action):
 
-- delete: the response, its results rows and its uploaded files go. A
+- delete: the response, its results rows, its uploaded files and the messages
+  its workflows sent go. A
   customer left with no response goes too.
 - anonymise: the response stays for statistics, but who answered (customer,
   contact details, respondent key, prefilled values) and everything written
   or uploaded (text, email, phone and file answers, graders' comments, the
-  reason for a rejection) is taken out. Choices, numbers, scores and dates
-  stay. A customer left with no response is anonymised.
+  reason for a rejection, what its workflows copied and the messages they
+  sent) is taken out. Choices, numbers, scores and dates stay. A customer left with no response is anonymised.
 
 The audit log is never touched: it is the legal record that this was done
 (one entry per run and organisation, counts only, no personal data).
@@ -174,6 +175,11 @@ def _anonymise(db: Session, organisation_id: int, submissions: list, now: dateti
     repository.delete_values(db, organisation_id=organisation_id, submission_ids=ids, question_types=set(PERSONAL_TYPES))
     files.delete_attached(db, attached_type="submission", attached_ids=ids)
     db.flush()
+    # after the responses are written, so locked: a workflow's step takes the
+    # response first and its instance second too
+    repository.clear_workflow_data(db, organisation_id=organisation_id, submission_ids=ids)
+    repository.delete_workflow_messages(db, organisation_id=organisation_id, submission_ids=ids)
+    db.flush()
 
 
 def _delete(db: Session, organisation_id: int, ids: list[int]) -> None:
@@ -181,6 +187,8 @@ def _delete(db: Session, organisation_id: int, ids: list[int]) -> None:
 
     files.delete_attached(db, attached_type="submission", attached_ids=ids)
     repository.delete_submissions(db, organisation_id=organisation_id, ids=ids)
+    # after them: a workflow's step that was still writing one has been waited for
+    repository.delete_workflow_messages(db, organisation_id=organisation_id, submission_ids=ids)
 
 
 def _settle_customers(

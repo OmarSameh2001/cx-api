@@ -1,5 +1,5 @@
-"""Which workflows an event starts (E3.3). Read-only: the outbox handler that
-creates the instances comes with E3.4."""
+"""Which workflows an event starts (E3.3). Read-only: handlers.py creates
+their instances."""
 
 from dataclasses import dataclass
 from typing import Any, Optional, get_args
@@ -25,6 +25,9 @@ class Match:
     version: WorkflowVersion
     submission: Submission
     fields: dict[str, Any]
+    # None when nobody may be told who sent it
+    requester_id: Optional[int] = None
+    unit_id: Optional[int] = None  # the unit it counts for
 
 
 def _skipped(workflow: Workflow, version: WorkflowVersion, exc: Exception) -> None:
@@ -76,5 +79,7 @@ def matching(db: Session, event: OutboxEvent) -> list[Match]:
         except Exception as exc:
             _skipped(workflow, version, exc)
             continue
-        matches.append(Match(workflow, version, submission, fields))
+        matches.append(Match(
+            workflow, version, submission, fields, requester_id=data["requester"]["id"], unit_id=data["unit"]["id"],
+        ))
     return matches

@@ -1,0 +1,23 @@
+{
+  "not_found": "Data table not found",
+  "row_not_found": "Row not found",
+  "write_denied": "You can't change the rows of this table",
+  "name_taken": "A data table named {name} already exists",
+  "if_match_required": "Send the etag you last read in If-Match",
+  "changed": "The table was changed by someone else. Load it again",
+  "unknown_roles": "These roles aren't in your organisation: {ids}",
+  "reserved_column": "A column can't be named {column}",
+  "column_in_use": "Rows hold values for {column}, so it can't be removed or change type",
+  "rows_lack_value": "Some rows have no value for {column}, so it can't be required",
+  "unknown_column": "The table has no column {column}",
+  "value_required": "{column} is required",
+  "not_text": "{column} should be text",
+  "text_too_long": "{column} should have at most {limit} characters",
+  "not_number": "{column} should be a number",
+  "not_boolean": "{column} should be true or false",
+  "not_date": "{column} should be a date (YYYY-MM-DD)",
+  "not_datetime": "{column} should be a date and time with an offset (2026-01-31T14:00:00Z)",
+  "bad_filter": "The filter {filter} can't be used on this table",
+  "too_many_filters": "At most {limit} filters",
+  "bad_sort": "The table can't be sorted by {column}"
+}

@@ -1,0 +1,338 @@
+"""What the E3.4 engine tests run on: the real sessions, engine and handler,
+on an in-memory SQLite that holds the tables they write, with a clock and a
+few people. Rows are really rolled back, and really saved, so a test can kill
+a worker or let a step fail and look at what is left.
+
+SQLite has no row locks and no row-level security: test_workflow_instances_e34
+reads the SQL for the first, and each session's organisation is written down
+here (`World.worked_as`) for the second.
+"""
+
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import QueuePool
+
+import db as database
+from common.db_scope import SYSTEM, organisation_of
+from modules.audit.model import AuditEvent
+from modules.employees import repository as employees_repo
+from modules.employees.model import Employee
+from modules.events.model import OutboxEvent
+from modules.forms.model import FormField
+from modules.notifications import repository as notifications_repo
+from modules.notifications.model import Notification
+from modules.results import repository as results_repo
+from modules.submissions import repository as subs_repo
+from modules.units import repository as units_repo
+from modules.units.model import Unit
+from modules.workflows import engine, handlers
+from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
+from tests.conftest import make_form, make_submission, republish
+
+ORG, OTHER = 10, 20
+# an answer that must never leave the response, but for the message it is put in
+SECRET = "Zanzibar"
+
+_TABLES = """
+CREATE TABLE workflows (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER, name TEXT, description TEXT, status TEXT, draft TEXT,
+    current_version_id INTEGER, created_by INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE workflow_versions (
+    id INTEGER PRIMARY KEY, workflow_id INTEGER, number INTEGER, document TEXT,
+    published_at DATETIME DEFAULT CURRENT_TIMESTAMP, published_by INTEGER
+);
+CREATE TABLE workflow_instances (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER NOT NULL, workflow_id INTEGER NOT NULL,
+    version_id INTEGER NOT NULL, submission_id INTEGER, requester_id INTEGER, unit_id INTEGER, event_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'running', outcome TEXT, current_node_id TEXT NOT NULL,
+    fields TEXT NOT NULL DEFAULT '{}', decisions TEXT NOT NULL DEFAULT '{}', passes TEXT NOT NULL DEFAULT '{}',
+    step_number INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+    available_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00.000000', error TEXT, error_node_id TEXT,
+    started_at DATETIME DEFAULT CURRENT_TIMESTAMP, finished_at DATETIME, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (workflow_id, submission_id)
+);
+CREATE TABLE audit_events (
+    id INTEGER PRIMARY KEY, occurred_at DATETIME, organisation_id INTEGER, severity INTEGER, action TEXT,
+    entity_type TEXT, entity_id INTEGER, actor_id INTEGER, ip TEXT, correlation_id TEXT, changes TEXT, data TEXT
+);
+CREATE TABLE event_outbox (
+    id INTEGER PRIMARY KEY, event_type TEXT, aggregate_type TEXT, aggregate_id INTEGER, organisation_id INTEGER,
+    payload TEXT, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_error TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP, available_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    processed_at DATETIME
+);
+CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER, recipient_id INTEGER, template TEXT, params TEXT, link TEXT,
+    created_at DATETIME, read_at DATETIME
+);
+CREATE TABLE notification_deliveries (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER, notification_id INTEGER, recipient_id INTEGER, channel TEXT,
+    address TEXT, template TEXT, params TEXT, link TEXT, locale TEXT, status TEXT, attempts INTEGER,
+    next_attempt_at DATETIME, provider TEXT, provider_message_id TEXT, last_error TEXT, created_at DATETIME,
+    sent_at DATETIME
+);
+CREATE TABLE processed_events (
+    event_id INTEGER, handler TEXT, processed_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (event_id, handler)
+);
+"""
+
+
+class Killed(BaseException):
+    """The process dies here: nothing after it runs."""
+
+
+def node(id, type, **config):
+    return {"id": id, "type": type, "config": config}
+
+
+def document(*nodes, links, form_id=7, events=("submission.submitted", "submission.graded"), **trigger):
+    """A document whose trigger "t" leads on through `links`: (source, port,
+    target) or (source, port, target, max_passes), as edges e0, e1..."""
+    trigger = {"fields": {"days": {"var": "q.days"}, "why": {"var": "q.why"}}, **trigger}
+    return {
+        "schema": "workflow/1.0",
+        "nodes": [node("t", "trigger", form_id=form_id, events=list(events), **trigger), *nodes],
+        "edges": [
+            {"id": f"e{i}", "source": link[0], "port": link[1], "target": link[2],
+             "max_passes": link[3] if len(link) > 3 else None}
+            for i, link in enumerate(links)
+        ],
+    }
+
+
+def straight(*nodes):
+    """trigger -> each node in turn -> an end node."""
+    names = ["t", *(n["id"] for n in nodes), "done"]
+    return document(*nodes, node("done", "end"), links=[(a, "next", b) for a, b in zip(names, names[1:])])
+
+
+REVIEW = node("act", "action", run={"action": "submission.set_review_status", "status": "approved"})
+
+
+def tell(*recipients, id="tell", **config):
+    return node(id, "notify", **{
+        "recipients": list(recipients) or [{"kind": "requester"}], "template": "system.message",
+        "params": {"title": "Leave", "body": "Decided"}, **config,
+    })
+
+
+class World:
+    def __init__(self, monkeypatch, sql_engine, worked_as):
+        self.monkeypatch, self.engine = monkeypatch, sql_engine
+        self.now = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
+        self.sessions = []  # the organisation each ordinary session was opened for
+        self.worked_as = worked_as  # the organisation the database was told, per transaction
+        self.form = make_form(published=False, type="questionnaire", sections=None, settings={}, created_by=9)
+        self.form.fields = [
+            FormField(id=i, key=key, question=key, type=type, order=i, is_required=False, score_weight=0.0)
+            for i, (key, type) in enumerate([("days", "number"), ("why", "long_text")], start=1)
+        ]
+        republish(self.form)
+        self.people = {
+            2: Employee(id=2, organisation_id=ORG, unit_id=40, role_id=6, manager_id=3, is_active=True),
+            3: Employee(id=3, organisation_id=ORG, unit_id=40, role_id=5, manager_id=4, is_active=True),
+            4: Employee(id=4, organisation_id=ORG, unit_id=50, role_id=5, is_active=True),
+            5: Employee(id=5, organisation_id=ORG, unit_id=50, role_id=6, is_active=False),
+            90: Employee(id=90, organisation_id=OTHER, unit_id=60, role_id=6, is_active=True),
+        }
+        self.units = {
+            40: Unit(id=40, organisation_id=ORG, name="Engineering", type="department", head_employee_id=3),
+            50: Unit(id=50, organisation_id=ORG, name="Mall", type="branch", head_employee_id=5),
+            60: Unit(id=60, organisation_id=OTHER, name="Theirs", type="branch", head_employee_id=90),
+        }
+        self.submissions = {}
+        self.submission = self.respond(500)
+
+    # --- rows ---
+
+    def respond(self, id, days="5", **overrides):
+        overrides = {"user_id": 2, "employee": self.people[2], **overrides}
+        made = make_submission(self.form, id=id, status="submitted", answers={"1": days, "2": SECRET}, **overrides)
+        self.submissions[id] = made
+        return made
+
+    def add(self, rows):
+        with database.SystemSession() as db:
+            db.add_all(rows)
+            db.commit()
+
+    def publish(self, doc, id=1, *, number=1, organisation_id=ORG):
+        """Makes `doc` the live version of workflow `id`, new or not."""
+        version = id * 100 + number
+        self.add([WorkflowVersion(id=version, workflow_id=id, number=number, document=doc)])
+        with database.SystemSession() as db:
+            workflow = db.get(Workflow, id)
+            if workflow is None:
+                workflow = Workflow(id=id, organisation_id=organisation_id, name=f"W{id}", draft={})
+                db.add(workflow)
+            workflow.status, workflow.current_version_id = "live", version
+            db.commit()
+
+    def retire(self, id=1):
+        with database.SystemSession() as db:
+            db.get(Workflow, id).status = "retired"
+            db.commit()
+
+    def change(self, instance_id=1, **values):
+        with database.SystemSession() as db:
+            row = db.get(WorkflowInstance, instance_id)
+            for name, value in values.items():
+                setattr(row, name, value)
+            db.commit()
+
+    def rows(self, model):
+        with database.SystemSession() as db:
+            found = db.scalars(select(model).order_by(model.id)).all()
+            return [SimpleNamespace(**{c.key: getattr(r, c.key) for c in model.__table__.columns}) for r in found]
+
+    def rows_of(self, table):
+        with self.engine.begin() as connection:
+            return connection.exec_driver_sql(f"SELECT * FROM {table}").all()
+
+    @property
+    def instances(self):
+        return self.rows(WorkflowInstance)
+
+    @property
+    def instance(self):
+        [one] = self.instances
+        return one
+
+    def log(self, action=None):
+        """The instances' audit entries, oldest first."""
+        return [r for r in self.rows(AuditEvent) if r.entity_type == "workflow_instance" and action in (None, r.action)]
+
+    def steps(self, instance_id=1):
+        """The nodes it has run, in order."""
+        return [r.data["node"] for r in self.log("workflow.step") if r.entity_id == instance_id]
+
+    @property
+    def told(self):
+        return self.rows(Notification)
+
+    @property
+    def emitted(self):
+        return [e.event_type for e in self.rows(OutboxEvent)]
+
+    # --- running ---
+
+    def event(self, event_type="submission.submitted", *, id=77, submission=500, organisation_id=ORG):
+        handlers.start_workflows(None, OutboxEvent(
+            id=id, event_type=event_type, aggregate_type="submission", aggregate_id=submission,
+            organisation_id=organisation_id, payload={},
+        ))
+
+    def run(self):
+        """One run of the job, by a worker of its own."""
+        with database.system_session() as db:
+            due = engine.due(db)
+        return engine.run(due)
+
+    def later(self, **delta):
+        self.now += timedelta(**delta)
+
+    def executor(self, node_type, fn):
+        self.monkeypatch.setitem(engine.EXECUTORS, node_type, fn)
+
+
+@contextmanager
+def _sqlite():
+    uri = f"file:{uuid.uuid4().hex}?mode=memory&cache=shared"
+    keep = sqlite3.connect(uri, uri=True)  # the database lasts as long as a connection to it
+    keep.executescript(_TABLES)
+    # a connection per open session: two sessions are two workers
+    sql_engine = create_engine(f"sqlite:///{uri}&uri=true", poolclass=QueuePool)
+    try:
+        yield sql_engine
+    finally:
+        sql_engine.dispose()
+        keep.close()
+
+
+@pytest.fixture
+def world(monkeypatch):
+    ordinary = database.SessionLocal
+    system = sessionmaker(autoflush=False, class_=Session, info={SYSTEM: True})  # without its hook, as it has no need
+    with _sqlite() as sql_engine:
+        told = []
+
+        def set_config(name, value, local):
+            assert local  # for this transaction only
+            if name == "cx.organisation_id":
+                told.append(value)
+            return value
+
+        @event.listens_for(sql_engine, "connect")
+        def connected(raw, record):
+            raw.isolation_level = None  # BEGIN is sent below, so savepoints work
+            raw.create_function("set_config", 3, set_config)
+
+        @event.listens_for(sql_engine, "begin")
+        def begun(connection):
+            connection.exec_driver_sql("BEGIN")
+
+        monkeypatch.setattr(database, "SessionLocal", lambda: ordinary(bind=sql_engine))
+        monkeypatch.setattr(database, "SystemSession", lambda: system(bind=sql_engine))
+        world = World(monkeypatch, sql_engine, told)
+
+        open_session = database.organisation_session
+
+        @contextmanager
+        def opened(organisation_id):
+            world.sessions.append(organisation_id)
+            with open_session(organisation_id) as db:
+                assert not db.info.get(SYSTEM)
+                yield db
+
+        monkeypatch.setattr(database, "organisation_session", opened)
+        monkeypatch.setattr(engine, "_now", lambda: world.now)
+
+        def visible(db, row):
+            """What row-level security would leave of it."""
+            return row if row is not None and organisation_of(db) in (None, _organisation(row)) else None
+
+        def active(db, ids, organisation_id):
+            assert organisation_of(db) == organisation_id
+            people = [world.people.get(i) for i in ids]
+            return [p for p in people if p is not None and p.organisation_id == organisation_id and p.is_active]
+
+        def chain(db, employee_id, organisation_id):
+            found, at = [], world.people[employee_id].manager_id
+            while at is not None:
+                found.append(at)
+                at = world.people[at].manager_id
+            return found
+
+        monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: visible(db, world.submissions.get(sid)))
+        monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 40)
+        monkeypatch.setattr(units_repo, "get_unit", lambda db, uid: visible(db, world.units.get(uid)))
+        monkeypatch.setattr(employees_repo, "management_chain_ids", chain)
+        monkeypatch.setattr(
+            employees_repo, "active_ids_in_organisation",
+            lambda db, ids, organisation_id: {p.id for p in active(db, ids, organisation_id)},
+        )
+        monkeypatch.setattr(
+            employees_repo, "active_ids_with_role",
+            lambda db, *, role_id, unit_id, organisation_id: [
+                p.id for p in active(db, list(world.people), organisation_id)
+                if p.role_id == role_id and p.unit_id == unit_id
+            ],
+        )
+        monkeypatch.setattr(
+            notifications_repo, "recipients",
+            lambda db, *, organisation_id, employee_ids: active(db, employee_ids, organisation_id),
+        )
+        yield world
+
+
+def _organisation(row):
+    return row.form.organisation_id if hasattr(row, "form") else row.organisation_id

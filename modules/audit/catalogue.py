@@ -105,6 +105,19 @@ ACTIONS: dict[str, Action] = {
     "workflow.updated": Action(S.INFO, "Workflow draft changed"),
     "workflow.published": Action(S.NOTICE, "Workflow published"),
     "workflow.retired": Action(S.NOTICE, "Workflow retired"),
+    # what a running workflow did (E3.4), in the history of its instance: ids,
+    # counts and codes, never an answer or who sent an anonymous response
+    "workflow.instance_started": Action(S.INFO, "Workflow started for a response"),
+    "workflow.step": Action(S.INFO, "Workflow step done"),
+    "workflow.instance_finished": Action(S.INFO, "Workflow finished"),
+    "workflow.instance_failed": Action(S.WARNING, "Workflow stopped on an error"),
+    # data tables (T3.4.5); rows are logged with column keys, never values
+    "data_table.created": Action(S.NOTICE, "Data table created"),
+    "data_table.updated": Action(S.NOTICE, "Data table changed"),
+    "data_table.deleted": Action(S.WARNING, "Data table deleted"),
+    "data_table.row_created": Action(S.INFO, "Data table row added"),
+    "data_table.row_updated": Action(S.INFO, "Data table row changed"),
+    "data_table.row_deleted": Action(S.INFO, "Data table row deleted"),
     "customer.created": Action(S.INFO, "Customer added"),
     "customer.updated": Action(S.INFO, "Customer changed"),
     "customer.deleted": Action(S.NOTICE, "Customer removed"),
@@ -248,6 +261,8 @@ TRACKED: dict[str, Tracked] = {
     ),
     # a workflow (E3.3); that its document changed is recorded by the service
     "Workflow": Tracked("workflow", fields=("name", "description"), title_attr="name"),
+    # a data table (T3.4.5); its columns and access are recorded by the service
+    "DataTable": Tracked("data_table", fields=("name", "description"), title_attr="name"),
     "Form": Tracked(
         "form",
         fields=(
@@ -275,4 +290,4 @@ def tracked_for(obj: object) -> Tracked:
     return spec
 
 
-ENTITY_TYPES = sorted({t.entity_type for t in TRACKED.values()} | {"submission", "permission", "custom_domain"})
+ENTITY_TYPES = sorted({t.entity_type for t in TRACKED.values()} | {"submission", "permission", "custom_domain", "workflow_instance"})

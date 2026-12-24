@@ -2,7 +2,9 @@
 
 A handler is `fn(db, event) -> None`. It runs inside a savepoint of the
 relay's transaction and must not commit: its changes and its
-processed_events row are saved together, or not at all.
+processed_events row are saved together, or not at all. The relay commits
+them before it runs the next handler. Events of one record can arrive out of
+order, so a handler can't count on having seen the earlier ones.
 
     from common.events.registry import handler
 
@@ -20,9 +22,10 @@ from sqlalchemy.orm import Session
 
 Handler = Callable[[Session, object], None]
 
-# modules whose import registers handlers, e.g. "modules.workflows.handlers"
+# modules whose import registers handlers
 HANDLER_MODULES: list[str] = [
     "modules.files.handlers", "modules.submissions.handlers", "modules.connectors.handlers",
+    "modules.workflows.handlers",
 ]
 
 _handlers: dict[str, dict[str, Handler]] = {}

@@ -1,0 +1,61 @@
+from datetime import datetime
+from typing import Annotated, Any, Optional
+
+from pydantic import BaseModel, ConfigDict, StringConstraints
+
+from common.dto import CleanModel
+from modules.schemas.dto import Table
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+
+
+class _Body(CleanModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class TableCreate(_Body):
+    name: Name
+    description: Optional[Description] = None
+    definition: Table
+
+
+class TableUpdate(_Body):
+    """Only what is sent changes. The name and the definition can't be null."""
+    name: Name = ""
+    description: Optional[Description] = None
+    definition: Table = None
+
+
+class TableSummary(BaseModel):
+    id: int
+    name: str
+    description: Optional[str]
+    created_by: Optional[int]
+    created_at: datetime
+    updated_at: datetime
+    # whether the caller may add, change and delete its rows
+    can_write: bool
+
+
+class TableRead(TableSummary):
+    definition: dict[str, Any]
+    # send it back as If-Match to change the table
+    etag: str
+
+
+class RowWrite(_Body):
+    """Values by column key. In a change, only the columns sent change and
+    null empties one."""
+    data: dict[str, Any]
+
+
+class RowRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    data: dict[str, Any]
+    created_by: Optional[int]
+    updated_by: Optional[int]
+    created_at: datetime
+    updated_at: datetime

@@ -57,6 +57,18 @@ def system_session() -> Iterator[Session]:
         db.close()
 
 
+@contextmanager
+def organisation_session(organisation_id: int) -> Iterator[Session]:
+    """An ordinary session for one organisation's part of a background job:
+    row-level security holds it there, as it does a request."""
+    db = SessionLocal()
+    try:
+        db_scope.enter_organisation(db, organisation_id)
+        yield db
+    finally:
+        db.close()
+
+
 def get_system_db():
     with system_session() as db:
         yield db

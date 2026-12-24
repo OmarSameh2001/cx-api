@@ -1,9 +1,11 @@
-from typing import Iterable, Optional
+from datetime import datetime
+from typing import Any, Iterable, Optional
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, defer, selectinload
 
-from .model import Workflow, WorkflowVersion
+from .model import Workflow, WorkflowInstance, WorkflowVersion
 
 
 def lock_workflow(db: Session, workflow_id: int, organisation_id: int) -> None:
@@ -118,3 +120,84 @@ def live_ids(db: Session, ids: Iterable[int], organisation_id: int) -> set[int]:
             Workflow.organisation_id == organisation_id, Workflow.status == "live", Workflow.id.in_(wanted)
         )
     ))
+
+
+# --- instances -------------------------------------------------------------------
+
+
+# The caller's transaction gives up on a lock after 5 seconds, which is retried
+# like any error. One whose process has frozen is ended by the server after
+# 30: its locks would otherwise outlive its lease.
+_LIMITS = select(
+    func.set_config("lock_timeout", "5s", True),
+    func.set_config("idle_in_transaction_session_timeout", "30s", True),
+)
+
+
+def limit_waits(db: Session) -> None:
+    """Call it first in every transaction that locks a response or an
+    instance: like SET LOCAL, it ends with the transaction."""
+    db.execute(_LIMITS)
+
+
+def add_instance(db: Session, **values: Any) -> Optional[WorkflowInstance]:
+    """A new instance; None when the response already has one of this
+    workflow, also if another process is adding it right now. No commit."""
+    stmt = (
+        insert(WorkflowInstance)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=["workflow_id", "submission_id"])
+        .returning(WorkflowInstance)
+    )
+    return db.scalars(stmt).one_or_none()
+
+
+def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
+    """The queue, as (instance id, organisation id), longest due first. The
+    only query over every organisation: the caller passes a system session."""
+    stmt = (
+        select(WorkflowInstance.id, WorkflowInstance.organisation_id)
+        .where(WorkflowInstance.status == "running", WorkflowInstance.available_at <= now)
+        .order_by(WorkflowInstance.available_at, WorkflowInstance.id)
+        .limit(limit)
+    )
+    return [(row.id, row.organisation_id) for row in db.execute(stmt)]
+
+
+def _running(instance_id: int, organisation_id: int):
+    return (
+        select(WorkflowInstance)
+        .where(
+            WorkflowInstance.id == instance_id, WorkflowInstance.organisation_id == organisation_id,
+            WorkflowInstance.status == "running",
+        )
+        .execution_options(populate_existing=True)
+    )
+
+
+def lock_due_instance(
+    db: Session, instance_id: int, organisation_id: int, *, now: datetime
+) -> Optional[WorkflowInstance]:
+    """The instance, locked, unless its next step isn't due (which is also how
+    one that a worker has taken looks) or somebody holds it right now."""
+    stmt = _running(instance_id, organisation_id).where(WorkflowInstance.available_at <= now)
+    return db.execute(stmt.with_for_update(skip_locked=True)).scalar_one_or_none()
+
+
+def lock_claimed_instance(
+    db: Session, instance_id: int, organisation_id: int, *, step_number: int, attempt: int
+) -> Optional[WorkflowInstance]:
+    """The instance, locked, if this attempt at this step is still the last
+    one. It waits for whoever holds the row: that only takes a moment, and
+    skipping it would cost the attempt."""
+    stmt = _running(instance_id, organisation_id).where(
+        WorkflowInstance.step_number == step_number, WorkflowInstance.attempts == attempt
+    )
+    return db.execute(stmt.with_for_update()).scalar_one_or_none()
+
+
+def get_instance(db: Session, instance_id: int, organisation_id: int) -> Optional[WorkflowInstance]:
+    stmt = select(WorkflowInstance).where(
+        WorkflowInstance.id == instance_id, WorkflowInstance.organisation_id == organisation_id
+    )
+    return db.execute(stmt).scalar_one_or_none()

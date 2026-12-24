@@ -312,6 +312,18 @@ def test_an_entered_organisation_cannot_be_swapped_either(app_session):
     assert seen(app_session) == "20"
 
 
+def test_a_jobs_session_is_refused_under_another_organisations_request(postgres, monkeypatch, signed_in):
+    ordinary = database.SessionLocal
+    monkeypatch.setattr(database, "SessionLocal", lambda: ordinary(bind=postgres.engine))
+    signed_in(10)
+    with pytest.raises(RuntimeError):
+        with database.organisation_session(20):
+            pytest.fail("opened for another organisation")
+    assert written(postgres) == []
+    with database.organisation_session(10) as session:
+        assert seen(session) == "10"
+
+
 # --- system sessions and loops --------------------------------------------------------
 
 
@@ -404,7 +416,27 @@ def test_the_relay_works_for_each_events_organisation(system, monkeypatch):
 
     assert events.relay(system) == {"done": 3, "retrying": 1, "failed": 0, "skipped": 0}
     assert handled_as == [(1, "10"), (2, "20"), (3, ""), (4, "30")]
-    assert locked_as == [""] * 8  # each one to claim it, then for its handlers
+    # each one to claim it, then for its handlers, then again after a handler
+    # was saved: in a new transaction, which works for the same organisation
+    assert locked_as == ["", "", "10", "", "", "", "", "", "", "", "30"]
+    assert seen(system) == ""
+
+
+def test_the_relay_keeps_the_organisation_for_every_handler_of_an_event(system, monkeypatch):
+    from modules.events import service as events
+
+    outbox = SimpleNamespace(id=1, event_type="demo", organisation_id=10, attempts=0, status="pending",
+                             last_error=None, processed_at=None, available_at=None)
+    handled_as = []
+    monkeypatch.setattr(events.repository, "pending_event_ids", lambda db, now, limit: [1])
+    monkeypatch.setattr(events.repository, "lock_pending_event", lambda db, event_id, **claim: outbox)
+    monkeypatch.setattr(events.repository, "processed_handlers", lambda db, event_id: set())
+    monkeypatch.setattr(events.repository, "mark_processed", lambda db, event_id, name: None)
+    monkeypatch.setattr(events, "handlers_for", lambda event_type: {
+        name: lambda db, row: handled_as.append(seen(db)) for name in ("first", "second", "third")
+    })
+    assert events.relay(system)["done"] == 1
+    assert handled_as == ["10"] * 3
     assert seen(system) == ""
 
 

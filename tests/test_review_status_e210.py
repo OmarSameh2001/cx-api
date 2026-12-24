@@ -14,6 +14,7 @@ from modules.events.model import OutboxEvent
 from modules.notifications import service as notifications
 from modules.submissions import repository as subs_repo
 from modules.submissions.repository import review_conditions
+from modules.units import repository as units_repo
 from tests.conftest import employee_token, make_form, make_submission
 
 # reviews unit 1, the unit the response counts under (M5)
@@ -33,18 +34,28 @@ def response(monkeypatch):
     monkeypatch.setattr(subs_repo, "save", lambda db, s: s)
     people = {
         5: Employee(id=5, first_name="Rana", last_name="Review", organisation_id=form.organisation_id, is_active=True,
-                    role_id=3),
+                    role_id=3, unit_id=1),
+        # reviews another unit's responses
+        12: Employee(id=12, first_name="Nour", last_name="North", organisation_id=form.organisation_id, is_active=True,
+                     role_id=3, unit_id=2),
+        # over the unit the response counts under
+        10: Employee(id=10, first_name="Omar", last_name="Over", organisation_id=form.organisation_id, is_active=True,
+                     role_id=3, unit_id=4),
+        # no unit at all, but an admin
+        11: Employee(id=11, first_name="Adel", last_name="Admin", organisation_id=form.organisation_id, is_active=True,
+                     role_id=5),
         # active, of the organisation, but can't review responses
         8: Employee(id=8, first_name="Sam", last_name="Staff", organisation_id=form.organisation_id, is_active=True,
-                    role_id=4),
+                    role_id=4, unit_id=1),
         6: Employee(id=6, first_name="Gone", last_name="Away", organisation_id=form.organisation_id, is_active=False),
         7: Employee(id=7, first_name="Else", last_name="Where", organisation_id=99, is_active=True),
     }
     monkeypatch.setattr(employees_repo, "get_employee", lambda db, eid: people.get(eid))
     from modules.auth import repository as auth_repo
 
-    roles = {3: ("Reviewer", False, ["submissions:read"]), 4: ("Staff", False, ["forms:read"])}
+    roles = {3: ("Reviewer", False, ["submissions:read"]), 4: ("Staff", False, ["forms:read"]), 5: ("Admin", True, [])}
     monkeypatch.setattr(auth_repo, "get_role_claims", lambda db, rid: roles.get(rid))
+    monkeypatch.setattr(units_repo, "get_descendant_unit_ids", lambda db, uid: {4: [4, 1]}.get(uid, [uid]))
     told = []
     monkeypatch.setattr(notifications, "notify", lambda db, **kw: told.append(kw) or ([], []))
     sub.review_assignee = None
@@ -102,10 +113,38 @@ def test_assigning_someone_starts_the_review(client, response):
     assert sub.review_assignee_id is None and sub.review_status == "in_review"
 
 
+def test_someone_who_already_has_it_keeps_it_though_of_another_unit(client, response):
+    """The panel sends the assignee along with a new date."""
+    sub, _ = response
+    sub.review_status, sub.review_assignee_id = "in_review", 12
+    due = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0)
+    assert review(client, {"assignee_id": 12, "due_at": due.isoformat()}).status_code == 200
+    assert sub.review_due_at == due and sub.review_assignee_id == 12
+    # but not once they have left
+    sub.review_assignee_id = 6
+    assert review(client, {"assignee_id": 6, "due_at": None}).status_code == 422
+
+
 @pytest.mark.parametrize("assignee", [6, 7, 8, 404])
 def test_the_assignee_is_an_active_reviewer_of_the_organisation(client, response, assignee):
     res = review(client, {"assignee_id": assignee})
     assert res.status_code == 422 and res.json()["error"] == "submissions.review_assignee_invalid"
+
+
+def test_the_assignee_can_open_the_response(client, response):
+    """The rule of in_reviewer_units: someone of another unit would get a 404
+    on the link they are sent."""
+    sub, told = response
+    res = review(client, {"assignee_id": 12})
+    assert res.status_code == 422 and res.json()["error"] == "submissions.review_assignee_invalid"
+    assert "unit" in res.json()["detail"]
+    assert "الوحدة" in review(client, {"assignee_id": 12}, {**REVIEWER, "Accept-Language": "ar"}).json()["detail"]
+    assert sub.review_status is None and told == []
+    for assignee in (5, 10, 11):
+        assert review(client, {"assignee_id": assignee}).status_code == 200, assignee
+    # the form's creator, whatever their unit and role
+    sub.form.created_by = 8
+    assert review(client, {"assignee_id": 8}).status_code == 200
 
 
 def test_only_the_forms_reviewers_review(client, response):

@@ -4,6 +4,6 @@
   "platform_fields": "Only a platform admin can change: {changed}",
   "bad_logo": "logo_file_id must be an uploaded logo of this organisation",
   "in_use": "Other records still point at this organisation, so it can't be deleted",
-  "not_empty": "This organisation isn't empty, so it can't be deleted. Employees: {employees}, units: {units}, customers: {customers}, forms: {forms}, tenants: {tenants}",
+  "not_empty": "This organisation isn't empty, so it can't be deleted. Employees: {employees}, units: {units}, customers: {customers}, forms: {forms}, tenants: {tenants}, data tables: {data_tables}",
   "subscription_expired": "This organisation's subscription ended on {ended_on}, so it is read-only. Contact your platform administrator to renew it"
 }

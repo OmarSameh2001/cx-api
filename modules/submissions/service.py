@@ -44,6 +44,7 @@ from modules.notifications import service as notifications
 from modules.results import repository as results_repository
 from modules.results import service as results_service
 from modules.results.dto import ResultsFilters
+from modules.units import repository as units_repository
 
 from . import receipt, repository
 from . import subject as subjects
@@ -1519,12 +1520,78 @@ def review_view(submission: Submission) -> ReviewRead:
     )
 
 
-def _may_review(db: Session, form: Form, person) -> bool:
+def _may_review(db: Session, submission: Submission, person, *, new: bool) -> bool:
+    """`person` reviews the form and, if they are `new` to this response,
+    could open it: it counts under their units (in_reviewer_units, M5). One
+    who already has it keeps it: the panel sends them along with a new date."""
     from modules.auth import repository as auth_repository
 
     claims = auth_repository.get_role_claims(db, person.role_id) if person.role_id is not None else None
     _, is_admin, permissions = claims or (None, False, [])
-    return form_access.could_review(form, employee_id=person.id, is_admin=is_admin, permissions=permissions)
+    if not form_access.could_review(
+        submission.form, employee_id=person.id, is_admin=is_admin, permissions=permissions,
+    ):
+        return False
+    if not new:
+        return True
+    # their units as their own token would carry them
+    units = units_repository.get_descendant_unit_ids(db, person.unit_id) if person.unit_id is not None else []
+    return in_reviewer_units(db, submission, EmployeePrincipal(
+        id=person.id, jti="", organisation_id=person.organisation_id, is_admin=is_admin, permissions=permissions,
+        unit_id=person.unit_id, assigned_unit_ids=units,  # no session: only asked about, never signed in
+    ))
+
+
+def _review_state(submission: Submission) -> dict[str, Any]:
+    """What a review change is compared on."""
+    due = submission.review_due_at
+    return {
+        "status": submission.review_status,
+        "assignee": submission.review_assignee_id,
+        "due": due.isoformat() if due else None,
+    }
+
+
+def apply_review_status(
+    db: Session, submission: Submission, *, status: Optional[str], reason: Optional[str] = None,
+    reviewed_by: Optional[int] = None, before: Optional[dict[str, Any]] = None, reason_given: bool = False,
+    workflow_instance_id: Optional[int] = None,
+) -> Optional[dict[str, Any]]:
+    """Gives the response this review status, with the audit entry and
+    submission.status_changed, in the caller's transaction (no commit). The
+    caller has checked that the move is allowed. Returns what changed; None
+    when nothing did.
+
+    `before`: _review_state before the caller changed the assignee or the due
+    date. `reason_given`: the reason is to be kept even if the status stays.
+    `workflow_instance_id`: a workflow does it, not the person signed in."""
+    before = before or _review_state(submission)
+    submission.review_status = status
+    if status != before["status"]:
+        if status in ("approved", "rejected"):
+            submission.reviewed_at = _now()
+            submission.reviewed_by = reviewed_by
+        submission.review_reason = reason if status in ("rejected", "in_review") else None
+    elif reason_given:
+        submission.review_reason = reason
+
+    after = _review_state(submission)
+    changes = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
+    if not changes and not reason_given:
+        return None
+    organisation_id = submission.form.organisation_id
+    if workflow_instance_id is None:
+        # the reason is the reviewer's own words about the response, kept like a grader's comment
+        who, data = {}, {"reason": submission.review_reason}
+    else:
+        who, data = {"actor_id": None, "ip": None}, {"workflow_instance_id": workflow_instance_id}
+    audit.record(
+        db, "submission.review_changed", entity_type="submission", entity_id=submission.id,
+        organisation_id=organisation_id, changes=changes or None, data={"form_id": submission.form_id, **data}, **who,
+    )
+    if "status" in changes:
+        emit_submission_event(db, "submission.status_changed", submission, organisation_id=organisation_id)
+    return changes
 
 
 def change_review(
@@ -1535,7 +1602,7 @@ def change_review(
     who reviews it and by when. The form's reviewers only, like grading.
     The change goes to the audit log and out as submission.status_changed,
     in the same transaction; a new assignee is told in the app. Workflows
-    (M4) are meant to call this too."""
+    change the status with apply_review_status."""
     if not isinstance(principal, EmployeePrincipal):
         raise AppError(403, "submissions.review_denied")
     submission = _load(db, submission_id, principal, lock=True)
@@ -1547,18 +1614,14 @@ def change_review(
         raise AppError(409, "submissions.not_finalized")
 
     sent = payload.model_fields_set
-    before = {
-        "status": submission.review_status,
-        "assignee": submission.review_assignee_id,
-        "due": submission.review_due_at.isoformat() if submission.review_due_at else None,
-    }
+    before = _review_state(submission)
     status = submission.review_status
     if "assignee_id" in sent and payload.assignee_id is not None:
         person = employees_repository.get_employee(db, payload.assignee_id)
         if person is None or person.organisation_id != form.organisation_id or not person.is_active:
             raise AppError(422, "submissions.review_assignee_invalid")
         # someone who could open the response: they are told, with a link to it
-        if not _may_review(db, form, person):
+        if not _may_review(db, submission, person, new=person.id != submission.review_assignee_id):
             raise AppError(422, "submissions.review_assignee_invalid")
         # someone to review a response nobody reviews yet puts it in review
         if status is None and payload.status is None:
@@ -1572,35 +1635,16 @@ def change_review(
             raise AppError(422, "submissions.review_reason_required")
         status = payload.status
 
-    submission.review_status = status
     if "assignee_id" in sent:
         submission.review_assignee_id = payload.assignee_id
     if "due_at" in sent:
         submission.review_due_at = payload.due_at
-    if status != before["status"]:
-        if status in ("approved", "rejected"):
-            submission.reviewed_at = _now()
-            submission.reviewed_by = principal.id
-        submission.review_reason = payload.reason if status in ("rejected", "in_review") else None
-    elif "reason" in sent:
-        submission.review_reason = payload.reason
-
-    after = {
-        "status": submission.review_status,
-        "assignee": submission.review_assignee_id,
-        "due": submission.review_due_at.isoformat() if submission.review_due_at else None,
-    }
-    changes = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
-    if not changes and "reason" not in sent:
-        return submission
-    audit.record(
-        db, "submission.review_changed", entity_type="submission", entity_id=submission.id,
-        organisation_id=form.organisation_id, changes=changes or None,
-        # the reason is the reviewer's own words about the response, kept like a grader's comment
-        data={"form_id": submission.form_id, "reason": submission.review_reason},
+    changes = apply_review_status(
+        db, submission, status=status, reason=payload.reason, reviewed_by=principal.id, before=before,
+        reason_given="reason" in sent,
     )
-    if "status" in changes:
-        emit_submission_event(db, "submission.status_changed", submission, organisation_id=form.organisation_id)
+    if changes is None:
+        return submission
     new_assignee = submission.review_assignee_id
     if "assignee" in changes and new_assignee is not None and new_assignee != principal.id:
         due = submission.review_due_at

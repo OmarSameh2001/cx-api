@@ -69,6 +69,8 @@ def world(monkeypatch):
     tracked("customer_ids_of", lambda organisation_id, ids: {w.subs[i].customer_id for i in ids} - {None})
     tracked("delete_submissions", lambda organisation_id, ids: [w.subs.pop(i) for i in ids] and len(ids))
     tracked("delete_values", lambda **kw: 0)
+    tracked("clear_workflow_data", lambda **kw: None)
+    tracked("delete_workflow_messages", lambda **kw: None)
     tracked("customers_without_responses", lambda organisation_id, customer_ids: [
         w.customers[c] for c in sorted(customer_ids)
         if w.customers[c].organisation_id == organisation_id and c not in w.remaining
@@ -163,6 +165,9 @@ def test_anonymise_keeps_statistics_and_drops_people(db, world, monkeypatch):
         assert s.grading["override"] == {"score": 80}
         assert s.score == 70
     assert world.deleted_files == [1, 2]
+    # and what the workflows they started had copied
+    assert ("clear_workflow_data", {"organisation_id": 10, "submission_ids": [1, 2]}) in world.calls
+    assert ("delete_workflow_messages", {"organisation_id": 10, "submission_ids": [1, 2]}) in world.calls
     assert result.responses_anonymised == 2 and result.customers_anonymised == 1
     c = world.customers[5]
     assert (c.first_name, c.email, c.phone, c.external_id, c.gender) == ("Anonymised", "erased-5@anonymised.invalid", None, None, None)
@@ -198,6 +203,17 @@ def test_delete_removes_responses_files_and_customer(db, world, monkeypatch):
     assert world.customers[6].first_name == "Ann"
     [entry] = _audits(db, "retention.applied")
     assert entry.data["action"] == "delete"
+
+
+@pytest.mark.parametrize("mode", ["delete", "anonymise"])
+def test_erasing_a_customer_deletes_the_messages_that_quote_their_answers(client, world, mode):
+    world.subs = {1: _submission(1, customer_id=5), 2: _submission(2)}
+    assert client.post("/retention/customers/5/erase", json={"mode": mode}, headers=ADMIN).status_code == 200
+    names = [name for name, _ in world.calls]
+    assert ("delete_workflow_messages", {"organisation_id": 10, "submission_ids": [1]}) in world.calls
+    # after the response is written or deleted: a step still at it is waited for
+    before = "delete_submissions" if mode == "delete" else "clear_workflow_data"
+    assert names.index(before) < names.index("delete_workflow_messages")
 
 
 def test_job_continues_after_one_organisation_fails(db, world, monkeypatch):

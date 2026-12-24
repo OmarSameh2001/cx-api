@@ -16,7 +16,9 @@ from typing import Any, Callable, Optional
 from loguru import logger
 
 import models  # noqa: F401  -- register all SQLAlchemy mappers
-from config import AuditEnv, ConnectorsEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv, RetentionEnv
+from config import (
+    AuditEnv, ConnectorsEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv, RetentionEnv, WorkflowsEnv,
+)
 from db import system_session
 from modules.audit import service as audit_service
 from modules.connectors import service as connectors_service
@@ -26,6 +28,7 @@ from modules.jobs import service as jobs_service
 from modules.notifications import service as notifications_service
 from modules.retention import service as retention_service
 from modules.submissions import service as submissions_service
+from modules.workflows import engine as workflows_engine
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,17 @@ def relay_events() -> dict:
         counts = events_service.relay(db)
     if any(counts.values()):
         logger.info("events relay: {}", counts)
+    return counts
+
+
+def run_workflows() -> dict:
+    """Takes the workflow steps that are due (E3.4). The system session only
+    finds them: each instance then runs in its own organisation's session."""
+    with system_session() as db:
+        instances = workflows_engine.due(db)
+    counts = workflows_engine.run(instances)
+    if any(counts.values()):
+        logger.info("workflows: {}", counts)
     return counts
 
 
@@ -162,6 +176,8 @@ JOBS: dict[str, Job] = {
         Job("submissions.retry_text_grading", retry_text_grading, GradingEnv.GRADING_RETRY_SECONDS),
         # after the sweep, so the events it emits go out in the same tick
         Job("events.relay", relay_events, EventsEnv.EVENTS_RELAY_SECONDS),
+        # after the relay, so a workflow it starts takes its first steps in the same tick
+        Job("workflows.run", run_workflows, WorkflowsEnv.WORKFLOWS_RUN_SECONDS),
         Job("events.purge", purge_old_events, EventsEnv.EVENTS_PURGE_SECONDS),
         Job("files.cleanup", cleanup_files, FilesEnv.FILES_CLEANUP_SECONDS),
         Job("audit.purge", purge_audit_log, AuditEnv.AUDIT_PURGE_SECONDS),

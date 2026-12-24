@@ -215,6 +215,8 @@ def _absolute(link: Optional[str]) -> Optional[str]:
 
 def message_for(row: NotificationDelivery) -> messaging.Message:
     text = templates.render(row.template, row.params, row.locale)
+    # one line: a line break isn't allowed in an email's subject
+    subject = " ".join(text.title.split())
     link = _absolute(row.link)
     address = row.address
     if row.channel == "slack":
@@ -225,11 +227,11 @@ def message_for(row: NotificationDelivery) -> messaging.Message:
     common = dict(channel=row.channel, to=address, locale=row.locale, reference=f"delivery-{row.id}")
     if row.channel == "email":
         return messaging.Message(
-            **common, subject=text.title, text=templates.plain_text(text, link=link),
+            **common, subject=subject, text=templates.plain_text(text, link=link),
             html=templates.email_html(text, locale=row.locale, link=link, app_name=Env.APP_NAME),
         )
     if row.channel == "slack":
-        return messaging.Message(**common, subject=text.title, text="\n".join(p for p in (text.body, link) if p))
+        return messaging.Message(**common, subject=subject, text="\n".join(p for p in (text.body, link) if p))
     return messaging.Message(**common, text=templates.short_text(text, link=link))
 
 
@@ -242,12 +244,17 @@ def send_one(row: NotificationDelivery) -> None:
     now = _now()
     try:
         result = messaging.send(message_for(row))
-    except messaging.MessagingError as exc:
-        row.provider = exc.provider
-        row.last_error = str(exc)[:_MAX_ERROR]
-        if exc.permanent or row.attempts >= Env.NOTIFICATIONS_MAX_ATTEMPTS:
+    except Exception as exc:
+        # Any error is this message's own failure: raised, it would stop the
+        # ones behind it on every run. The text of one that isn't a provider's
+        # answer can quote the message, so only its kind is kept
+        known = isinstance(exc, messaging.MessagingError)
+        reason = str(exc)[:_MAX_ERROR] if known else type(exc).__name__
+        row.provider = exc.provider if known else None
+        row.last_error = reason
+        if (known and exc.permanent) or row.attempts >= Env.NOTIFICATIONS_MAX_ATTEMPTS:
             row.status = "failed"
-            logger.warning("delivery {} ({}) failed for good: {}", row.id, row.channel, exc)
+            logger.warning("delivery {} ({}) failed for good: {}", row.id, row.channel, reason)
         else:
             row.status = "pending"
             row.next_attempt_at = now + _backoff(row.attempts)

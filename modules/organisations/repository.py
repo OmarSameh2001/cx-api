@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from modules.customers.model import Customer
+from modules.data_tables.model import DataTable
 from modules.employees.model import Employee
 from modules.forms.model import Form
 from modules.tenants.model import Tenant
@@ -75,6 +76,7 @@ def contents(db: Session, org_id: int) -> dict[str, int]:
     forms; the roles every organisation is created with don't count."""
     models = {
         "employees": Employee, "units": Unit, "customers": Customer, "forms": Form, "tenants": Tenant,
+        "data_tables": DataTable,
     }
     row = db.execute(select(*(
         select(func.count()).select_from(model).where(model.organisation_id == org_id)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import requests
+from loguru import logger
 
 from common.services import messaging
 from common.services.messaging import registry
@@ -173,6 +174,49 @@ def test_a_permanent_failure_or_the_last_attempt_fails_for_good(monkeypatch):
     row = delivery(attempts=NotificationsEnv.NOTIFICATIONS_MAX_ATTEMPTS)
     service.send_one(row)
     assert row.status == "failed"
+
+
+def test_a_line_break_in_a_title_does_not_reach_the_subject():
+    for channel in ("email", "slack"):
+        row = delivery(channel=channel, template="system.message", params={"title": "Leave\r\nBcc: x\u2028 now", "body": "a\nb"})
+        message = service.message_for(row)
+        assert message.subject == "Leave Bcc: x now" and "a\nb" in message.text
+
+
+def test_any_error_is_the_messages_own_and_only_its_kind_is_kept(db, monkeypatch):
+    rows = [delivery(id=1), delivery(id=2, attempts=NotificationsEnv.NOTIFICATIONS_MAX_ATTEMPTS), delivery(id=3)]
+    monkeypatch.setattr(repo, "claim_due", lambda db, **kw: rows)
+    lines = []
+    sink = logger.add(lines.append, format="{message}")
+
+    def send(message):
+        if message.reference != "delivery-3":
+            raise ValueError("bad header: Zanzibar")
+        return SendResult("log")
+
+    monkeypatch.setattr(messaging, "send", send)
+    assert service.deliver_due(db) == {"sent": 1, "failed": 1, "retrying": 1}
+    logger.remove(sink)
+    assert [r.status for r in rows] == ["pending", "failed", "sent"]
+    assert [r.last_error for r in rows] == ["ValueError", "ValueError", None]
+    assert "Zanzibar" not in str(lines)
+
+
+@pytest.mark.parametrize("name", ["webhook", "bot"])
+def test_slack_gets_nothing_that_calls_everybody_or_hides_a_link(monkeypatch, name):
+    from common.services.messaging import chat
+
+    sent = []
+    monkeypatch.setattr(chat, "post_webhook", lambda to, text, **kw: sent.append(text))
+    monkeypatch.setattr(chat, "post", lambda *a, json, **kw: sent.append(json["text"]) or FakeResponse(200, {"ok": True}))
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-1")
+    messaging.send(Message(
+        channel="slack", to="C1", subject="Leave <!channel>",
+        text="R&D <https://evil.io|the app>\nhttps://cx.example/submissions/5",
+    ), providers=[name])
+    assert sent == [
+        "*Leave &lt;!channel&gt;*\nR&amp;D &lt;https://evil.io|the app&gt;\nhttps://cx.example/submissions/5"
+    ]
 
 
 def test_the_worker_commits_its_claim_then_each_result(db, monkeypatch):

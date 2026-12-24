@@ -47,6 +47,7 @@ from modules.lookup_lists.route import router as lookup_lists_router
 from modules.custom_domains.route import router as custom_domains_router
 from modules.connectors.route import router as connectors_router
 from modules.workflows.route import router as workflows_router
+from modules.data_tables.route import router as data_tables_router
 from modules.kiosks.route import public_router as kiosk_public_router, router as kiosks_router
 from modules.ai.route import router as ai_router
 from modules.sso.route import PUBLIC_PATTERNS as SSO_PUBLIC_PATTERNS, router as sso_router
@@ -126,6 +127,7 @@ app.include_router(custom_domains_router)
 app.include_router(kiosks_router)
 app.include_router(connectors_router)
 app.include_router(workflows_router)
+app.include_router(data_tables_router)
 app.include_router(kiosk_public_router)
 app.include_router(customers_router)
 app.include_router(retention_router)

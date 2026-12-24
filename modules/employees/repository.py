@@ -211,6 +211,15 @@ def ids_in_organisation(db: Session, *, organisation_id: int, employee_ids) -> s
     return set(rows)
 
 
+def active_ids_with_role(db: Session, *, role_id: int, unit_id: int, organisation_id: int) -> list[int]:
+    """The active employees of a unit who hold a role."""
+    stmt = select(Employee.id).where(
+        Employee.role_id == role_id, Employee.unit_id == unit_id, Employee.organisation_id == organisation_id,
+        Employee.is_active.is_(True),
+    ).order_by(Employee.id)
+    return list(db.execute(stmt).scalars().all())
+
+
 def active_ids_in_organisation(db: Session, employee_ids: list[int], organisation_id: int) -> set[int]:
     """Which of these employees belong to the organisation and aren't deactivated."""
     if not employee_ids:

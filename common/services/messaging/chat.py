@@ -40,6 +40,18 @@ def is_slack_webhook(url: str) -> bool:
     )
 
 
+def _text(message: Message) -> str:
+    """The subject in bold and the text, as Slack reads them. Both can hold
+    what a respondent wrote, so <, > and & are escaped: <!channel> would call
+    everybody, and <url|label> hides where a link goes. The app's links are
+    plain addresses, which Slack still makes clickable."""
+    def plain(text: str) -> str:
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    text = plain(message.text)
+    return f"*{plain(message.subject)}*\n{text}" if message.subject else text
+
+
 def post_webhook(url: str, text: str, *, provider: str = "webhook") -> None:
     """Posts to a webhook through the SSRF-safe client. Slack answers "ok"."""
     if not is_slack_webhook(url):
@@ -59,8 +71,7 @@ class SlackWebhook(Provider):
     would end up in the same channel."""
 
     def send(self, message: Message) -> SendResult:
-        text = f"*{message.subject}*\n{message.text}" if message.subject else message.text
-        post_webhook(message.to, text, provider=self.name)
+        post_webhook(message.to, _text(message), provider=self.name)
         return SendResult(self.name, None)
 
 
@@ -75,8 +86,8 @@ class SlackBot(Provider):
         channel = message.to
         if not channel or channel.startswith("https://"):
             raise ConfigError("no Slack channel for this organisation", provider=self.name)
-        text = f"*{message.subject}*\n{message.text}" if message.subject else message.text
-        res = post(self.name, "https://slack.com/api/chat.postMessage", json={"channel": channel, "text": text},
+        res = post(self.name, "https://slack.com/api/chat.postMessage",
+                   json={"channel": channel, "text": _text(message)},
                    headers={"Authorization": f"Bearer {token}"})
         body = res.json() if res.content else {}
         if not body.get("ok"):

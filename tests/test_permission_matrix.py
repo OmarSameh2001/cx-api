@@ -42,8 +42,18 @@ GUARDED = [
 ]
 
 
+# data tables (T3.4.5): read or update lets a caller in, and the table's own
+# access list decides the rest, so writing a row needs no more than that
+REACH_TABLES = ("data_tables:read", "data_tables:update")
+
 # Deliberate departures from "resource:<action for the HTTP method>".
 EXCEPTIONS = {
+    **{(method, path): REACH_TABLES for method, path in (
+        ("GET", "/data-tables"), ("GET", "/data-tables/{table_id}"), ("GET", "/data-tables/{table_id}/rows"),
+        ("GET", "/data-tables/{table_id}/rows/{row_id}"), ("POST", "/data-tables/{table_id}/rows"),
+        ("PATCH", "/data-tables/{table_id}/rows/{row_id}"), ("DELETE", "/data-tables/{table_id}/rows/{row_id}"),
+    )},
+    ("POST", "/data-tables"): "data_tables:update",
     # adding or removing a role's permissions edits the role
     ("POST", "/roles/{role_id}/permissions"): "roles:update",
     ("DELETE", "/roles/{role_id}/permissions/{permission_id}"): "roles:update",
@@ -88,7 +98,8 @@ def test_permission_matches_route(method, path, needed):
     if path.startswith(DEAD_ROUTES):
         pytest.skip("platform-configs: unusable until unmounted (E0.3)")
     if (method, path) in EXCEPTIONS:
-        assert needed == (EXCEPTIONS[(method, path)],)
+        expected = EXCEPTIONS[(method, path)]
+        assert needed == (expected if isinstance(expected, tuple) else (expected,))
         return
     problems = []
     for perm in needed:

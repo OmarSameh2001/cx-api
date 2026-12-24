@@ -85,7 +85,7 @@ def test_only_platform_admin_creates_or_deletes_organisations(client, orgs, db, 
     assert db.commits == 0 and db.deleted == []
 
 
-EMPTY = {"employees": 0, "units": 0, "customers": 0, "forms": 0, "tenants": 0}
+EMPTY = {"employees": 0, "units": 0, "customers": 0, "forms": 0, "tenants": 0, "data_tables": 0}
 
 
 @pytest.fixture
@@ -111,7 +111,7 @@ def test_an_organisation_that_is_not_empty_is_refused_with_the_reason(client, or
     deleting.contents[kind] = 3
     res = client.delete("/organisations/20", headers=platform())
     assert res.status_code == 409 and res.json()["error"] == "organisations.not_empty"
-    assert f"{kind}: 3" in res.json()["detail"].lower()
+    assert f"{kind.replace('_', ' ')}: 3" in res.json()["detail"].lower()
     assert db.deleted == [] and db.commits == 0 and db.added == []
     assert deleting.stored_deleted == []
 
