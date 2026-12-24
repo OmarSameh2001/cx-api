@@ -100,7 +100,16 @@ def _workflow_instance(db: Session, employee: EmployeePrincipal, record_id: int)
     instance = repository.get_instance(db, record_id, employee.organisation_id)
     if instance is None:
         raise AppError(404, "workflows.instance_not_found")
-    return RecordAccess(instance.organisation_id)
+    # an entry from before the form was made anonymous names who sent it
+    from modules.submissions import repository as submissions_repository
+    from modules.workflows import context
+
+    submission = None
+    if instance.submission_id is not None:
+        submission = submissions_repository.get_submission(db, instance.submission_id)
+    anonymous = submission is not None and context.is_anonymous(submission)
+    hidden = frozenset({"workflow.task_resubmitted"}) if anonymous else frozenset()
+    return RecordAccess(instance.organisation_id, actor_hidden_actions=hidden)
 
 
 CHECKS: dict[str, Callable[[Session, EmployeePrincipal, int], RecordAccess]] = {

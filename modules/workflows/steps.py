@@ -22,11 +22,13 @@ from .model import WorkflowInstance
 
 class StepFailed(Exception):
     """This step can't succeed however often it is tried: the instance fails
-    at once with `code`. Any other exception is retried."""
+    at once with `code`. Any other exception is retried. `data` goes to the
+    audit log with it: ids and codes only."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, data: Optional[dict[str, Any]] = None):
         super().__init__(code)
         self.code = code
+        self.data = data or {}
 
 
 # --- how a step ends -------------------------------------------------------------
@@ -53,7 +55,15 @@ class End:
     data: dict[str, Any] = dataclass_field(default_factory=dict)
 
 
-Result = Union[Go, Wait, End]
+@dataclass(frozen=True)
+class Restart:
+    """Back to the first step after the trigger, with these mapped fields: the
+    requester changed the response, so nothing decided before still counts."""
+    fields: dict[str, Any]
+    data: dict[str, Any] = dataclass_field(default_factory=dict)
+
+
+Result = Union[Go, Wait, End, Restart]
 
 
 @dataclass
@@ -117,10 +127,12 @@ def record(
     actor_id: Optional[int] = None, **data: Any,
 ) -> AuditEvent:
     """An entry in the instance's history, in the caller's transaction. No
-    actor unless a person did it (E3.5: a decision, a reassignment)."""
+    actor unless a person did it (E3.5: a decision, a reassignment); it then
+    has the address of their request too."""
+    who = {"actor_id": actor_id} if actor_id is not None else {"actor_id": None, "ip": None}
     return audit.record(
         db, action, entity_type="workflow_instance", entity_id=instance.id,
-        organisation_id=instance.organisation_id, actor_id=actor_id, ip=None,
+        organisation_id=instance.organisation_id, **who,
         data={
             "source": source, "workflow_id": instance.workflow_id, "version": instance.version.number,
             "submission_id": instance.submission_id, **{k: v for k, v in data.items() if v is not None},

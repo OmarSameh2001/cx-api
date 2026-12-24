@@ -46,6 +46,7 @@ from modules.units.route import router as units_router
 from modules.lookup_lists.route import router as lookup_lists_router
 from modules.custom_domains.route import router as custom_domains_router
 from modules.connectors.route import router as connectors_router
+from modules.workflow_tasks.route import router as workflow_tasks_router
 from modules.workflows.route import router as workflows_router
 from modules.data_tables.route import router as data_tables_router
 from modules.kiosks.route import public_router as kiosk_public_router, router as kiosks_router
@@ -92,7 +93,7 @@ app.add_middleware(
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=256 * 1024,
-    path_prefixes=["/public/", "/submissions"],
+    path_prefixes=["/public/", "/submissions", "/workflow-tasks"],
 )
 app.add_middleware(
     CORSMiddleware,
@@ -127,6 +128,7 @@ app.include_router(custom_domains_router)
 app.include_router(kiosks_router)
 app.include_router(connectors_router)
 app.include_router(workflows_router)
+app.include_router(workflow_tasks_router)
 app.include_router(data_tables_router)
 app.include_router(kiosk_public_router)
 app.include_router(customers_router)

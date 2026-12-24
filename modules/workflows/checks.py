@@ -303,7 +303,14 @@ def _requester(document: WorkflowDocument, form: Any) -> Iterator[Issue]:
     """Steps that need the employee who sent the response, on a form that
     never has one: it is anonymous, or employees can't answer it. (On a form
     that takes customers too, only their responses have none.)"""
-    if form is None or ("employee" in (form.submitter_type or []) and not behaviour.is_anonymous(form)):
+    if form is None:
+        return
+    if form.type != "questionnaire":
+        # its answers can't be changed once sent, with or without a workflow
+        for node in document.nodes:
+            if node.type == "approval" and node.config.on_reject == "return":
+                yield _issue("return_exam", node, "config.on_reject")
+    if "employee" in (form.submitter_type or []) and not behaviour.is_anonymous(form):
         return
     for node in document.nodes:
         for field, rule in _people(node):

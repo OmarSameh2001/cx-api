@@ -98,14 +98,10 @@ def test_rules_read_the_live_response_the_fields_and_the_decisions(world):
     assert seen["decisions"]["mgr"]["by"] == 3 and seen["requester"]["id"] == 2
 
 
-@pytest.mark.parametrize("type_, config", [
-    ("approval", {"approvers": [{"kind": "manager"}], "on_reject": "return"}), ("task", {}), ("form", {}),
-    ("wait", {}), ("sub_workflow", {}),
-])
-def test_a_node_nothing_runs_yet_fails_at_once_naming_it(world, type_, config):
-    port = "approved" if type_ == "approval" else "next"
+@pytest.mark.parametrize("type_", ["form", "wait", "sub_workflow"])
+def test_a_node_nothing_runs_yet_fails_at_once_naming_it(world, type_):
     world.publish(document(
-        node("later", type_, **config), node("done", "end"), links=[("t", "next", "later"), ("later", port, "done")],
+        node("later", type_), node("done", "end"), links=[("t", "next", "later"), ("later", "next", "done")],
     ))
     world.event()
     assert world.run() == ran(failed=1)

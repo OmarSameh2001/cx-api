@@ -34,7 +34,7 @@ ROOT = pathlib.Path(rls.__file__).resolve().parent.parent
 VERSIONS = sorted((ROOT / "migrations" / "versions").glob("*.py"))
 BEFORE, SUBMISSIONS, POLICIES, API_ROLES = "6f7a8b9c0d1e", "7a8b9c0d1e2f", "8b9c0d1e2f3a", "9c0d1e2f3a4b"
 # tables made after POLICIES: each one's own migration protects it
-LATER = {"data_tables", "data_table_rows", "workflows", "workflow_versions", "workflow_instances"}
+LATER = {"data_tables", "data_table_rows", "workflows", "workflow_versions", "workflow_instances", "workflow_tasks"}
 
 
 def render(direction: str, start: str, end: str) -> str:

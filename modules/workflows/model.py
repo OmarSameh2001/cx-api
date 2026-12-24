@@ -104,6 +104,12 @@ class WorkflowInstance(Base):
     # how often each edge was taken: {edge id: times}
     passes: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
 
+    # the last conditions passed: [{"node", "port"}], for "why routed here"
+    route: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    # the round of tasks (WorkflowTask.round) people are asked in at this
+    # node; None when nobody is
+    round: Mapped[Optional[int]] = mapped_column(Integer)
+
     # steps done so far, and how often the next one was tried
     step_number: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
@@ -127,6 +133,8 @@ class WorkflowInstance(Base):
         # one per workflow, not per version: a response that is submitted and
         # then graded, or an event replayed after a new version, starts no second
         UniqueConstraint("workflow_id", "submission_id", name="uq_workflow_instances_workflow_submission"),
+        # what a task's foreign key points at
+        UniqueConstraint("id", "organisation_id", name="uq_workflow_instances_id_organisation"),
         ForeignKeyConstraint(
             ["workflow_id", "organisation_id"], ["workflows.id", "workflows.organisation_id"],
             ondelete="CASCADE", name="fk_workflow_instances_workflow",

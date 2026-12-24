@@ -1,0 +1,15 @@
+{
+  "not_found": "Task not found",
+  "already_claimed": "Someone else has taken this task",
+  "already_decided": "This task was already decided",
+  "key_reused": "This decision_key was already used for another decision",
+  "closed": "This task no longer needs a decision",
+  "own_request": "You can't approve your own request",
+  "wrong_outcome": "This task can't be decided that way",
+  "comment_required": "Say why you reject it",
+  "not_returned": "This response wasn't returned to be changed",
+  "not_reassignable": "This task can't be given to someone else",
+  "assignee_invalid": "Choose an active employee of your organisation",
+  "assignee_is_requester": "Nobody can approve their own request: choose someone else",
+  "already_asked": "This person is already asked in this step"
+}

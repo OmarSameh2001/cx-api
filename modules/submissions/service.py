@@ -1039,17 +1039,18 @@ def expire_abandoned_attempts(db: Session) -> int:
 
 
 def get_respondent_form(
-    db: Session, *, submission_id: int, principal: Principal
+    db: Session, *, submission_id: int, principal: Principal, returned: bool = False
 ) -> tuple[Form, Submission]:
     """The form behind the caller's own in-progress submission (or a
     submitted one they may still change). Tying the questions to a started
     attempt means they can't be read before the timer runs, and the
-    respondent view never carries the correct answers."""
+    respondent view never carries the correct answers. `returned`: a workflow
+    sent the response back to be changed (E3.5), whatever the edit window."""
     submission = _load(db, submission_id, principal)
     _ensure_owner(submission, principal)
     if _check_and_apply_expiry(db, submission):
         raise AppError(409, "submissions.expired")
-    if not behaviour.can_edit(submission.form, submission):
+    if not returned and not behaviour.can_edit(submission.form, submission):
         _ensure_in_progress(submission)
     return as_answered(submission), submission
 
@@ -1795,16 +1796,30 @@ def ending_for(submission: Submission) -> Optional[EndingScreen]:
     return behaviour.pick_ending(form, score=submission.score, last_section_id=path.last_section_id)
 
 
-def apply_edit(db: Session, submission: Submission, answers: dict[str, Any], *, actor) -> None:
+def apply_edit(
+    db: Session, submission: Submission, answers: dict[str, Any], *, actor, returned: bool = False,
+) -> None:
     """Replaces a submitted response's answers within the form's edit window
     (T2.2.11): checked, scored and stored as a submit would, against the
-    version answered. Logged and evented. No commit."""
+    version answered. Logged and evented. No commit.
+
+    `returned`: a workflow sent it back to be changed (E3.5), so neither the
+    edit window nor a form closed since stands in the way."""
     form = as_answered(submission)
-    if behaviour.editable_until(form, submission) is None:
-        raise AppError(409, "submissions.not_editable")
-    if not behaviour.can_edit(form, submission):
-        raise AppError(409, "submissions.edit_window_over")
-    behaviour.ensure_taking_responses(submission.form, prefix="submissions", grace=GRACE)
+    if returned:
+        if form.type != "questionnaire" or submission.status not in FINALIZED or submission.anonymised_at is not None:
+            raise AppError(409, "submissions.not_editable")
+    else:
+        if behaviour.editable_until(form, submission) is None:
+            raise AppError(409, "submissions.not_editable")
+        if not behaviour.can_edit(form, submission):
+            raise AppError(409, "submissions.edit_window_over")
+        behaviour.ensure_taking_responses(submission.form, prefix="submissions", grace=GRACE)
+        # what somebody is approving, or has approved, stays as they read it
+        from modules.workflow_tasks import repository as tasks_repository
+
+        if tasks_repository.has_approval(db, submission.id, form.organisation_id):
+            raise AppError(409, "submissions.in_approval")
 
     path = path_of(form, answers or {}, submission.hidden_fields, respondent_of(submission))
     final_answers = _prune_to_path(form, answers or {}, path)

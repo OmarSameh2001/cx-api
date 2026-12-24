@@ -36,14 +36,17 @@ from sqlalchemy.orm import Session
 import db as database
 from config import WorkflowsEnv as Env
 from modules.submissions import repository as submissions_repository
+from modules.workflow_tasks import repository as tasks_repository
 
-from . import actions, conditions, repository
+from . import actions, approvals, conditions, repository
 from .document import WorkflowDocument
 from .model import WorkflowInstance
-from .steps import End, Go, Result, Step, StepFailed, Wait, record, take
+from .steps import End, Go, Restart, Result, Step, StepFailed, Wait, record, take
 
 # what became of an instance's step, besides the statuses
 RETRYING, SKIPPED, BROKEN = "retrying", "skipped", "broken"
+# the conditions an instance remembers having passed, the last ones
+MAX_ROUTE = 20
 
 
 def _now() -> datetime:
@@ -57,8 +60,8 @@ EXECUTORS: dict[str, Executor] = {}
 
 
 def executor(node_type: str) -> Callable[[Executor], Executor]:
-    """Registers what runs a node type. approval, task, form, wait and
-    sub_workflow have none yet: an instance fails there (E3.5, M4)."""
+    """Registers what runs a node type. form, wait and
+    sub_workflow have none yet: an instance fails there (M4)."""
     def register(fn: Executor) -> Executor:
         EXECUTORS[node_type] = fn
         return fn
@@ -73,7 +76,19 @@ def _condition(step: Step) -> Result:
         choice = conditions.choose(step.node, data)
     except Exception:
         raise StepFailed("rule_failed") from None
+    # for "why routed here" (E3.5)
+    step.instance.route = [*(step.instance.route or []), {"node": step.node.id, "port": choice.port}][-MAX_ROUTE:]
     return Go(choice.port, {"branch_index": choice.branch_index})
+
+
+@executor("approval")
+def _approval(step: Step) -> Result:
+    return approvals.approval(step)
+
+
+@executor("task")
+def _task(step: Step) -> Result:
+    return approvals.task(step)
 
 
 @executor("action")
@@ -98,18 +113,22 @@ def _backoff(attempts: int) -> timedelta:
     return timedelta(seconds=min(60 * 2 ** (attempts - 1), Env.WORKFLOWS_RETRY_BACKOFF_MAX_SECONDS))
 
 
-def _fail(db: Session, instance: WorkflowInstance, code: str, *, kind: Optional[str] = None) -> None:
-    """Stops the instance where it is. No commit."""
+def stop(
+    db: Session, instance: WorkflowInstance, code: str, *, kind: Optional[str] = None, data: Optional[dict] = None,
+) -> None:
+    """Stops the instance where it is; nobody is asked anything more. No commit."""
     instance.status = "failed"
     instance.error = code
     instance.error_node_id = instance.current_node_id
     instance.finished_at = _now()
+    tasks_repository.cancel_unfinished(db, instance.id, instance.organisation_id)
     # from the stored document, which may be what can't be read
     nodes = instance.version.document.get("nodes", [])
     node_type = next((n.get("type") for n in nodes if n.get("id") == instance.current_node_id), None)
     record(
         db, instance, "workflow.instance_failed", step=instance.step_number + 1, node=instance.current_node_id,
         node_type=node_type, error=code, kind=kind, attempts=instance.attempts,
+        **(data or {}),
     )
 
 
@@ -133,6 +152,11 @@ def _run_node(db: Session, instance: WorkflowInstance) -> None:
         instance.current_node_id = edge.target
     elif isinstance(result, Wait):
         instance.status = "waiting"
+    elif isinstance(result, Restart):
+        trigger = next(n for n in document.nodes if n.type == "trigger")
+        edge, instance.passes = take(document, trigger.id, "next", {})
+        instance.current_node_id, instance.fields = edge.target, result.fields
+        instance.decisions, instance.route = {}, []
     else:
         outcome = result.outcome
         instance.status, instance.outcome, instance.finished_at = "completed", outcome, _now()
@@ -164,7 +188,7 @@ def _advance(db: Session, instance_id: int, organisation_id: int) -> str:
         return SKIPPED
     if instance.attempts >= Env.WORKFLOWS_MAX_ATTEMPTS:
         # the last attempt never came back
-        _fail(db, instance, "worker_stopped")
+        stop(db, instance, "worker_stopped")
         db.commit()
         return "failed"
     instance.attempts += 1
@@ -205,9 +229,9 @@ def _after_error(db: Session, instance_id: int, organisation_id: int, claim: dic
         return SKIPPED
     kind = type(exc).__name__
     if isinstance(exc, StepFailed):
-        _fail(db, instance, exc.code)
+        stop(db, instance, exc.code, data=exc.data)
     elif instance.attempts >= Env.WORKFLOWS_MAX_ATTEMPTS:
-        _fail(db, instance, "step_error", kind=kind)
+        stop(db, instance, "step_error", kind=kind)
     else:
         instance.available_at = _now() + _backoff(instance.attempts)
     reason = exc.code if isinstance(exc, StepFailed) else kind

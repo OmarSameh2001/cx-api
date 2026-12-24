@@ -55,10 +55,19 @@ CREATE TABLE workflow_instances (
     version_id INTEGER NOT NULL, submission_id INTEGER, requester_id INTEGER, unit_id INTEGER, event_id INTEGER,
     status TEXT NOT NULL DEFAULT 'running', outcome TEXT, current_node_id TEXT NOT NULL,
     fields TEXT NOT NULL DEFAULT '{}', decisions TEXT NOT NULL DEFAULT '{}', passes TEXT NOT NULL DEFAULT '{}',
+    route TEXT NOT NULL DEFAULT '[]', round INTEGER,
     step_number INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
     available_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00.000000', error TEXT, error_node_id TEXT,
     started_at DATETIME DEFAULT CURRENT_TIMESTAMP, finished_at DATETIME, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (workflow_id, submission_id)
+);
+CREATE TABLE workflow_tasks (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER NOT NULL, instance_id INTEGER NOT NULL, node_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '', round INTEGER NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open', assignee_id INTEGER, role_id INTEGER, unit_id INTEGER,
+    trace TEXT NOT NULL DEFAULT '{}', outcome TEXT, comment TEXT, decided_by INTEGER, decided_at DATETIME,
+    decision_key TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, opened_at DATETIME, claimed_at DATETIME,
+    UNIQUE (instance_id, round, position)
 );
 CREATE TABLE audit_events (
     id INTEGER PRIMARY KEY, occurred_at DATETIME, organisation_id INTEGER, severity INTEGER, action TEXT,
@@ -250,7 +259,7 @@ def _sqlite():
     keep = sqlite3.connect(uri, uri=True)  # the database lasts as long as a connection to it
     keep.executescript(_TABLES)
     # a connection per open session: two sessions are two workers
-    sql_engine = create_engine(f"sqlite:///{uri}&uri=true", poolclass=QueuePool)
+    sql_engine = create_engine(f"sqlite:///{uri}&uri=true", poolclass=QueuePool, connect_args={"check_same_thread": False})
     try:
         yield sql_engine
     finally:

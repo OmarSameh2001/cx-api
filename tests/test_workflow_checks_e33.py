@@ -396,7 +396,10 @@ def test_steps_that_need_a_requester_the_form_never_has(live):
 ])
 def test_a_form_that_may_have_a_requester(live):
     vars(FORMS[ORG, 7]).update(live)
-    assert found(leave_workflow()) == []
+    doc = leave_workflow()
+    # an exam's answers never change, so it can't be sent back (E3.5)
+    returned = [("return_exam", "hr", None, "config.on_reject")] if live.get("type") == "exam" else []
+    assert found(doc) == returned
 
 
 # --- started only by another workflow ---

@@ -201,3 +201,14 @@ def get_instance(db: Session, instance_id: int, organisation_id: int) -> Optiona
         WorkflowInstance.id == instance_id, WorkflowInstance.organisation_id == organisation_id
     )
     return db.execute(stmt).scalar_one_or_none()
+
+
+def lock_instance(db: Session, instance_id: int, organisation_id: int) -> Optional[WorkflowInstance]:
+    """The instance, locked, whatever its status, for a request that changes
+    its tasks. Lock its response first, as the engine does."""
+    stmt = (
+        select(WorkflowInstance)
+        .where(WorkflowInstance.id == instance_id, WorkflowInstance.organisation_id == organisation_id)
+        .execution_options(populate_existing=True)
+    )
+    return db.execute(stmt.with_for_update()).scalar_one_or_none()

@@ -26,4 +26,5 @@ from modules.kiosks.model import *
 from modules.sso.model import *
 from modules.connectors.model import *
 from modules.workflows.model import *
+from modules.workflow_tasks.model import *
 from modules.data_tables.model import *

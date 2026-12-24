@@ -1,0 +1,75 @@
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import (
+    BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text,
+    UniqueConstraint, func, text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from db import Base
+
+
+class WorkflowTask(Base):
+    """What one person, or anyone with a role in a unit, is asked to do in a
+    running workflow (E3.5). The engine makes them (workflows/approvals.py); a
+    request changes one with its instance locked."""
+    __tablename__ = "workflow_tasks"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    organisation_id: Mapped[int] = mapped_column(ForeignKey("organisations.id", ondelete="CASCADE"), nullable=False)
+    # of the same organisation: see the foreign key below
+    instance_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    node_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")  # the node's name
+    # each time the workflow asks is a round of its own: the number of the step that asked
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)  # the order, when they take turns
+    # approval: approve or reject. task: mark as done. revision: the
+    # requester changes a rejected response and sends it again
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    # pending: its turn hasn't come. open. done: see outcome. cancelled: it was
+    # settled without this one, or the workflow stopped
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", server_default="open")
+
+    # whose it is. None with a role: anyone who holds it in the unit may take
+    # it. None without: nobody's (they were deleted), until it is reassigned
+    assignee_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
+    role_id: Mapped[Optional[int]] = mapped_column(ForeignKey("roles.id", ondelete="SET NULL"))
+    unit_id: Mapped[Optional[int]] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"))
+    # why it is theirs (T3.5.5): {"rule", "kind", "path", ..., "route", "reassigned"},
+    # ids and codes only
+    trace: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+
+    outcome: Mapped[Optional[str]] = mapped_column(String(16))
+    comment: Mapped[Optional[str]] = mapped_column(Text)
+    decided_by: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # the caller's own key for the decision: the same request again changes nothing
+    decision_key: Mapped[Optional[str]] = mapped_column(String(64))
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    opened_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        # a step run twice can't ask twice
+        UniqueConstraint("instance_id", "round", "position", name="uq_workflow_tasks_instance_round_position"),
+        ForeignKeyConstraint(
+            ["instance_id", "organisation_id"], ["workflow_instances.id", "workflow_instances.organisation_id"],
+            ondelete="CASCADE", name="fk_workflow_tasks_instance",
+        ),
+        CheckConstraint("kind IN ('approval', 'task', 'revision')", name="ck_workflow_tasks_kind"),
+        CheckConstraint("status IN ('pending', 'open', 'done', 'cancelled')", name="ck_workflow_tasks_status"),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('approved', 'rejected', 'done', 'resubmitted')",
+            name="ck_workflow_tasks_outcome",
+        ),
+        # the inbox: mine, my role's in my unit, and what I decided
+        Index("ix_workflow_tasks_assignee", "assignee_id", "status"),
+        Index("ix_workflow_tasks_pool", "role_id", "unit_id", "status"),
+        Index("ix_workflow_tasks_decided_by", "decided_by"),
+        Index("ix_workflow_tasks_unit_id", "unit_id"),
+        Index("ix_workflow_tasks_organisation_status", "organisation_id", "status"),
+    )

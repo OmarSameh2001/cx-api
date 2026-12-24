@@ -109,6 +109,11 @@ ACTIONS: dict[str, Action] = {
     # counts and codes, never an answer or who sent an anonymous response
     "workflow.instance_started": Action(S.INFO, "Workflow started for a response"),
     "workflow.step": Action(S.INFO, "Workflow step done"),
+    # what people did in it (E3.5): the outcome, never the comment
+    "workflow.task_claimed": Action(S.INFO, "Workflow task claimed"),
+    "workflow.task_decided": Action(S.INFO, "Workflow task decided"),
+    "workflow.task_resubmitted": Action(S.INFO, "Returned response sent again"),
+    "workflow.task_reassigned": Action(S.NOTICE, "Workflow task given to someone else"),
     "workflow.instance_finished": Action(S.INFO, "Workflow finished"),
     "workflow.instance_failed": Action(S.WARNING, "Workflow stopped on an error"),
     # data tables (T3.4.5); rows are logged with column keys, never values

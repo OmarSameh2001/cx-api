@@ -96,10 +96,10 @@ def get_submission_detail(
 
 
 def get_respondent_form(
-    db: Session, submission_id: int, principal: Principal
+    db: Session, submission_id: int, principal: Principal, *, returned: bool = False
 ) -> RespondentForm:
     form, submission = service.get_respondent_form(
-        db, submission_id=submission_id, principal=principal
+        db, submission_id=submission_id, principal=principal, returned=returned
     )
     read = logic.for_respondent(
         RespondentForm.model_validate(form), form, submission.hidden_fields, service.respondent_of(submission) or {},

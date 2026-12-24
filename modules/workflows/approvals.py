@@ -1,0 +1,209 @@
+"""Steps that ask people (E3.5): approvals and tasks.
+
+Coming to such a node, the engine makes one task per person (WorkflowTask) and
+the instance waits. Deciding is a request (modules/workflow_tasks): it saves
+the decision, and once `settle` has an answer wakes the instance. The engine
+then runs the same node again, which reads what was decided and goes on.
+
+Who is asked, by mode:
+- any: whoever decides first decides. A role is one task that anyone holding
+  it in the unit can take.
+- all, majority, sequential: everyone meant has a vote of their own, also
+  each one who holds a role. Sequential asks one at a time, in order.
+
+Whoever sent the response never approves it. In "any" a rule that finds nobody
+is passed over while another finds someone; in the other modes the step fails,
+as an approval that was asked for would be missing.
+
+A rejection leaves by "rejected", or with on_reject "return" becomes a task
+for the requester. Once they send the response again, the workflow starts over
+from its first step: an approval given for the old answers doesn't stand.
+"""
+
+from datetime import datetime, timezone
+from typing import Any, Optional, Sequence
+
+from modules.employees import repository as employees_repository
+from modules.submissions import service as submissions_service
+from modules.workflow_tasks import repository as tasks_repository
+from modules.workflow_tasks.model import WorkflowTask
+
+from . import people
+from .steps import Go, Restart, Result, Step, StepFailed, Wait
+
+# more than this is a mistake in the rule, not an approval
+MAX_ASKED = 100
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def settle(mode: str, outcomes: Sequence[Optional[str]]) -> Optional[str]:
+    """What the decisions so far come to, None while it is still open.
+    `outcomes` has one per person asked, None where they haven't decided."""
+    given = [o for o in outcomes if o is not None]
+    if mode == "any":
+        return given[0] if given else None
+    approved, rejected = given.count("approved"), given.count("rejected")
+    if mode == "majority":
+        needed = len(outcomes) // 2 + 1  # more than half: a tie isn't enough
+        if approved >= needed:
+            return "approved"
+        return "rejected" if rejected > len(outcomes) - needed else None
+    # all and sequential: one rejection settles it
+    if rejected:
+        return "rejected"
+    return "approved" if outcomes and approved == len(outcomes) else None
+
+
+# --- asking ----------------------------------------------------------------------
+
+
+def _seats(step: Step, rules: list[Any], mode: str, *, excluded: Optional[int], code: str) -> tuple[list[dict], list[dict]]:
+    """Who to ask, each with why, and the rules that found nobody."""
+    seats: list[dict] = []
+    missing: list[dict] = []
+    taken: set[int] = set()
+    for index, rule in enumerate(rules):
+        found = people.find(step.db, rule, step.data, organisation_id=step.instance.organisation_id)
+        able = [i for i in found.employees if i != excluded]
+        if not able:
+            missing.append({"rule": index, "kind": rule.kind, "reason": found.reason or "own_request"})
+            continue
+        trace = {
+            "rule": index, **rule.model_dump(exclude_none=True), "path": list(found.path),
+            **({"unit_id": found.unit_id} if found.unit_id is not None else {}),
+        }
+        if rule.kind == "role" and mode == "any":
+            seats.append({"role_id": rule.role_id, "unit_id": found.unit_id, "trace": trace})
+            continue
+        for employee_id in able:
+            if employee_id not in taken:  # two rules can mean the same person
+                taken.add(employee_id)
+                seats.append({"assignee_id": employee_id, "trace": trace})
+    if not seats or (missing and mode != "any"):
+        raise StepFailed(code, {"missing": missing})
+    if len(seats) > MAX_ASKED:
+        raise StepFailed("too_many_people")
+    return seats, missing
+
+
+def _open(step: Step, kind: str, seats: list[dict], *, one_at_a_time: bool = False) -> list[WorkflowTask]:
+    """Starts a round: the tasks, and the instance waiting for them."""
+    instance, now = step.instance, _now()
+    instance.round = instance.step_number + 1  # this step's number, so never used before
+    route = instance.route or []
+    tasks = [
+        WorkflowTask(
+            organisation_id=instance.organisation_id, instance_id=instance.id, node_id=step.node.id,
+            title=step.node.name, round=instance.round, position=i, kind=kind,
+            status="pending" if one_at_a_time and i else "open",
+            opened_at=None if one_at_a_time and i else now,
+            assignee_id=seat.get("assignee_id"), role_id=seat.get("role_id"), unit_id=seat.get("unit_id"),
+            trace={**seat["trace"], "route": route},
+        )
+        for i, seat in enumerate(seats)
+    ]
+    tasks_repository.add_tasks(step.db, tasks)
+    return tasks
+
+
+def _ask(step: Step, kind: str, rules: list[Any], mode: str, *, excluded: Optional[int], code: str) -> Wait:
+    seats, missing = _seats(step, rules, mode, excluded=excluded, code=code)
+    tasks = _open(step, kind, seats, one_at_a_time=mode == "sequential")
+    return Wait({"tasks": len(tasks), "mode": mode, **({"missing": missing} if missing else {})})
+
+
+def _is_active(step: Step, employee_id: Optional[int]) -> bool:
+    return employee_id is not None and bool(employees_repository.active_ids_in_organisation(
+        step.db, [employee_id], step.instance.organisation_id
+    ))
+
+
+# --- the nodes -------------------------------------------------------------------
+
+
+def _round(step: Step) -> list[WorkflowTask]:
+    return tasks_repository.round_tasks(
+        step.db, step.instance.id, step.instance.organisation_id, step.instance.round
+    )
+
+
+def _decided(step: Step, tasks: list[WorkflowTask], outcome: str) -> WorkflowTask:
+    """Keeps the outcome for later rules: by whoever settled it."""
+    last = max((t for t in tasks if t.outcome == outcome), key=lambda t: t.decided_at)
+    step.instance.decisions = {**(step.instance.decisions or {}), step.node.id: {
+        "outcome": outcome, "by": last.decided_by, "comment": last.comment,
+        "at": last.decided_at.isoformat(),
+    }}
+    return last
+
+
+def approval(step: Step) -> Result:
+    config, instance = step.node.config, step.instance
+    if instance.round is None:
+        # None on an anonymous response: there it is checked when they decide
+        requester = step.data["requester"]["id"]
+        return _ask(step, "approval", config.approvers, config.mode, excluded=requester, code="no_approver")
+
+    tasks = _round(step)
+    if tasks and tasks[0].kind == "revision":
+        return _resubmitted(step, tasks[0])
+    outcome = settle(config.mode, [t.outcome for t in tasks])
+    if outcome is None:
+        return _next_in_line(step, tasks) if config.mode == "sequential" else Wait()
+    if outcome == "rejected" and config.on_reject == "return":
+        return _return(step)
+    _decided(step, tasks, outcome)
+    instance.round = None
+    return Go(outcome)
+
+
+def _next_in_line(step: Step, tasks: list[WorkflowTask]) -> Wait:
+    if any(t.status == "open" for t in tasks):
+        return Wait()
+    turn = next((t for t in tasks if t.status == "pending"), None)
+    if turn is None or not _is_active(step, turn.assignee_id):
+        # chosen when the round began, and deactivated or deleted since
+        raise StepFailed("no_approver", {"missing": [{
+            "rule": turn.trace.get("rule") if turn is not None else None, "reason": "inactive",
+        }]})
+    turn.status, turn.opened_at = "open", _now()
+    return Wait({"task_id": turn.id})
+
+
+def _return(step: Step) -> Wait:
+    requester = step.data["requester"]["id"]
+    if not _is_active(step, requester):
+        raise StepFailed("requester_unavailable")
+    [task] = _open(step, "revision", [{"assignee_id": requester, "trace": {"kind": "requester"}}])
+    return Wait({"returned": True, "task_id": task.id})
+
+
+def _resubmitted(step: Step, task: WorkflowTask) -> Result:
+    if task.status != "done":
+        return Wait()
+    trigger = next(n for n in step.instance.version.document["nodes"] if n["type"] == "trigger")
+    # worked out again: later rules read them, and the answers may be others now
+    fields = {name: step.value(rule) for name, rule in (trigger["config"].get("fields") or {}).items()}
+    if step.submission.review_status in ("approved", "rejected"):
+        # it is asked for again, so what a step made of the old answers is open too
+        submissions_service.apply_review_status(
+            step.db, step.submission, status="in_review", workflow_instance_id=step.instance.id
+        )
+    step.instance.round = None
+    return Restart(fields, {"resubmitted": True})
+
+
+def task(step: Step) -> Result:
+    """Something to do: whoever marks it as done first has done it."""
+    instance = step.instance
+    if instance.round is None:
+        return _ask(step, "task", step.node.config.assignees, "any", excluded=None, code="no_assignee")
+    tasks = _round(step)
+    if settle("any", [t.outcome for t in tasks]) is None:
+        return Wait()
+    _decided(step, tasks, "done")
+    instance.round = None
+    return Go()

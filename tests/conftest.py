@@ -168,6 +168,10 @@ def _no_customer_assignments(monkeypatch):
     monkeypatch.setattr(assignments_repo, "find", lambda db, **kw: None)
 
 
+from modules.workflow_tasks import repository as _tasks_repository  # noqa: E402
+
+REAL_HAS_APPROVAL = _tasks_repository.has_approval
+
 from modules.organisations import service as _organisations_service  # noqa: E402
 
 REAL_BRAND_FOR = _organisations_service.brand_for
@@ -212,6 +216,13 @@ def _no_custom_domain(monkeypatch):
 
     monkeypatch.setattr(_custom_domains_service, "public_origin", lambda db, organisation_id: None)
     monkeypatch.setattr(custom_domains_repo, "verified_hosts", lambda db: {})
+
+
+@pytest.fixture(autouse=True)
+def _nobody_approves(monkeypatch):
+    # an edit asks whether a workflow has the response approved (E3.5);
+    # tests of that put the real query back (REAL_HAS_APPROVAL)
+    monkeypatch.setattr(_tasks_repository, "has_approval", lambda db, submission_id, organisation_id: False)
 
 
 @pytest.fixture(autouse=True)

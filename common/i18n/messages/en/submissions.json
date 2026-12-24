@@ -20,6 +20,7 @@
   "closed_on": "This form stopped taking responses on {closes_at}",
   "already_responded": "You have already answered this form",
   "prefill_invalid": "This link is invalid or has expired",
+  "in_approval": "This response is being approved or was decided on, so it can't be changed",
   "not_editable": "This response can't be changed",
   "edit_window_over": "The time to change this response is over",
   "grade_denied": "Only the form's reviewers can grade its responses",

@@ -16,6 +16,8 @@ from modules.notifications.model import Notification, NotificationDelivery
 from modules.organisations.model import Organisation
 from modules.results.model import SubmissionValue
 from modules.submissions.model import Submission
+from modules.workflow_tasks import repository as tasks_repository
+from modules.workflow_tasks.model import WorkflowTask
 from modules.workflows.model import WorkflowInstance
 
 
@@ -102,6 +104,19 @@ def delete_values(db: Session, *, organisation_id: int, submission_ids: list[int
     return result.rowcount or 0
 
 
+def _stop_if_returned(db: Session, instance: WorkflowInstance) -> None:
+    """One that waits for its sender to change the response would wait for
+    ever: an anonymised response can't be changed any more."""
+    if instance.status != "waiting" or instance.round is None:
+        return
+    tasks = tasks_repository.round_tasks(db, instance.id, instance.organisation_id, instance.round)
+    if not any(t.kind == "revision" and t.status == "open" for t in tasks):
+        return
+    from modules.workflows import engine
+
+    engine.stop(db, instance, "response_anonymised")
+
+
 def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
     """Takes the answers and the written words out of the workflows these
     responses started: the mapped fields, and who decided and what they wrote."""
@@ -121,6 +136,24 @@ def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: li
             node: {k: v for k, v in decision.items() if k not in ("comment", "by")}
             for node, decision in (instance.decisions or {}).items()
         }
+        _stop_if_returned(db, instance)
+    # their tasks too. An unfinished one still needs its assignee
+    of_these = (
+        WorkflowTask.organisation_id == organisation_id,
+        WorkflowTask.instance_id.in_(
+            select(WorkflowInstance.id).where(
+                WorkflowInstance.organisation_id == organisation_id, WorkflowInstance.submission_id.in_(submission_ids),
+            )
+        ),
+    )
+    db.execute(
+        update(WorkflowTask).where(*of_these).values(comment=None, decided_by=None, trace={})
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(WorkflowTask).where(*of_these, WorkflowTask.status.in_(("done", "cancelled"))).values(assignee_id=None)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def delete_workflow_messages(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
