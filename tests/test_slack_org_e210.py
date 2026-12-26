@@ -2,11 +2,13 @@
 returned, encrypted, validated, and one organisation's alerts never reach
 another's webhook."""
 
+import socket
 from types import SimpleNamespace
 
 import pytest
 
-from common.services import safe_http, secrets
+from common.services import messaging, safe_http, secrets
+from common.services.messaging.base import Message, MessagingError
 from config import ConnectorsEnv, SecretsEnv
 from modules.audit.model import AuditEvent
 from modules.notifications import service as notifications
@@ -19,6 +21,7 @@ STAFF = employee_token(id=2, organisation_id=10, permissions=["customers:read"])
 OTHER_ADMIN = employee_token(id=1, organisation_id=99, is_admin=True)
 URL_A = "https://hooks.slack.com/services/T000/B000/AAAAAAAAAAAAAAAA"
 URL_B = "https://hooks.slack.com/services/T999/B999/BBBBBBBBBBBBBBBB"
+REAL_POST = safe_http.post_json
 
 
 @pytest.fixture
@@ -124,6 +127,25 @@ def test_test_reports_a_refusal_as_an_answer(client, world, monkeypatch):
 
     monkeypatch.setattr(safe_http, "post_json", refuse)
     assert client.post("/slack/test", headers=ADMIN).json() == {"ok": False, "error": "rejected"}
+
+
+def _lookup_fails(*a, **kw):
+    raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+
+def _resolves_to(address):
+    return lambda host, port, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
+
+
+@pytest.mark.parametrize("lookup,answer", [(_lookup_fails, "unreachable"), (_resolves_to("10.0.0.5"), "rejected")])
+def test_a_failed_lookup_is_tried_again_and_a_private_address_is_not(client, world, monkeypatch, lookup, answer):
+    client.put("/slack", json={"webhook_url": URL_A}, headers=ADMIN)
+    monkeypatch.setattr(safe_http, "post_json", REAL_POST)
+    monkeypatch.setattr(safe_http.socket, "getaddrinfo", lookup)
+    assert client.post("/slack/test", headers=ADMIN).json() == {"ok": False, "error": answer}
+    with pytest.raises(MessagingError) as caught:
+        messaging.send(Message(channel="slack", to=URL_A, text="hi"), providers=["webhook"])
+    assert caught.value.permanent is (answer == "rejected")
 
 
 # --- isolation -------------------------------------------------------------------------

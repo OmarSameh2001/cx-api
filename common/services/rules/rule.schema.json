@@ -29,7 +29,8 @@
         "enum": [
           "var", "and", "or", "not", "if", "==", "!=", "<", "<=", ">", ">=",
           "+", "-", "*", "/", "%", "abs", "round", "min", "max", "sum", "avg",
-          "in", "any_of", "all_of", "length", "empty", "lower", "days_between"
+          "in", "any_of", "all_of", "length", "empty", "lower", "days_between",
+          "working_days_between"
         ]
       },
       "properties": {
@@ -179,6 +180,11 @@
         "days_between": {
           "x-arity": [2, 2],
           "description": "[from, to]: whole days from one date to the other (negative when to is earlier). Each is an ISO date, YYYY-MM-DD, or a timestamp starting with one. Null for anything else.",
+          "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/rule" }
+        },
+        "working_days_between": {
+          "x-arity": [2, 2],
+          "description": "[from, to]: working days from one date to the other, both included (0 when to is earlier), skipping the weekend and holidays of the data's calendar: {\"calendar\": {\"weekend\": [5, 6], \"holidays\": [\"2027-01-07\"]}}, weekdays 1 Monday to 7 Sunday. Dates as in days_between. Null when either isn't a date or the data has no such calendar, as a form's own rules don't.",
           "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/rule" }
         }
       }

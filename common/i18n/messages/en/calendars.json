@@ -1,0 +1,7 @@
+{
+  "admin_only": "Only the organisation admin can change the business calendar",
+  "unknown_timezone": "That isn't a known timezone",
+  "weekend_repeated": "A weekend day is listed twice",
+  "hours_order": "The working day must end after it starts",
+  "holiday_repeated": "A holiday date is listed twice"
+}

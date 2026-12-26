@@ -1,15 +1,17 @@
 """The "Leave Demo" organisation: the people, units and form the leave-request
 workflow is built and shown on (T3.1.2). `python scripts.py db:seed-leave`
-writes it. Its business calendar is added here once that table exists (T3.6.1).
+writes it, with its business calendar (T3.6.1).
 """
 
 from dataclasses import dataclass
+from datetime import time
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.service import hash_password
+from modules.calendars import repository as calendars_repository
 from modules.employees import repository as employees_repository
 from modules.employees.model import Employee
 from modules.forms import service as forms_service
@@ -99,6 +101,19 @@ def leave_form() -> FormCreate:
     })
 
 
+CALENDAR = {
+    "timezone": "Africa/Cairo",
+    "weekend_days": [5, 6],
+    "work_start": time(9, 0),
+    "work_end": time(17, 0),
+    "holidays": [
+        {"date": "2027-01-07", "name": "Coptic Christmas"},
+        {"date": "2027-01-25", "name": "Revolution Day"},
+        {"date": "2027-10-06", "name": "Armed Forces Day"},
+    ],
+}
+
+
 def seed(db: Session) -> bool:
     """Writes the organisation. False, with nothing written, if it is already
     there. Only create_form commits, and it runs last, so the organisation is
@@ -149,6 +164,8 @@ def seed(db: Session) -> bool:
         )
     for u in UNITS:
         units[u.key].head_employee_id = people[u.head].id
+
+    calendars_repository.add(db, organisation_id=org.id, values=CALENDAR)
 
     admin = people["admin"]
     actor = EmployeePrincipal(

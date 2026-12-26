@@ -21,6 +21,8 @@
   "status_missing": "Choose the review status to set",
   "template_missing": "Choose a message for this notification",
   "channels_missing": "Choose at least one channel for this notification",
+  "reassign_votes": "When everyone or most must approve, a late approval can't be given to one person: notify someone instead",
+  "reassign_anonymous": "On an anonymous form a late approval can't be given to the head of a unit, who may have sent the response: notify someone instead",
   "wait_missing": "Set how long to wait, or until when",
   "workflow_missing": "Choose the workflow to run",
   "form_not_found": "Form {id} doesn't exist, isn't published or is archived",

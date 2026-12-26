@@ -42,6 +42,9 @@ from .model import DELIVERY_CHANNELS, Notification, NotificationDelivery
 
 _MAX_ERROR = 500
 SLACK_ADDRESS = "organisation-slack"  # what a Slack delivery stores instead of the webhook
+TEAMS_ADDRESS = "organisation-teams"  # the same for Teams
+# channels that post once to the organisation's own channel, not per person
+_SHARED = {"slack": SLACK_ADDRESS, "teams": TEAMS_ADDRESS}
 
 
 def _now() -> datetime:
@@ -73,10 +76,12 @@ def notify(
     link: Optional[str] = None,
     channels: Iterable[str] = ("in_app",),
     locale: Optional[str] = None,
+    without_people: bool = False,
 ) -> tuple[list[Notification], list[NotificationDelivery]]:
     """Notifies the organisation's active employees among `recipient_ids`
-    on each channel. Slack goes once to the configured channel, not per
-    person. Does not commit."""
+    on each channel. Slack and Teams go once to the organisation's channel,
+    not per person, and only when there is someone to notify, unless
+    `without_people`. Does not commit."""
     if not templates.exists(template):
         raise ValueError(f"unknown notification template {template!r}: add it to templates.py")
     channels = list(dict.fromkeys(channels))
@@ -114,12 +119,12 @@ def notify(
     for channel in channels:
         if channel == "in_app" or not messaging.is_enabled(channel):
             continue
-        if channel == "slack":
+        if channel in _SHARED:
             # the organisation's own channel, never one the platform shares:
             # that would show one organisation's alerts to every other
-            target = slack_destination(db, organisation_id)
-            if people and target:
-                deliveries.append(delivery("slack", SLACK_ADDRESS))  # the webhook is a secret: not copied here
+            target = _shared_destination(db, channel, organisation_id)
+            if target and (people or without_people):
+                deliveries.append(delivery(channel, _SHARED[channel]))  # the webhook is a secret: not copied here
             continue
         for person in people:
             address = _address(channel, person)
@@ -141,6 +146,19 @@ def slack_destination(db: Session, organisation_id: int) -> Optional[str]:
     from modules.slack.repository import get_organisation
 
     return slack.webhook_for(get_organisation(db, organisation_id))
+
+
+def teams_destination(db: Session, organisation_id: int) -> Optional[str]:
+    """The same for Teams: the organisation's own webhook, or None."""
+    from modules.teams import service as teams
+    from modules.teams.repository import get_organisation
+
+    return teams.webhook_for(get_organisation(db, organisation_id))
+
+
+def _shared_destination(db: Session, channel: str, organisation_id: int) -> Optional[str]:
+    find = slack_destination if channel == "slack" else teams_destination
+    return find(db, organisation_id)
 
 
 def queue_direct(
@@ -219,11 +237,13 @@ def message_for(row: NotificationDelivery) -> messaging.Message:
     subject = " ".join(text.title.split())
     link = _absolute(row.link)
     address = row.address
-    if row.channel == "slack":
+    if row.channel in _SHARED:
         # looked up now, from the delivery's own organisation: a webhook
         # cleared since is not used, and one is never read from another row
         session = object_session(row)
-        address = (slack_destination(session, row.organisation_id) if session is not None else None) or ""
+        address = (
+            _shared_destination(session, row.channel, row.organisation_id) if session is not None else None
+        ) or ""
     common = dict(channel=row.channel, to=address, locale=row.locale, reference=f"delivery-{row.id}")
     if row.channel == "email":
         return messaging.Message(
@@ -232,6 +252,9 @@ def message_for(row: NotificationDelivery) -> messaging.Message:
         )
     if row.channel == "slack":
         return messaging.Message(**common, subject=subject, text="\n".join(p for p in (text.body, link) if p))
+    if row.channel == "teams":
+        # the link is the card's button, not part of the text
+        return messaging.Message(**common, subject=subject, text=text.body, extra={"link": link})
     return messaging.Message(**common, text=templates.short_text(text, link=link))
 
 

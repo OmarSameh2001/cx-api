@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import Row, and_, func, or_, select, update
@@ -44,6 +45,38 @@ def cancel_unfinished(db: Session, instance_id: int, organisation_id: int) -> No
             WorkflowTask.status.in_(UNFINISHED),
         )
         .values(status="cancelled")
+        .execution_options(synchronize_session=False)
+    )
+
+
+def due_timers(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
+    """The deadline job's queue: the instances with a reminder or a deadline
+    that has come, as (instance id, organisation id), longest due first. Over
+    every organisation: the caller passes a system session."""
+    stmt = (
+        select(WorkflowTask.instance_id, WorkflowTask.organisation_id)
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .where(
+            WorkflowTask.status == "open", WorkflowTask.timer_at <= now,
+            WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
+        )
+        .group_by(WorkflowTask.instance_id, WorkflowTask.organisation_id)
+        .order_by(func.min(WorkflowTask.timer_at), WorkflowTask.instance_id)
+        .limit(limit)
+    )
+    return [(row.instance_id, row.organisation_id) for row in db.execute(stmt)]
+
+
+def postpone_timers(db: Session, instance_id: int, organisation_id: int, *, now: datetime, until: datetime) -> None:
+    """Has the job look at the instance's due timers again only at `until`.
+    The caller holds the instance's lock."""
+    db.execute(
+        update(WorkflowTask)
+        .where(
+            WorkflowTask.instance_id == instance_id, WorkflowTask.organisation_id == organisation_id,
+            WorkflowTask.status == "open", WorkflowTask.timer_at <= now,
+        )
+        .values(timer_at=until)
         .execution_options(synchronize_session=False)
     )
 

@@ -28,6 +28,7 @@ from modules.jobs import service as jobs_service
 from modules.notifications import service as notifications_service
 from modules.retention import service as retention_service
 from modules.submissions import service as submissions_service
+from modules.workflows import deadlines as workflows_deadlines
 from modules.workflows import engine as workflows_engine
 
 
@@ -71,6 +72,17 @@ def run_workflows() -> dict:
     counts = workflows_engine.run(instances)
     if any(counts.values()):
         logger.info("workflows: {}", counts)
+    return counts
+
+
+def run_workflow_deadlines() -> dict:
+    """Sends the reminders and escalations that are due (E3.6). As with the
+    steps, the system session only finds them."""
+    with system_session() as db:
+        instances = workflows_deadlines.due(db)
+    counts = workflows_deadlines.run(instances)
+    if any(counts.values()):
+        logger.info("workflow deadlines: {}", counts)
     return counts
 
 
@@ -178,6 +190,8 @@ JOBS: dict[str, Job] = {
         Job("events.relay", relay_events, EventsEnv.EVENTS_RELAY_SECONDS),
         # after the relay, so a workflow it starts takes its first steps in the same tick
         Job("workflows.run", run_workflows, WorkflowsEnv.WORKFLOWS_RUN_SECONDS),
+        # after the steps and before the deliveries, so what it sends goes out in the same tick
+        Job("workflows.deadlines", run_workflow_deadlines, WorkflowsEnv.WORKFLOWS_DEADLINE_SECONDS),
         Job("events.purge", purge_old_events, EventsEnv.EVENTS_PURGE_SECONDS),
         Job("files.cleanup", cleanup_files, FilesEnv.FILES_CLEANUP_SECONDS),
         Job("audit.purge", purge_audit_log, AuditEnv.AUDIT_PURGE_SECONDS),

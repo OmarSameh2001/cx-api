@@ -28,10 +28,10 @@ from modules.submissions import repository as submissions_repository
 from modules.submissions import service as submissions_service
 from modules.submissions.model import Submission
 from modules.units import repository as units_repository
-from modules.workflows import approvals, context
+from modules.workflows import approvals, context, messages
 from modules.workflows import repository as workflows_repository
 from modules.workflows.model import WorkflowInstance
-from modules.workflows.steps import record
+from modules.workflows.steps import record, step_at
 
 from . import repository
 from .dto import (
@@ -153,8 +153,8 @@ def _summary(
         "requester": None if anonymous else _ref(names, instance.requester_id),
         # a returned response is its sender's
         "assignee": None if anonymous and task.kind == "revision" else _ref(names, task.assignee_id),
-        "opened_at": task.opened_at, "outcome": task.outcome,
-        "decided_at": task.decided_at,
+        "opened_at": task.opened_at, "due_at": task.due_at, "overdue_at": task.overdue_at,
+        "outcome": task.outcome, "decided_at": task.decided_at,
     }
 
 
@@ -297,7 +297,8 @@ def get_history(db: Session, task_id: int, employee: EmployeePrincipal) -> list[
         HistoryEntry(
             task_id=t.id, kind=t.kind, status=t.status, title=t.title, round=t.round,
             assignee=person(t, t.assignee_id), decided_by=person(t, t.decided_by), outcome=t.outcome,
-            comment=t.comment if shown(t) else None, opened_at=t.opened_at, decided_at=t.decided_at,
+            comment=t.comment if shown(t) else None, opened_at=t.opened_at, due_at=t.due_at,
+            overdue_at=t.overdue_at, decided_at=t.decided_at,
         )
         for t in tasks
     ]
@@ -480,12 +481,11 @@ def reassign(db: Session, task_id: int, payload: TaskReassign, employee: Employe
             raise AppError(409, "workflow_tasks.not_reassignable")
         if any(t is not task and t.assignee_id == target and t.status != "cancelled" for t in tasks):
             raise AppError(422, "workflow_tasks.already_asked")
-        move = {"from": before, "to": target, "by": employee.id, "at": _now().isoformat()}
-        task.trace = {**(task.trace or {}), "reassigned": [*((task.trace or {}).get("reassigned") or []), move]}
-        # theirs alone: no longer anyone's with the role
-        task.assignee_id, task.role_id, task.unit_id, task.claimed_at = target, None, None, None
+        approvals.give(task, target, by=employee.id)
         record(
             db, instance, "workflow.task_reassigned", source="api", actor_id=employee.id, task_id=task.id,
             node=task.node_id, from_employee=before, to_employee=target,
         )
+        if task.status == "open":  # otherwise they are told when their turn comes
+            messages.handed_over(step_at(db, instance, task.node_id), task)
     return _saved(db, task, instance, employee, theirs=_is_theirs(task, instance, employee))

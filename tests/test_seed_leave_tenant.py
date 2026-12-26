@@ -3,13 +3,14 @@ one commit that a second run doesn't repeat."""
 
 import inspect
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 
 import pytest
 
 import scripts
 import seed_leave
 from modules.audit.model import AuditEvent
+from modules.calendars.model import BusinessCalendar
 from modules.employees.model import Employee
 from modules.events.model import OutboxEvent
 from modules.forms import repository as forms_repo
@@ -143,7 +144,7 @@ def test_a_first_run_writes_the_whole_organisation_in_one_commit(db, empty_datab
 
     [org] = added(db, Organisation)
     assert (org.name, org.external_id) == ("Leave Demo", seed_leave.ORG_KEY)
-    for model in (Role, Unit, Employee, Form, AuditEvent, OutboxEvent):
+    for model in (Role, Unit, Employee, Form, AuditEvent, OutboxEvent, BusinessCalendar):
         assert added(db, model) and all(o.organisation_id == org.id for o in added(db, model)), model
 
     units = {u.name: u for u in added(db, Unit)}
@@ -160,6 +161,15 @@ def test_a_first_run_writes_the_whole_organisation_in_one_commit(db, empty_datab
         assert (employee.unit_id, roles[employee.role_id]) == (unit_of[p.unit].id, p.role)
         assert employee.is_active is p.is_active and not employee.is_platform_admin
         assert employee.password != seed_leave.PASSWORD
+
+
+def test_it_has_a_business_calendar(db, empty_database):
+    seed_leave.seed(db)
+    [calendar] = added(db, BusinessCalendar)
+    assert (calendar.timezone, calendar.weekend_days) == ("Africa/Cairo", [5, 6])
+    assert (calendar.work_start, calendar.work_end) == (time(9), time(17))
+    days = [date.fromisoformat(h["date"]) for h in calendar.holidays]
+    assert days == sorted(set(days)) and all(d.year == 2027 and d.isoweekday() not in (5, 6) for d in days)
 
 
 def test_hr_gets_its_permissions_and_is_not_a_system_role(db, empty_database):

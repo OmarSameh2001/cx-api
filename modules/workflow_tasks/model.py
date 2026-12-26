@@ -53,6 +53,14 @@ class WorkflowTask(Base):
     opened_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
+    # its deadline (E3.6), set when it opens; None: it has none. `timer_at` is
+    # when the deadline job (workflows/deadlines.py) must look at it next: the
+    # reminder, then the deadline, then never
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    timer_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reminded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    overdue_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
     __table_args__ = (
         # a step run twice can't ask twice
         UniqueConstraint("instance_id", "round", "position", name="uq_workflow_tasks_instance_round_position"),
@@ -72,4 +80,7 @@ class WorkflowTask(Base):
         Index("ix_workflow_tasks_decided_by", "decided_by"),
         Index("ix_workflow_tasks_unit_id", "unit_id"),
         Index("ix_workflow_tasks_organisation_status", "organisation_id", "status"),
+        # the deadline job's queue
+        Index("ix_workflow_tasks_timer", "timer_at", "id",
+              postgresql_where=text("status = 'open' AND timer_at IS NOT NULL")),
     )

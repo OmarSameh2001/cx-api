@@ -6,6 +6,7 @@ Each channel has an ordered provider list in `<CHANNEL>_PROVIDERS`, e.g.
     SMS_PROVIDERS=unifonic,twilio
     WHATSAPP_PROVIDERS=meta
     SLACK_PROVIDERS=webhook
+    TEAMS_PROVIDERS=webhook
 
 A channel with no providers is off: its messages are skipped, not failed.
 A provider that is down or not configured hands the message to the next
@@ -32,6 +33,7 @@ PREFIXES = {
     ("whatsapp", "meta"): "META_WHATSAPP",
     ("slack", "webhook"): "SLACK",
     ("slack", "bot"): "SLACK",
+    ("teams", "webhook"): "TEAMS",
 }
 
 _classes: dict[tuple[str, str], type[Provider]] = {}

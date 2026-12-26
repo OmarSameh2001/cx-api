@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.pool import QueuePool
 
 import db as database
@@ -32,7 +33,8 @@ from modules.results import repository as results_repo
 from modules.submissions import repository as subs_repo
 from modules.units import repository as units_repo
 from modules.units.model import Unit
-from modules.workflows import engine, handlers
+from modules.workflow_tasks.model import WorkflowTask
+from modules.workflows import deadlines, engine, handlers
 from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
 from tests.conftest import make_form, make_submission, republish
 
@@ -67,7 +69,13 @@ CREATE TABLE workflow_tasks (
     status TEXT NOT NULL DEFAULT 'open', assignee_id INTEGER, role_id INTEGER, unit_id INTEGER,
     trace TEXT NOT NULL DEFAULT '{}', outcome TEXT, comment TEXT, decided_by INTEGER, decided_at DATETIME,
     decision_key TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, opened_at DATETIME, claimed_at DATETIME,
+    due_at DATETIME, timer_at DATETIME, reminded_at DATETIME, overdue_at DATETIME,
     UNIQUE (instance_id, round, position)
+);
+CREATE TABLE business_calendars (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER, timezone TEXT, weekend_days TEXT, work_start TIME, work_end TIME,
+    holidays TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (organisation_id)
 );
 CREATE TABLE audit_events (
     id INTEGER PRIMARY KEY, occurred_at DATETIME, organisation_id INTEGER, severity INTEGER, action TEXT,
@@ -253,6 +261,13 @@ class World:
         self.monkeypatch.setitem(engine.EXECUTORS, node_type, fn)
 
 
+def _in_utc(task, *_):
+    """SQLite forgets the timezone, which Postgres doesn't."""
+    for name, value in vars(task).copy().items():
+        if isinstance(value, datetime) and value.tzinfo is None:
+            set_committed_value(task, name, value.replace(tzinfo=timezone.utc))
+
+
 @contextmanager
 def _sqlite():
     uri = f"file:{uuid.uuid4().hex}?mode=memory&cache=shared"
@@ -304,6 +319,7 @@ def world(monkeypatch):
 
         monkeypatch.setattr(database, "organisation_session", opened)
         monkeypatch.setattr(engine, "_now", lambda: world.now)
+        monkeypatch.setattr(deadlines, "_now", lambda: world.now)
 
         def visible(db, row):
             """What row-level security would leave of it."""
@@ -340,7 +356,11 @@ def world(monkeypatch):
             notifications_repo, "recipients",
             lambda db, *, organisation_id, employee_ids: active(db, employee_ids, organisation_id),
         )
+        for loaded in ("load", "refresh"):
+            event.listen(WorkflowTask, loaded, _in_utc)
         yield world
+        for loaded in ("load", "refresh"):
+            event.remove(WorkflowTask, loaded, _in_utc)
 
 
 def _organisation(row):

@@ -1,7 +1,7 @@
 """The messaging provider interface, shared by every channel.
 
-A provider sends one Message on one channel (email, sms, whatsapp, slack)
-and says whether a failure is worth retrying. Providers read their settings
+A provider sends one Message on one channel (email, sms, whatsapp, slack,
+teams) and says whether a failure is worth retrying. Providers read their settings
 from a ProviderConfig: environment variables by default, or any mapping
 (e.g. one organisation's own account) passed in instead.
 """
@@ -11,14 +11,14 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
-CHANNELS = ("email", "sms", "whatsapp", "slack")
+CHANNELS = ("email", "sms", "whatsapp", "slack", "teams")
 
 
 @dataclass(frozen=True)
 class Message:
     channel: str
-    # email address, phone number in E.164 (+201001234567), or for Slack a
-    # webhook URL or channel; empty means the provider's configured default
+    # email address, phone number in E.164 (+201001234567), for Slack a webhook
+    # URL or channel, for Teams a webhook URL; empty means the provider's configured default
     to: str
     text: str
     subject: Optional[str] = None

@@ -9,9 +9,11 @@ from typing import Any, Optional, Union
 
 from sqlalchemy.orm import Session
 
+from common.services.business_time import Calendar
 from common.services.rules import evaluate
 from modules.audit import service as audit
 from modules.audit.model import AuditEvent
+from modules.calendars import service as calendars_service
 from modules.submissions import repository as submissions_repository
 from modules.submissions.model import Submission
 
@@ -93,6 +95,10 @@ class Step:
             fields=self.instance.fields, decisions=self.instance.decisions,
         )
 
+    @cached_property
+    def calendar(self) -> Calendar:
+        return calendars_service.for_organisation(self.db, self.instance.organisation_id)
+
     def value(self, rule: Any) -> Any:
         data = self.data  # outside the try: a database error is not the rule's
         try:
@@ -101,6 +107,15 @@ class Step:
             # the same rule on the same data fails the same way; its message
             # can quote an answer, so it isn't kept
             raise StepFailed("rule_failed") from None
+
+
+def step_at(db: Session, instance: WorkflowInstance, node_id: str) -> Step:
+    """One of the instance's nodes, to work with outside of the engine's run."""
+    document = WorkflowDocument.model_validate(instance.version.document)
+    node = next((n for n in document.nodes if n.id == node_id), None)
+    if node is None:
+        raise StepFailed("node_missing")
+    return Step(db, instance, node)
 
 
 # --- the way through the document ------------------------------------------------

@@ -18,17 +18,22 @@ as an approval that was asked for would be missing.
 A rejection leaves by "rejected", or with on_reject "return" becomes a task
 for the requester. Once they send the response again, the workflow starts over
 from its first step: an approval given for the old answers doesn't stand.
+
+A deadline (E3.6) counts from when a task opens, so in "sequential" each turn
+has its own. A returned response has none.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
+from common.services.business_time import add_business_minutes, business_minutes
 from modules.employees import repository as employees_repository
 from modules.submissions import service as submissions_service
 from modules.workflow_tasks import repository as tasks_repository
 from modules.workflow_tasks.model import WorkflowTask
 
-from . import people
+from . import messages, people
+from .document import Deadline
 from .steps import Go, Restart, Result, Step, StepFailed, Wait
 
 # more than this is a mistake in the rule, not an approval
@@ -89,6 +94,33 @@ def _seats(step: Step, rules: list[Any], mode: str, *, excluded: Optional[int], 
     return seats, missing
 
 
+def _times(step: Step, deadline: Deadline, start: datetime) -> tuple[datetime, datetime]:
+    """When it is due, and when the deadline job first looks at it: at the
+    reminder, which is a part of the same time on the same clock."""
+    def after(percent: int) -> datetime:
+        if deadline.clock == "calendar":
+            return start + timedelta(**{deadline.unit: deadline.amount}) * percent / 100
+        minutes = business_minutes(step.calendar, deadline.amount, deadline.unit)
+        return add_business_minutes(step.calendar, start, max(1, minutes * percent // 100))
+
+    try:
+        due = after(100)
+        return due, due if deadline.remind_at_percent is None else min(after(deadline.remind_at_percent), due)
+    except (ValueError, OverflowError):
+        # the calendar never has that much working time
+        raise StepFailed("deadline_unreachable") from None
+
+
+def _ask_now(step: Step, tasks: list[WorkflowTask]) -> None:
+    """Starts the clock of these tasks, which open together, and tells their people."""
+    deadline = step.node.config.deadline
+    if deadline is not None:
+        due_at, timer_at = _times(step, deadline, tasks[0].opened_at)
+        for task in tasks:
+            task.due_at, task.timer_at = due_at, timer_at
+    messages.asked(step, tasks)
+
+
 def _open(step: Step, kind: str, seats: list[dict], *, one_at_a_time: bool = False) -> list[WorkflowTask]:
     """Starts a round: the tasks, and the instance waiting for them."""
     instance, now = step.instance, _now()
@@ -112,7 +144,17 @@ def _open(step: Step, kind: str, seats: list[dict], *, one_at_a_time: bool = Fal
 def _ask(step: Step, kind: str, rules: list[Any], mode: str, *, excluded: Optional[int], code: str) -> Wait:
     seats, missing = _seats(step, rules, mode, excluded=excluded, code=code)
     tasks = _open(step, kind, seats, one_at_a_time=mode == "sequential")
+    _ask_now(step, [t for t in tasks if t.status == "open"])
     return Wait({"tasks": len(tasks), "mode": mode, **({"missing": missing} if missing else {})})
+
+
+def give(task: WorkflowTask, employee_id: int, *, by: Optional[int]) -> None:
+    """Makes it this person's alone, no longer anyone's with the role. Its
+    deadline stays. `by`: who gave it, None when its deadline did."""
+    trace = task.trace or {}
+    move = {"from": task.assignee_id, "to": employee_id, "by": by, "at": _now().isoformat()}
+    task.trace = {**trace, "reassigned": [*(trace.get("reassigned") or []), move]}
+    task.assignee_id, task.role_id, task.unit_id, task.claimed_at = employee_id, None, None, None
 
 
 def _is_active(step: Step, employee_id: Optional[int]) -> bool:
@@ -170,6 +212,7 @@ def _next_in_line(step: Step, tasks: list[WorkflowTask]) -> Wait:
             "rule": turn.trace.get("rule") if turn is not None else None, "reason": "inactive",
         }]})
     turn.status, turn.opened_at = "open", _now()
+    _ask_now(step, [turn])
     return Wait({"task_id": turn.id})
 
 
@@ -178,6 +221,7 @@ def _return(step: Step) -> Wait:
     if not _is_active(step, requester):
         raise StepFailed("requester_unavailable")
     [task] = _open(step, "revision", [{"assignee_id": requester, "trace": {"kind": "requester"}}])
+    messages.returned(step, task)
     return Wait({"returned": True, "task_id": task.id})
 
 

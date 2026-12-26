@@ -153,8 +153,8 @@ def add_instance(db: Session, **values: Any) -> Optional[WorkflowInstance]:
 
 
 def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
-    """The queue, as (instance id, organisation id), longest due first. The
-    only query over every organisation: the caller passes a system session."""
+    """The queue, as (instance id, organisation id), longest due first. Over
+    every organisation: the caller passes a system session."""
     stmt = (
         select(WorkflowInstance.id, WorkflowInstance.organisation_id)
         .where(WorkflowInstance.status == "running", WorkflowInstance.available_at <= now)
@@ -194,6 +194,20 @@ def lock_claimed_instance(
         WorkflowInstance.step_number == step_number, WorkflowInstance.attempts == attempt
     )
     return db.execute(stmt.with_for_update()).scalar_one_or_none()
+
+
+def lock_waiting_instance(db: Session, instance_id: int, organisation_id: int) -> Optional[WorkflowInstance]:
+    """The instance, locked, for the deadline job: None unless it waits, or
+    when somebody holds it right now. Lock its response first."""
+    stmt = (
+        select(WorkflowInstance)
+        .where(
+            WorkflowInstance.id == instance_id, WorkflowInstance.organisation_id == organisation_id,
+            WorkflowInstance.status == "waiting",
+        )
+        .execution_options(populate_existing=True)
+    )
+    return db.execute(stmt.with_for_update(skip_locked=True)).scalar_one_or_none()
 
 
 def get_instance(db: Session, instance_id: int, organisation_id: int) -> Optional[WorkflowInstance]:

@@ -300,6 +300,72 @@ def test_a_node_just_dropped_on_the_canvas_is_named_not_refused():
         assert any(i.node_id == "n" and i.field for i in issues), type_
 
 
+# --- escalations (E3.6) ---
+
+LATE = "config.deadline.escalation"
+
+
+def escalating(escalation, node_id="manager", **more):
+    doc = leave_workflow()
+    config_of(doc, node_id).update(deadline={"amount": 8, "escalation": escalation}, **more)
+    return doc
+
+
+@pytest.mark.parametrize("node_id, escalation, code, field", [
+    ("manager", {"kind": "notify"}, "recipients_missing", f"{LATE}.recipients"),
+    ("todo", {"kind": "notify"}, "recipients_missing", f"{LATE}.recipients"),
+    ("manager", {"kind": "notify", "recipients": [{"kind": "manager"}, ROLE]}, "role_missing",
+     f"{LATE}.recipients.1.role_id"),
+    ("manager", {"kind": "notify", "recipients": [EMPLOYEE]}, "employee_missing",
+     f"{LATE}.recipients.0.employee_id"),
+    ("manager", {"kind": "notify", "recipients": [{**ROLE, "role_id": 11}]}, "role_not_found",
+     f"{LATE}.recipients.0.role_id"),
+    ("todo", {"kind": "notify", "recipients": [{**EMPLOYEE, "employee_id": 13}]}, "employee_not_found",
+     f"{LATE}.recipients.0.employee_id"),
+    ("manager", {"kind": "reassign", "to": {"kind": "unit_head", "unit_id": 12}}, "unit_not_found",
+     f"{LATE}.to.unit_id"),
+])
+def test_who_an_escalation_goes_to_is_checked_like_anyone(node_id, escalation, code, field):
+    assert found(escalating(escalation, node_id)) == [(code, node_id, None, field)]
+
+
+@pytest.mark.parametrize("mode, issues", [
+    ("any", []), ("sequential", []), ("all", ["reassign_votes"]), ("majority", ["reassign_votes"]),
+])
+def test_one_person_cannot_take_over_the_votes_of_several(mode, issues):
+    doc = escalating({"kind": "reassign"}, mode=mode)
+    assert found(doc) == [(code, "manager", None, LATE) for code in issues]
+    # telling somebody is always possible
+    assert found(escalating({"kind": "notify", "recipients": [{"kind": "manager"}]}, mode=mode)) == []
+
+
+def test_telling_somebody_needs_a_channel():
+    doc = escalating({"kind": "notify", "recipients": [{"kind": "manager"}]})
+    config_of(doc, "manager")["channels"] = []
+    assert found(doc) == [("channels_missing", "manager", None, "config.channels")]
+
+
+def test_a_late_approval_of_an_anonymous_response_goes_to_no_head():
+    FORMS[ORG, 7].settings = {"anonymous": True}
+    doc = escalating({"kind": "reassign", "to": {"kind": "unit_head", "unit_id": 2}}, "hr")
+    assert ("reassign_anonymous", "hr", None, LATE) in found(doc)
+
+
+def test_a_deadline_alone_needs_nothing_more():
+    assert found(escalating(None)) == found(escalating({"kind": "reassign"}, "todo")) == []
+
+
+def test_an_escalation_that_needs_the_sender_of_an_anonymous_response():
+    FORMS[ORG, 7].settings = {"anonymous": True}
+    recipients = [{"kind": "requester"}, {"kind": "role", "role_id": 1}, {"kind": "role", "role_id": 1, "unit_id": 2}]
+    doc = escalating({"kind": "notify", "recipients": recipients}, "hr")
+    config_of(doc, "todo")["deadline"] = {"amount": 1, "escalation": {"kind": "reassign"}}
+    assert [f for f in found(doc) if "deadline" in f[3]] == [
+        ("requester_unknown", "hr", None, f"{LATE}.recipients.0"),
+        ("requester_unknown", "hr", None, f"{LATE}.recipients.1"), ("requester_unknown", "todo", None, f"{LATE}.to"),
+    ]
+
+
 # --- references ---
 
 

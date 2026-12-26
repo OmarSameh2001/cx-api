@@ -17,7 +17,7 @@ APP_URL = os.getenv("APP_URL", "http://localhost:3000").strip().rstrip("/")
 NOTIFICATIONS_DEFAULT_LOCALE = os.getenv("NOTIFICATIONS_DEFAULT_LOCALE", "en").strip().lower()
 
 # Which providers each channel uses, in order, is <CHANNEL>_PROVIDERS
-# (EMAIL_PROVIDERS, SMS_PROVIDERS, WHATSAPP_PROVIDERS, SLACK_PROVIDERS);
+# (EMAIL_PROVIDERS, SMS_PROVIDERS, WHATSAPP_PROVIDERS, SLACK_PROVIDERS, TEAMS_PROVIDERS);
 # see common/services/messaging. A channel with none is off.
 
 # --- delivery (the worker) ---------------------------------------------------------

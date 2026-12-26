@@ -122,7 +122,38 @@ def test_an_unknown_host_is_refused(monkeypatch):
     monkeypatch.setattr(safe_http.socket, "getaddrinfo", boom)
     with pytest.raises(safe_http.UnsafeUrl) as exc:
         safe_http.check_url("https://nowhere.example.com")
-    assert exc.value.code == "unresolvable"
+    assert exc.value.code == "unresolvable" and exc.value.retryable
+
+
+def test_only_a_failed_lookup_may_be_tried_again(monkeypatch):
+    def unnameable(host, port, **kw):  # what an empty or too long label gives
+        raise UnicodeError("label empty or too long")
+
+    for lookup, code in ((unnameable, "unresolvable"), (lambda host, port, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))], "private_address")):
+        monkeypatch.setattr(safe_http.socket, "getaddrinfo", lookup)
+        with pytest.raises(safe_http.UnsafeUrl) as exc:
+            safe_http.check_url("https://nowhere.example.com")
+        assert exc.value.code == code and not exc.value.retryable
+    with pytest.raises(safe_http.UnsafeUrl) as exc:
+        safe_http.check_url("http://acme.odoo.com")
+    assert not exc.value.retryable
+
+
+def test_a_lookup_that_fails_when_connecting_connects_to_nothing(monkeypatch):
+    """The second lookup, by the connection itself, through requests and urllib3."""
+    answers = [PUBLIC]
+
+    def lookup(host, port, **kw):
+        if answers:
+            return answers.pop()
+        raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(safe_http.socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(safe_http.urllib3_connection, "create_connection", lambda *a, **kw: pytest.fail("connected"))
+    with pytest.raises(safe_http.UnsafeUrl) as exc:
+        safe_http.post_json("https://acme.example.com", {})
+    assert exc.value.code == "unresolvable" and exc.value.retryable and not answers
 
 
 def test_a_host_that_changes_its_answer_is_caught_when_connecting(monkeypatch):
@@ -418,6 +449,15 @@ def test_an_address_that_resolves_to_a_private_network_is_refused(client, store,
     assert res.status_code == 422 and res.json()["error"] == "connectors.url_private_address"
 
 
+def test_an_address_that_cannot_be_looked_up_is_not_saved(client, store, monkeypatch):
+    def boom(host, port, **kw):
+        raise socket.gaierror(socket.EAI_NONAME, "no such host")
+
+    monkeypatch.setattr(safe_http.socket, "getaddrinfo", boom)
+    res = _create(client, url="https://mistyped.example.com")
+    assert res.status_code == 422 and res.json()["error"] == "connectors.url_unresolvable" and not store.rows
+
+
 def test_without_a_secrets_key_nothing_can_be_created(client, store, monkeypatch):
     monkeypatch.setattr(SecretsEnv, "SECRETS_KEY", "")
     res = _create(client)
@@ -600,6 +640,25 @@ def test_a_transient_failure_is_retried_later_with_backoff_then_given_up(deliver
     last = _link(attempts=2)
     service.send_one(None, last)
     assert last.status == "failed" and last.last_error == "odoo_error"
+
+
+def test_a_failed_lookup_is_retried_later_and_a_private_address_is_not(delivery, monkeypatch):
+    def down(host, port, **kw):
+        raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(odoo, "call_jsonrpc", lambda url, body: safe_http.post_json(url, body))
+    monkeypatch.setattr(safe_http.socket, "getaddrinfo", down)
+    link = _link()
+    service.send_one(None, link)
+    assert (link.status, link.last_error) == ("pending", "url_unresolvable")
+    last = _link(attempts=ConnectorsEnv.CONNECTORS_MAX_ATTEMPTS)
+    service.send_one(None, last)
+    assert last.status == "failed"
+    monkeypatch.setattr(safe_http.socket, "getaddrinfo", lambda host, port, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))])
+    link = _link()
+    service.send_one(None, link)
+    assert (link.status, link.last_error) == ("failed", "url_private_address")
 
 
 def test_a_refused_login_fails_at_once_and_keeps_no_secret_in_the_error(delivery, fake_odoo):

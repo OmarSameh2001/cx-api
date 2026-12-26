@@ -4,6 +4,7 @@
 import pytest
 from loguru import logger
 
+from modules.calendars import repository as calendars_repo
 from modules.employees.model import Employee
 from modules.events.model import OutboxEvent
 from modules.forms.model import FormField
@@ -72,6 +73,7 @@ def rows(monkeypatch, submission):
     monkeypatch.setattr(units_repo, "get_unit", lambda db, uid: units.get(uid))
     monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 40)
     monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: submission if sid == submission.id else None)
+    monkeypatch.setattr(calendars_repo, "get", lambda db, organisation_id: None)  # the default calendar
     monkeypatch.setattr(workflows_repo, "live_versions", live_versions)
     live_versions.live, live_versions.asked = live, asked
     return live_versions
@@ -222,6 +224,7 @@ def test_the_data_of_an_employees_response(submission):
         "unit": {"id": 40, "name": "Engineering", "type": "department"},
         "fields": {"days": 8},
         "decisions": {"manager": {"outcome": "approved"}},
+        "calendar": {"weekend": [5, 6], "holidays": []},
     }
 
 

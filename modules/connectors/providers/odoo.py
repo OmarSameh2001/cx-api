@@ -64,7 +64,7 @@ class _Rpc:
         try:
             reply = call_jsonrpc(self.url, body)
         except safe_http.UnsafeUrl as exc:
-            raise ProviderError(f"url_{exc.code}", retryable=False)
+            raise ProviderError(f"url_{exc.code}", retryable=exc.retryable)
         except safe_http.HttpFailure as exc:
             if exc.status in (401, 403):
                 raise ProviderError("auth_failed", retryable=False)

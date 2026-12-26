@@ -11,10 +11,12 @@ class in document.py's ActionConfig and a function here:
 
 from typing import Any, Callable, Optional
 
+from modules.forms.logic import OTHER
+from modules.forms.service import as_answered
 from modules.notifications import service as notifications
 from modules.submissions import service as submissions_service
 
-from . import people
+from . import context, people
 from .checks import WORKFLOW_TEMPLATES
 from .document import NotifyConfig, SetReviewStatus
 from .steps import Step, StepFailed
@@ -90,6 +92,24 @@ def as_text(value: Any) -> str:
     return str(value)
 
 
+def _readable(step: Step, rule: Any, value: Any) -> Any:
+    """An answer a parameter takes as it is, {"var": "q.<key>"}, in the
+    respondent's words. Rules see a stand-in for an "Other" answer and numbers
+    for a grid's rows; one that works something out keeps what it made."""
+    path = rule.get("var") if isinstance(rule, dict) else None
+    ref = context.parse_ref(path) if isinstance(path, str) else None
+    if ref is None or ref.root != "q" or ref.row is not None:
+        return value
+    if isinstance(value, dict):
+        field = next(f for f in as_answered(step.submission).fields if f.key == ref.name)
+        rows = field.config["rows"]
+        return {rows[int(i)]: columns for i, columns in value.items()}
+    if value == OTHER or (isinstance(value, list) and OTHER in value):
+        field = next(f for f in as_answered(step.submission).fields if f.key == ref.name)
+        return step.submission.answers[str(field.id)]
+    return value
+
+
 @action("notify")
 def notify(step: Step, config: NotifyConfig) -> dict[str, Any]:
     """Nobody to tell doesn't stop the workflow: it goes on, with 0 recorded."""
@@ -101,7 +121,7 @@ def notify(step: Step, config: NotifyConfig) -> dict[str, Any]:
     recipients = people.resolve_all(step.db, config.recipients, step.data, organisation_id=organisation_id)
     if not recipients:
         return {"recipients": 0}
-    params = {name: as_text(step.value(rule))[:MAX_PARAM] for name, rule in config.params.items()}
+    params = {name: as_text(_readable(step, rule, step.value(rule)))[:MAX_PARAM] for name, rule in config.params.items()}
     # Retention finds the messages of a response by this (modules/retention).
     # Last, so that no parameter of the node takes its place; no template shows it
     if step.instance.submission_id is not None:

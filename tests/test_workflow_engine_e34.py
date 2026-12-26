@@ -57,8 +57,10 @@ def test_a_workflow_runs_to_its_end_in_one_run(world):
     assert one.passes == {"e0": 1, "e1": 1, "e3": 1, "e4": 1} and one.finished_at is not None
     assert world.submission.review_status == "approved"
     assert world.emitted == ["submission.status_changed"]
-    [message] = world.told
-    assert (message.recipient_id, message.template, message.organisation_id) == (2, "system.message", ORG)
+    # what its node says, and then the outcome (E3.6)
+    assert [(m.recipient_id, m.template, m.organisation_id) for m in world.told] == [
+        (2, "system.message", ORG), (2, "workflow.approved", ORG),
+    ]
     # finished: nothing is due any more
     world.later(days=1)
     assert world.run() == COUNTS

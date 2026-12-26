@@ -24,9 +24,9 @@ from modules.units import repository as units_repository
 from . import context, repository
 from .document import Edge, WorkflowDocument, output_ports
 
-# the messages a workflow may send. Never the security, password or link ones:
-# sent on purpose, those would pass for the app's own. T3.6.5 adds the
-# workflow templates.
+# the messages a notify node may send. Never the security, password or link
+# ones: sent on purpose, those would pass for the app's own. The "workflow."
+# ones neither: the engine sends them by itself (messages.py).
 WORKFLOW_TEMPLATES = frozenset({"system.message"})
 
 
@@ -190,7 +190,20 @@ def _people(node: Any) -> list[tuple[str, Any]]:
     if node.type == "form":
         return [("config.assignee", config.assignee)] if config.assignee is not None else []
     name = {"approval": "approvers", "task": "assignees", "notify": "recipients"}.get(node.type)
-    return [(f"config.{name}.{i}", rule) for i, rule in enumerate(getattr(config, name))] if name else []
+    found = [(f"config.{name}.{i}", rule) for i, rule in enumerate(getattr(config, name))] if name else []
+    escalation = _escalation(node)
+    if escalation is not None:
+        at = "config.deadline.escalation"
+        if escalation.kind == "reassign":
+            found.append((f"{at}.to", escalation.to))
+        else:
+            found += [(f"{at}.recipients.{i}", rule) for i, rule in enumerate(escalation.recipients)]
+    return found
+
+
+def _escalation(node: Any) -> Any:
+    deadline = getattr(node.config, "deadline", None)
+    return deadline.escalation if deadline is not None else None
 
 
 def _settings(node: Any) -> Iterator[Issue]:
@@ -228,6 +241,15 @@ def _settings(node: Any) -> Iterator[Issue]:
             yield _issue("wait_missing", node, "config")
     elif node.type == "sub_workflow":
         yield from required(config.workflow_id, "workflow_missing", "workflow_id")
+
+    escalation = _escalation(node)
+    if escalation is not None:
+        if escalation.kind == "notify":
+            yield from required(escalation.recipients, "recipients_missing", "deadline.escalation.recipients")
+            yield from required(config.channels, "channels_missing", "channels")
+        elif node.type == "approval" and config.mode in ("all", "majority"):
+            # one person can't cast the votes of several
+            yield _issue("reassign_votes", node, "config.deadline.escalation")
 
     for field, rule in _people(node):
         if rule.kind == "role" and rule.role_id is None:
@@ -319,6 +341,13 @@ def _requester(document: WorkflowDocument, form: Any) -> Iterator[Issue]:
                 yield _issue("requester_unknown", node, field)
         if node.type == "approval" and node.config.on_reject == "return":
             yield _issue("return_to_nobody", node, "config.on_reject")
+        escalation = _escalation(node)
+        if (
+            node.type == "approval" and escalation is not None and escalation.kind == "reassign"
+            and behaviour.is_anonymous(form)
+        ):
+            # deadlines._head: the head might be who sent it
+            yield _issue("reassign_anonymous", node, "config.deadline.escalation")
 
 
 # --- what its rules read ------------------------------------------------------------------

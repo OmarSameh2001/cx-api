@@ -24,6 +24,7 @@ from db import engine
 from modules.assignments.route import router as assignments_router
 from modules.audit.route import router as audit_router
 from modules.auth.route import router as auth_router
+from modules.calendars.route import router as calendars_router
 from modules.customer_assignments.route import router as customer_assignments_router
 from modules.customers.route import router as customers_router
 from modules.employees.route import router as employees_router
@@ -36,6 +37,7 @@ from modules.organisations.route import router as organisations_router
 from modules.subscriptions.route import router as subscriptions_router
 from modules.retention.route import router as retention_router
 from modules.slack.route import router as slack_router
+from modules.teams.route import router as teams_router
 from modules.public_api.route import router as public_router
 from modules.results.route import router as results_router
 from modules.roles.route import router as roles_router
@@ -134,6 +136,8 @@ app.include_router(kiosk_public_router)
 app.include_router(customers_router)
 app.include_router(retention_router)
 app.include_router(slack_router)
+app.include_router(teams_router)
+app.include_router(calendars_router)
 app.include_router(customer_assignments_router)
 app.include_router(lookups_router)
 app.include_router(public_router)

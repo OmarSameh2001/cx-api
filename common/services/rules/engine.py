@@ -23,6 +23,8 @@ import re
 from datetime import date
 from typing import Any, Callable, Optional
 
+from common.services.business_time import working_days_between
+
 MAX_DEPTH = 32
 MAX_NODES = 1000
 # whole numbers up to this are written as integers (and are exact in JS)
@@ -72,6 +74,7 @@ ARITY: dict[str, tuple[int, Optional[int]]] = {
     "empty": (1, 1),
     "lower": (1, 1),
     "days_between": (2, 2),
+    "working_days_between": (2, 2),
 }
 OPERATORS = frozenset(ARITY)
 
@@ -179,6 +182,23 @@ def _parse_date(v: Any) -> Optional[date]:
         return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     except ValueError:
         return None
+
+
+def _calendar(data: Any) -> Optional[tuple[set[int], list[date]]]:
+    """(weekend, holidays) from data["calendar"]; None unless it is whole: a
+    list of ISO weekdays and a list of dates."""
+    found = data.get("calendar") if isinstance(data, dict) else None
+    if not isinstance(found, dict):
+        return None
+    weekend, holidays = found.get("weekend"), found.get("holidays")
+    if not isinstance(weekend, list) or not isinstance(holidays, list):
+        return None
+    if not all(_is_number(d) and d in (1, 2, 3, 4, 5, 6, 7) for d in weekend):
+        return None
+    days = [_parse_date(h) for h in holidays]
+    if None in days:
+        return None
+    return {int(d) for d in weekend}, days
 
 
 def _as_list(v: Any) -> list[Any]:
@@ -395,6 +415,14 @@ def _op_days_between(args, data, ev):
     return (end - start).days
 
 
+def _op_working_days_between(args, data, ev):
+    start, end = _parse_date(ev(args[0])), _parse_date(ev(args[1]))
+    calendar = _calendar(data)
+    if start is None or end is None or calendar is None:
+        return None
+    return working_days_between(start, end, weekend=calendar[0], holidays=calendar[1])
+
+
 _OPS: dict[str, Callable] = {
     "var": _op_var,
     "and": lambda args, data, ev: all(truthy(ev(a)) for a in args),
@@ -425,6 +453,7 @@ _OPS: dict[str, Callable] = {
     "empty": _op_empty,
     "lower": _op_lower,
     "days_between": _op_days_between,
+    "working_days_between": _op_working_days_between,
 }
 assert _OPS.keys() == ARITY.keys()
 

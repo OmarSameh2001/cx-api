@@ -28,7 +28,7 @@ MAX_PEOPLE = 10
 MAX_PASSES = 20
 
 TriggerEvent = Literal["submission.submitted", "submission.late", "submission.graded"]
-Channel = Literal["in_app", "email", "sms", "whatsapp", "slack"]
+Channel = Literal["in_app", "email", "sms", "whatsapp", "slack", "teams"]
 Fields = Annotated[dict[Name, Rule], Field(max_length=50)]
 
 
@@ -114,6 +114,36 @@ class ConditionConfig(Part):
         return self
 
 
+# How the people of a step are told about it: that it is theirs, reminders and
+# escalations. Slack and Teams go to the organisation's channel. [] is nobody
+Channels = Annotated[list[Channel], Field(max_length=6)]
+
+
+class EscalateNotify(Part):
+    """Tell these people. The task stays where it is."""
+    kind: Literal["notify"]
+    recipients: list[PersonRule] = Field(default=[], max_length=MAX_PEOPLE)
+
+
+class EscalateReassign(Part):
+    """Give the task to the head of a unit."""
+    kind: Literal["reassign"]
+    to: UnitHeadRule = Field(default_factory=lambda: UnitHeadRule(kind="unit_head"))
+
+
+class Deadline(Part):
+    """How long people have, from when they are asked. On the business clock
+    only the organisation's working hours count, and a day is one working day;
+    on the calendar clock every hour does (T3.6.3)."""
+    amount: int = Field(ge=1, le=10_000)
+    unit: Literal["minutes", "hours", "days"] = "hours"
+    clock: Literal["business", "calendar"] = "business"
+    # one reminder once this much of the time is gone; None: no reminder
+    remind_at_percent: Optional[int] = Field(default=75, ge=1, le=99)
+    # what happens when it passes. None: those asked are told it is overdue
+    escalation: Optional[Annotated[Union[EscalateNotify, EscalateReassign], Field(discriminator="kind")]] = None
+
+
 class ApprovalConfig(Part):
     approvers: list[ApproverRule] = Field(default=[], max_length=MAX_PEOPLE)
     # sequential: one after the other, in the order listed
@@ -122,12 +152,16 @@ class ApprovalConfig(Part):
     # and sends it again into the same instance
     on_reject: Literal["route", "return"] = "route"
     comment_required_on_reject: bool = False
+    deadline: Optional[Deadline] = None
+    channels: Channels = ["in_app", "email"]
 
 
 class TaskConfig(Part):
     """Something a person does and marks as done."""
     assignees: list[PersonRule] = Field(default=[], max_length=MAX_PEOPLE)
     instructions: str = Field(default="", max_length=2000)
+    deadline: Optional[Deadline] = None
+    channels: Channels = ["in_app", "email"]
 
 
 class FormConfig(Part):
@@ -154,7 +188,7 @@ class NotifyConfig(Part):
     recipients: list[PersonRule] = Field(default=[], max_length=MAX_PEOPLE)
     template: Optional[Annotated[str, Field(max_length=100)]] = None
     params: Fields = {}
-    channels: list[Channel] = Field(default=["in_app"], max_length=5)
+    channels: Channels = ["in_app"]
 
 
 class Duration(Part):
@@ -182,6 +216,9 @@ class SubWorkflowConfig(Part):
 
 class EndConfig(Part):
     outcome: Literal["completed", "approved", "rejected"] = "completed"
+    # how the requester is told it was approved or rejected. "completed" tells
+    # nobody: a notify node says what there is to say
+    channels: Channels = ["in_app", "email"]
 
 
 # --- nodes and edges --------------------------------------------------------------

@@ -3,7 +3,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Channel = Literal["in_app", "email", "sms", "whatsapp", "slack"]
+Channel = Literal["in_app", "email", "sms", "whatsapp", "slack", "teams"]
 Locale = Literal["en", "ar"]
 
 
@@ -37,7 +37,7 @@ class MarkedRead(BaseModel):
 
 
 class TestRequest(BaseModel):
-    channels: list[Channel] = Field(default_factory=lambda: ["in_app"], min_length=1, max_length=5)
+    channels: list[Channel] = Field(default_factory=lambda: ["in_app"], min_length=1, max_length=6)
     locale: Optional[Locale] = None
 
 

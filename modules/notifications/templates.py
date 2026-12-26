@@ -152,12 +152,83 @@ TEMPLATES: dict[str, dict[str, Text]] = {
         "en": Text("Overdue: {task}", "{task} was due {due} and is not done yet."),
         "ar": Text("متأخرة: {task}", "كان موعد المهمة {task} في {due} ولم تُنجز بعد."),
     },
+    # what a workflow tells people by itself (workflows/messages.py). {step} is
+    # the step's name; {due} is a date and time in the organisation's timezone.
+    # Also posted on Slack and Teams, so none of them says "you" unless it only
+    # goes to one person
+    "workflow.approval": {
+        "en": Text("Approval needed: {step}", "A response to {form} is waiting for a decision."),
+        "ar": Text("موافقة مطلوبة: {step}", "هناك رد على {form} بانتظار القرار."),
+    },
+    "workflow.approval_due": {
+        "en": Text("Approval needed: {step}", "A response to {form} is waiting for a decision. It is due by {due}."),
+        "ar": Text("موافقة مطلوبة: {step}", "هناك رد على {form} بانتظار القرار. آخر موعد للبتّ فيه: {due}."),
+    },
+    "workflow.task": {
+        "en": Text("New task: {step}", "A response to {form} needs this to be done."),
+        "ar": Text("مهمة جديدة: {step}", "هناك مهمة مطلوبة بخصوص رد على {form}."),
+    },
+    "workflow.task_due": {
+        "en": Text("New task: {step}", "A response to {form} needs this to be done. It is due by {due}."),
+        "ar": Text("مهمة جديدة: {step}", "هناك مهمة مطلوبة بخصوص رد على {form}. آخر موعد لإنجازها: {due}."),
+    },
+    # to whoever sent the response, who changes it and sends it again
+    "workflow.returned": {
+        "en": Text(
+            "Changes needed: {form}",
+            "The response to {form} was sent back and needs changes. Open it to see why, change it and send it again.",
+        ),
+        "ar": Text(
+            "مطلوب تعديل: {form}",
+            "أُعيد الرد على {form} لأنه يحتاج إلى تعديل. افتحه لمعرفة السبب، ثم عدّله وأرسله من جديد.",
+        ),
+    },
+    "workflow.reminder": {
+        "en": Text("Reminder: {step}", "A response to {form} is still waiting for this step. It is due by {due}."),
+        "ar": Text("تذكير: {step}", "ما زال هناك رد على {form} بانتظار هذه الخطوة. آخر موعد: {due}."),
+    },
+    "workflow.overdue": {
+        "en": Text("Overdue: {step}", "This step for a response to {form} was due by {due} and is not done yet."),
+        "ar": Text("متأخرة: {step}", "كان آخر موعد لهذه الخطوة الخاصة برد على {form} هو {due} ولم تُنجز بعد."),
+    },
+    # an overdue step, to those who should know of it
+    "workflow.escalated": {
+        "en": Text(
+            "Escalation: {step} is overdue",
+            "This step for a response to {form} was due by {due} and is not done yet. Please follow it up.",
+        ),
+        "ar": Text(
+            "تصعيد: تأخرت الخطوة {step}",
+            "كان آخر موعد لهذه الخطوة الخاصة برد على {form} هو {due} ولم تُنجز بعد. يرجى متابعتها.",
+        ),
+    },
+    # to the head of the unit, who has it now
+    "workflow.escalated_to_you": {
+        "en": Text(
+            "Escalated to you: {step}",
+            "This step for a response to {form} was due by {due} and was not done in time, so it is yours now.",
+        ),
+        "ar": Text(
+            "أُحيلت إليك: {step}",
+            "كان آخر موعد لهذه الخطوة الخاصة برد على {form} هو {due} ولم تُنجز في وقتها، لذلك أُسندت إليك.",
+        ),
+    },
+    # to whoever sent the response, at the end
+    "workflow.approved": {
+        "en": Text("Approved: {form}", "The response to {form} was approved."),
+        "ar": Text("تمت الموافقة: {form}", "تمت الموافقة على الرد على {form}."),
+    },
+    "workflow.rejected": {
+        "en": Text("Not approved: {form}", "The response to {form} was not approved."),
+        "ar": Text("لم تتم الموافقة: {form}", "لم تتم الموافقة على الرد على {form}."),
+    },
 }
 
 CHANNEL_NAMES = {
-    "en": {"in_app": "in-app", "email": "email", "sms": "SMS", "whatsapp": "WhatsApp", "slack": "Slack"},
+    "en": {"in_app": "in-app", "email": "email", "sms": "SMS", "whatsapp": "WhatsApp", "slack": "Slack", "teams": "Teams"},
     "ar": {"in_app": "داخل التطبيق", "email": "البريد الإلكتروني", "sms": "الرسائل النصية",
-           "whatsapp": "واتساب", "slack": "سلاك"},
+           "whatsapp": "واتساب", "slack": "سلاك",
+           "teams": "تيمز"},
 }
 
 

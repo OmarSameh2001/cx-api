@@ -57,6 +57,9 @@ class Organisation(Base):
     # this organisation (modules/slack); never returned by any endpoint
     slack_webhook_encrypted: Mapped[Optional[str]] = mapped_column(Text)
     slack_webhook_hint: Mapped[Optional[str]] = mapped_column(String(8))
+    # the same for Microsoft Teams (modules/teams)
+    teams_webhook_encrypted: Mapped[Optional[str]] = mapped_column(Text)
+    teams_webhook_hint: Mapped[Optional[str]] = mapped_column(String(8))
 
     subscription_plan_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("subscription_plans.id"), index=True

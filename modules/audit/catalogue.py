@@ -114,6 +114,9 @@ ACTIONS: dict[str, Action] = {
     "workflow.task_decided": Action(S.INFO, "Workflow task decided"),
     "workflow.task_resubmitted": Action(S.INFO, "Returned response sent again"),
     "workflow.task_reassigned": Action(S.NOTICE, "Workflow task given to someone else"),
+    # a step's deadline (E3.6), by the deadline job
+    "workflow.deadline_reminded": Action(S.INFO, "Workflow deadline reminder sent"),
+    "workflow.deadline_passed": Action(S.NOTICE, "Workflow deadline passed"),
     "workflow.instance_finished": Action(S.INFO, "Workflow finished"),
     "workflow.instance_failed": Action(S.WARNING, "Workflow stopped on an error"),
     # data tables (T3.4.5); rows are logged with column keys, never values
@@ -140,7 +143,9 @@ ACTIONS: dict[str, Action] = {
     # data retention (T2.10.24). These entries are never removed by it: they
     # are the legal record that data was deleted or handed over
     "organisation.slack_changed": Action(S.WARNING, "Slack webhook changed"),
+    "organisation.teams_changed": Action(S.WARNING, "Teams webhook changed"),
     "organisation.retention_changed": Action(S.WARNING, "Data retention settings changed"),
+    "organisation.calendar_changed": Action(S.NOTICE, "Business calendar changed"),
     "retention.applied": Action(S.NOTICE, "Old responses deleted or anonymised"),
     "customer.exported": Action(S.NOTICE, "Customer's data exported"),
     "customer.erased": Action(S.WARNING, "Customer's data erased"),

@@ -19,3 +19,11 @@ WORKFLOWS_MAX_ATTEMPTS = int(os.getenv("WORKFLOWS_MAX_ATTEMPTS", "5"))
 WORKFLOWS_RETRY_BACKOFF_MAX_SECONDS = int(os.getenv("WORKFLOWS_RETRY_BACKOFF_MAX_SECONDS", "3600"))
 # a step whose worker stopped is taken up by another after this
 WORKFLOWS_LEASE_SECONDS = int(os.getenv("WORKFLOWS_LEASE_SECONDS", "120"))
+
+# How often reminders and deadlines are looked for (E3.6), how many workflows
+# are taken per run, and for how long. One that fails is tried again after
+# WORKFLOWS_DEADLINE_RETRY_SECONDS
+WORKFLOWS_DEADLINE_SECONDS = int(os.getenv("WORKFLOWS_DEADLINE_SECONDS", "60"))
+WORKFLOWS_DEADLINE_BATCH_SIZE = int(os.getenv("WORKFLOWS_DEADLINE_BATCH_SIZE", "100"))
+WORKFLOWS_DEADLINE_MAX_SECONDS = float(os.getenv("WORKFLOWS_DEADLINE_MAX_SECONDS", "20"))
+WORKFLOWS_DEADLINE_RETRY_SECONDS = int(os.getenv("WORKFLOWS_DEADLINE_RETRY_SECONDS", "300"))

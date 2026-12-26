@@ -33,11 +33,14 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class UnsafeUrl(Exception):
-    """The URL isn't allowed. `code` is a short machine-readable reason."""
+    """The URL isn't allowed. `code` is a short machine-readable reason.
+    `retryable` is true only when the name couldn't be looked up, which may
+    pass: a host that doesn't exist can't be told from a network that is down."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, retryable: bool = False):
         super().__init__(code)
         self.code = code
+        self.retryable = retryable
 
 
 class HttpFailure(Exception):
@@ -65,8 +68,10 @@ def resolve(host: str, port: int) -> list[str]:
     the name doesn't resolve or any address is not a public one."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except (socket.gaierror, UnicodeError):
+    except UnicodeError:  # not a host name at all
         raise UnsafeUrl("unresolvable")
+    except socket.gaierror:
+        raise UnsafeUrl("unresolvable", retryable=True)
     addresses = list(dict.fromkeys(info[4][0] for info in infos))
     if not addresses:
         raise UnsafeUrl("unresolvable")

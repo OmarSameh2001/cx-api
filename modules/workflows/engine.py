@@ -38,7 +38,7 @@ from config import WorkflowsEnv as Env
 from modules.submissions import repository as submissions_repository
 from modules.workflow_tasks import repository as tasks_repository
 
-from . import actions, approvals, conditions, repository
+from . import actions, approvals, conditions, messages, repository
 from .document import WorkflowDocument
 from .model import WorkflowInstance
 from .steps import End, Go, Restart, Result, Step, StepFailed, Wait, record, take
@@ -103,6 +103,7 @@ def _notify(step: Step) -> Result:
 
 @executor("end")
 def _end(step: Step) -> Result:
+    messages.outcome(step)
     return End(step.node.config.outcome)
 
 
@@ -169,7 +170,7 @@ def _run_node(db: Session, instance: WorkflowInstance) -> None:
         record(db, instance, "workflow.instance_finished", outcome=outcome, steps=instance.step_number)
 
 
-def _undo(db: Session) -> None:
+def undo(db: Session) -> None:
     """Rolls back. If the server has closed the connection it did so itself,
     and the session goes on with another one."""
     try:
@@ -213,7 +214,7 @@ def _advance(db: Session, instance_id: int, organisation_id: int) -> str:
         db.commit()
         return status
     except Exception as exc:
-        _undo(db)
+        undo(db)
         return _after_error(db, instance_id, organisation_id, claim, exc)
 
 

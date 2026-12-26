@@ -820,11 +820,12 @@ def test_replaying_the_event_asks_nobody_again(office):
 
 
 def test_the_migration_makes_the_table_the_model_has():
-    sql = render("upgrade", "2f3a4b5c6d7e", "3a4b5c6d7e8f")
+    # the second adds the deadline's columns and index (E3.6)
+    sql = render("upgrade", "2f3a4b5c6d7e", "3a4b5c6d7e8f") + render("upgrade", "3a4b5c6d7e8f", "4b5c6d7e8f9a")
     for column in WorkflowTask.__table__.c:
-        assert f"\n    {column.name} " in sql
+        assert f"\n    {column.name} " in sql or f"ALTER TABLE workflow_tasks ADD COLUMN {column.name} " in sql
     for index in WorkflowTask.__table__.indexes:
-        assert f"CREATE INDEX {index.name} ON workflow_tasks ({', '.join(c.name for c in index.columns)});" in sql
+        assert f"CREATE INDEX {index.name} ON workflow_tasks ({', '.join(c.name for c in index.columns)})" in sql
     assert "GRANT SELECT, INSERT, UPDATE ON public.workflow_tasks TO cx_app" in sql
     names = {c.name for c in WorkflowTask.__table__.constraints if c.name and c.name != "pk_workflow_tasks"}
     assert all(name in sql for name in names)

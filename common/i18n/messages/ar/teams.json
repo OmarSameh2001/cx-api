@@ -1,0 +1,7 @@
+{
+  "admin_only": "مسؤول المؤسسة فقط يمكنه تغيير إعداد Teams",
+  "invalid_webhook": "هذا ليس عنوان webhook من Teams: انسخ العنوان كاملاً من سير العمل في تطبيق Workflows في Teams",
+  "not_configured": "لم يتم ضبط webhook لـ Teams",
+  "unreadable": "تعذّرت قراءة الـ webhook المخزَّن: أدخله مرة أخرى",
+  "unavailable": "التخزين الآمن غير مُعدّ على هذا الخادم"
+}

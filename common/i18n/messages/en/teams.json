@@ -1,0 +1,7 @@
+{
+  "admin_only": "Only the organisation admin can change the Teams setting",
+  "invalid_webhook": "That isn't a Teams webhook address: copy the whole URL from the workflow in the Teams Workflows app",
+  "not_configured": "No Teams webhook is set",
+  "unreadable": "The stored webhook can't be read: enter it again",
+  "unavailable": "Secure storage isn't set up on this server"
+}

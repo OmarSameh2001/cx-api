@@ -55,6 +55,9 @@ class TaskSummary(CleanModel):
     # null: anyone with the role in the unit may take it
     assignee: Optional[Ref]
     opened_at: Optional[datetime]
+    # its deadline, null without one, and when that passed with it still open
+    due_at: Optional[datetime]
+    overdue_at: Optional[datetime]
     outcome: Optional[Outcome]
     decided_at: Optional[datetime]
 
@@ -71,7 +74,8 @@ class PassedCondition(CleanModel):
 class Reassignment(CleanModel):
     from_employee: Optional[Ref]
     to_employee: Ref
-    by: Ref
+    # null: its deadline passed, and the workflow gave it to the head of the unit
+    by: Optional[Ref]
     at: datetime
 
 
@@ -136,4 +140,6 @@ class HistoryEntry(CleanModel):
     outcome: Optional[Outcome]
     comment: Optional[str]
     opened_at: Optional[datetime]
+    due_at: Optional[datetime]
+    overdue_at: Optional[datetime]
     decided_at: Optional[datetime]

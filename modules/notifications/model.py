@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from db import Base
 
 DELIVERY_STATUSES = ("pending", "sending", "sent", "failed", "skipped")
-DELIVERY_CHANNELS = ("email", "sms", "whatsapp", "slack")
+DELIVERY_CHANNELS = ("email", "sms", "whatsapp", "slack", "teams")
 
 
 class Notification(Base):
@@ -42,7 +42,7 @@ class Notification(Base):
 
 
 class NotificationDelivery(Base):
-    """One message to send on one channel (email, SMS, WhatsApp, Slack), and
+    """One message to send on one channel (email, SMS, WhatsApp, Slack, Teams), and
     how sending it went. Rows are the worker's queue: pending rows that are
     due are sent, failures are retried with backoff."""
 
@@ -56,7 +56,8 @@ class NotificationDelivery(Base):
     notification_id: Mapped[Optional[int]] = mapped_column(ForeignKey("notifications.id", ondelete="SET NULL"))
     recipient_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
     channel: Mapped[str] = mapped_column(String(16), nullable=False)
-    # email address, phone number, or Slack webhook/channel ("" = the provider's default)
+    # email address, phone number, or Slack webhook/channel ("" = the provider's default); for the
+    # organisation's Slack and Teams, a placeholder: the webhook is a secret
     address: Mapped[str] = mapped_column(String(320), nullable=False)
     template: Mapped[str] = mapped_column(String(64), nullable=False)
     params: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB)

@@ -15,6 +15,8 @@ paths may be written in them.
   fields.<name>               what the trigger worked out when it fired
   decisions.<node id>.outcome|by|comment
                               earlier approvals and tasks
+  calendar                    the organisation's weekend and holidays, read by
+                              working_days_between and by no `var` path
 """
 
 import re
@@ -23,6 +25,7 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
+from modules.calendars import service as calendars_service
 from modules.forms import behaviour, logic
 from modules.forms.service import as_answered
 from modules.submissions import service as submissions_service
@@ -136,4 +139,5 @@ def build(
         },
         "fields": dict(fields or {}),
         "decisions": dict(decisions or {}),
+        "calendar": calendars_service.rule_data(calendars_service.for_organisation(db, organisation_id)),
     }

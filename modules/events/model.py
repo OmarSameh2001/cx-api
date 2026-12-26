@@ -28,6 +28,8 @@ EVENT_TYPES = (
     "submission.status_changed",
     "form.published",
     "file.uploaded",
+    # the deadline of a workflow's step passed (T3.6.4), once per step and turn
+    "sla.breached",
 )
 
 # pending: waiting for its handlers; done: every handler ran;

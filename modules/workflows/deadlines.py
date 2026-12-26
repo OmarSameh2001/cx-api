@@ -1,0 +1,209 @@
+"""The deadline job (T3.6.4): reminders, and what happens when the time of a
+step is up.
+
+An open task's `timer_at` says when to look at it next: at its reminder, then
+at its deadline, then never. The job finds the instances with a timer that is
+due and handles each in one transaction: the tasks, the messages, the audit
+log and the event are saved together with the timer that is moved on, or none
+of them. A worker that is killed leaves the timer as it was, and the next run
+does it all; once it is saved, no run does it again.
+
+The locks are the engine's, in its order: the response, then the instance. So
+a decision and a deadline at the same moment take turns, and whoever comes
+second reads what the first left. An instance somebody holds is left for the
+next run.
+
+Everyone asked in one round has the same deadline, so their tasks are handled
+as one step: one post on Slack, one `sla.breached`, one escalation.
+"""
+
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from loguru import logger
+from sqlalchemy.orm import Session
+
+import db as database
+from config import WorkflowsEnv as Env
+from modules.events import service as events
+from modules.submissions import repository as submissions_repository
+from modules.workflow_tasks import repository as tasks_repository
+from modules.workflow_tasks.model import WorkflowTask
+
+from . import approvals, context, messages, people, repository
+from .engine import undo
+from .steps import Step, StepFailed, record, step_at
+
+# what became of an instance's timer
+REMINDED, OVERDUE, SKIPPED, FAILED, BROKEN = "reminded", "overdue", "skipped", "failed", "broken"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# --- the deadline has passed -----------------------------------------------------
+
+
+def _head(step: Step, tasks: list[WorkflowTask]) -> tuple[Optional[int], Optional[str]]:
+    """The head who takes the task over, or why they can't: the same limits
+    as when an admin gives it to someone (workflow_tasks.service.reassign)."""
+    approval = tasks[0].kind == "approval"
+    if approval and context.is_anonymous(step.submission):
+        # Nobody approves what they sent. Passing over a head who did would say
+        # it was them, so here no head takes it over, whoever sent it
+        return None, "anonymous_response"
+    found = people.find(
+        step.db, step.node.config.deadline.escalation.to, step.data, organisation_id=step.instance.organisation_id
+    )
+    if not found.employees:
+        return None, found.reason
+    [head] = found.employees
+    # retention takes out who has voted, so nobody can say whether they did
+    if any(t.status == "done" and not t.trace for t in tasks):
+        return None, "votes_unknown"
+    if any(t.assignee_id == head and t.status != "cancelled" for t in tasks):
+        return None, "already_asked"
+    if approval and step.instance.requester_id == head:
+        return None, "own_request"
+    return head, None
+
+
+def _reassign(step: Step, tasks: list[WorkflowTask], due: list[WorkflowTask], head: int) -> dict[str, Any]:
+    """One task goes to the head; where any one of several people could have
+    done it, the others are no longer asked."""
+    task, before = due[0], due[0].assignee_id
+    approvals.give(task, head, by=None)
+    others = [t for t in tasks if t is not task and t.status == "open"]
+    for other in others:
+        other.status = "cancelled"
+    record(
+        step.db, step.instance, "workflow.task_reassigned", task_id=task.id, node=task.node_id, from_employee=before,
+        to_employee=head,
+    )
+    return {**messages.escalated_to(step, task), "cancelled": len(others)}
+
+
+def _escalate(step: Step, tasks: list[WorkflowTask], due: list[WorkflowTask]) -> dict[str, Any]:
+    """What the audit log says of it. An escalation that isn't possible tells
+    those asked instead."""
+    escalation = step.node.config.deadline.escalation
+    if escalation is None:
+        return messages.overdue(step, due)
+    if escalation.kind == "notify":
+        to_tell = people.resolve_all(
+            step.db, escalation.recipients, step.data, organisation_id=step.instance.organisation_id
+        )
+        if to_tell:
+            return {"escalation": "notify", **messages.escalated(step, due, to_tell)}
+        reason = "nobody_found"
+    else:
+        head, reason = _head(step, tasks)
+        if head is not None:
+            return {"escalation": "reassign", **_reassign(step, tasks, due, head)}
+    return {"escalation": escalation.kind, "reason": reason, **messages.overdue(step, due)}
+
+
+def _pass(step: Step, tasks: list[WorkflowTask], due: list[WorkflowTask], now: datetime) -> None:
+    instance, due_at = step.instance, due[0].due_at.isoformat()
+    for task in due:
+        task.overdue_at, task.timer_at = now, None
+    events.emit(
+        step.db, "sla.breached", aggregate_type="workflow_instance", aggregate_id=instance.id,
+        organisation_id=instance.organisation_id,
+        payload={
+            "workflow_id": instance.workflow_id, "submission_id": instance.submission_id, "node_id": step.node.id,
+            "task_ids": [t.id for t in due], "due_at": due_at,
+        },
+    )
+    done = _escalate(step, tasks, due)
+    record(step.db, instance, "workflow.deadline_passed", node=step.node.id, due_at=due_at, tasks=len(due), **done)
+
+
+def _remind(step: Step, due: list[WorkflowTask], now: datetime) -> None:
+    for task in due:
+        task.reminded_at, task.timer_at = now, task.due_at
+    record(
+        step.db, step.instance, "workflow.deadline_reminded", node=step.node.id, due_at=due[0].due_at.isoformat(),
+        tasks=len(due), **messages.reminder(step, due),
+    )
+
+
+# --- one instance ----------------------------------------------------------------
+
+
+def _handle(db: Session, instance_id: int, organisation_id: int) -> str:
+    """What is due in one instance, in one transaction."""
+    repository.limit_waits(db)
+    instance = repository.get_instance(db, instance_id, organisation_id)
+    if instance is not None:
+        if instance.submission_id is not None:
+            submissions_repository.lock_submission(db, instance.submission_id)
+        instance = repository.lock_waiting_instance(db, instance_id, organisation_id)
+    tasks = []
+    if instance is not None and instance.round is not None:
+        tasks = tasks_repository.round_tasks(db, instance_id, organisation_id, instance.round)
+    now = _now()
+    # as it is now that nobody else can change it, whatever the queue said
+    due = [t for t in tasks if t.status == "open" and t.timer_at is not None and t.timer_at <= now]
+    if not due:
+        db.rollback()
+        return SKIPPED
+    step = step_at(db, instance, due[0].node_id)
+    late = due[0].due_at <= now  # also when the reminder never went out: it is too late for one
+    if late:
+        _pass(step, tasks, due, now)
+    else:
+        _remind(step, due, now)
+    db.commit()
+    return OVERDUE if late else REMINDED
+
+
+def _postpone(db: Session, instance_id: int, organisation_id: int) -> None:
+    """Puts one that failed behind the others, in a transaction of its own."""
+    repository.limit_waits(db)
+    if repository.lock_waiting_instance(db, instance_id, organisation_id) is None:
+        db.rollback()
+        return
+    now = _now()
+    tasks_repository.postpone_timers(
+        db, instance_id, organisation_id, now=now, until=now + timedelta(seconds=Env.WORKFLOWS_DEADLINE_RETRY_SECONDS),
+    )
+    db.commit()
+
+
+# --- the job ---------------------------------------------------------------------
+
+
+def due(db: Session) -> list[tuple[int, int]]:
+    """The instances with a timer that is due, as (id, organisation id). `db`
+    is the job's system session, used for nothing else."""
+    return tasks_repository.due_timers(db, now=_now(), limit=Env.WORKFLOWS_DEADLINE_BATCH_SIZE)
+
+
+def run(instances: list[tuple[int, int]]) -> dict[str, int]:
+    """Handles these until the time is up; what is left is due in the next run."""
+    started = time.monotonic()
+    counts = {REMINDED: 0, OVERDUE: 0, SKIPPED: 0, FAILED: 0, BROKEN: 0}
+    for instance_id, organisation_id in instances:
+        if time.monotonic() - started > Env.WORKFLOWS_DEADLINE_MAX_SECONDS:
+            break
+        try:
+            # one session each: an ordinary one can't move to another organisation
+            with database.organisation_session(organisation_id) as db:
+                try:
+                    status = _handle(db, instance_id, organisation_id)
+                except Exception as exc:
+                    undo(db)
+                    # never the error's text: it can quote an answer
+                    reason = exc.code if isinstance(exc, StepFailed) else type(exc).__name__
+                    logger.warning("workflow instance {}: its deadline couldn't be handled ({})", instance_id, reason)
+                    status = FAILED
+                    _postpone(db, instance_id, organisation_id)
+        except Exception as exc:
+            # not even that could be saved: it stays due
+            logger.error("workflow instance {}: its deadline couldn't be saved: {}", instance_id, type(exc).__name__)
+            status = BROKEN
+        counts[status] += 1
+    return counts
