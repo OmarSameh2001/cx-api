@@ -147,7 +147,7 @@ def _rows(form, versions, submissions: Iterable[Any], *, locale: str, question_k
     current = by_version.get(form.current_version_id, {})
 
     for s in submissions:
-        anonymous = submissions_service.is_anonymous_row(s)
+        anonymous = submissions_service.is_anonymous_now(s)
         contact = s.contact or {}
         person = s.employee or s.customer
         scores = s.scores or {}

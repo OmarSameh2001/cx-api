@@ -239,6 +239,15 @@ def _no_locks(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_heartbeat(monkeypatch):
+    # a job that finishes is written down in Redis, and the tick reads it
+    # (T3.7.6); tests of that put a fake one here
+    from common.worker import heartbeat
+
+    monkeypatch.setattr(heartbeat, "get_redis", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_rate_limits():
     limiter.reset()
     yield

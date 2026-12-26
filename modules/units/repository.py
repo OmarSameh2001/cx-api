@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -49,6 +49,20 @@ def unit_ids_in_organisation(db: Session, unit_ids: list[int], organisation_id: 
         return set()
     stmt = select(Unit.id).where(Unit.id.in_(unit_ids), Unit.organisation_id == organisation_id)
     return set(db.execute(stmt).scalars().all())
+
+
+def names_in_organisation(
+    db: Session, unit_ids: Iterable[int], organisation_id: int, *, within: Optional[list[int]] = None
+) -> dict[int, str]:
+    """The names of those among these units that the organisation has; with
+    `within`, only of those that are one of these too."""
+    wanted = list(unit_ids)
+    if not wanted or within == []:
+        return {}
+    stmt = select(Unit.id, Unit.name).where(Unit.id.in_(wanted), Unit.organisation_id == organisation_id)
+    if within is not None:
+        stmt = stmt.where(Unit.id.in_(within))
+    return {row.id: row.name for row in db.execute(stmt).all()}
 
 
 def get_unit_by_external_id(db: Session, external_id: str, organisation_id: int) -> Optional[Unit]:

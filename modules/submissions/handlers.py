@@ -18,7 +18,7 @@ def notify_on_response(db, event) -> None:
     notify = behaviour.settings_of(form).notify
     if notify is None or not notify.employee_ids:
         return
-    anonymous = service.is_anonymous_row(submission)
+    anonymous = service.is_anonymous_now(submission)
     params = {"form": form.name}
     if not anonymous:
         params["respondent"] = service.submitter_name(submission) or "-"

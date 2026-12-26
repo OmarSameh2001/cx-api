@@ -15,8 +15,8 @@ def list_tasks(
     return service.list_tasks(db, employee, everyone=everyone, done=done, limit=limit, offset=offset)
 
 
-def get_task(db: Session, task_id: int, employee: EmployeePrincipal) -> TaskRead:
-    return service.get_task(db, task_id, employee)
+def get_task(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
+    return service.get_task(db, task_id, employee, locale)
 
 
 def get_history(db: Session, task_id: int, employee: EmployeePrincipal) -> list[HistoryEntry]:
@@ -28,17 +28,23 @@ def get_form(db: Session, task_id: int, employee: EmployeePrincipal) -> Responde
     return submissions_controller.get_respondent_form(db, submission_id, employee, returned=True)
 
 
-def claim(db: Session, task_id: int, employee: EmployeePrincipal) -> TaskRead:
-    return service.claim(db, task_id, employee)
+def claim(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
+    return service.claim(db, task_id, employee, locale)
 
 
-def decide(db: Session, task_id: int, payload: TaskDecision, employee: EmployeePrincipal) -> TaskRead:
-    return service.decide(db, task_id, payload, employee)
+def decide(
+    db: Session, task_id: int, payload: TaskDecision, employee: EmployeePrincipal, locale: str
+) -> TaskRead:
+    return service.decide(db, task_id, payload, employee, locale)
 
 
-def resubmit(db: Session, task_id: int, payload: TaskResubmit, employee: EmployeePrincipal) -> TaskRead:
-    return service.resubmit(db, task_id, payload, employee)
+def resubmit(
+    db: Session, task_id: int, payload: TaskResubmit, employee: EmployeePrincipal, locale: str
+) -> TaskRead:
+    return service.resubmit(db, task_id, payload, employee, locale)
 
 
-def reassign(db: Session, task_id: int, payload: TaskReassign, employee: EmployeePrincipal) -> TaskRead:
-    return service.reassign(db, task_id, payload, employee)
+def reassign(
+    db: Session, task_id: int, payload: TaskReassign, employee: EmployeePrincipal, locale: str
+) -> TaskRead:
+    return service.reassign(db, task_id, payload, employee, locale)

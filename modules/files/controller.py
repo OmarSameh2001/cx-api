@@ -24,16 +24,20 @@ from .model import StoredFile
 from .purposes import MB
 
 
-def file_read(file: StoredFile) -> FileRead:
+def file_read(file: StoredFile, actor: service.Actor) -> FileRead:
+    """What `actor` is told of a file. Who uploaded it is only told to that
+    person, not even to an admin: on an anonymous response it says who answered."""
     read = FileRead.model_validate(file)
+    if not isinstance(actor, EmployeePrincipal) or file.owner_employee_id != actor.id:
+        read.owner_employee_id = None
     read.has_thumbnail = bool((file.variants or {}).get("thumb"))
     return read
 
 
-def _start_response(start: service.UploadStart) -> UploadStartResponse:
+def _start_response(start: service.UploadStart, actor: service.Actor) -> UploadStartResponse:
     t = start.target
     return UploadStartResponse(
-        file=file_read(start.file),
+        file=file_read(start.file, actor),
         upload=UploadTargetRead(method=t.method, url=t.url, headers=t.headers, fields=t.fields, expires_at=t.expires_at),
         image=ImagePolicyRead(**asdict(start.limits.image)),
         file_token=start.file_token,
@@ -45,28 +49,29 @@ def start_upload(db: Session, payload: UploadRequest, actor: EmployeePrincipal) 
         db, actor=actor, purpose=payload.purpose, name=payload.name, content_type=payload.content_type,
         size=payload.size, form_id=payload.form_id, field_id=payload.field_id,
         organisation_id=payload.organisation_id,
-    ))
+    ), actor)
 
 
 def start_public_upload(db: Session, form_id: int, payload: PublicUploadRequest) -> UploadStartResponse:
+    actor = service.PublicActor(form_id=form_id)
     return _start_response(service.add(
-        db, actor=service.PublicActor(form_id=form_id), purpose="form_answer", name=payload.name,
-        content_type=payload.content_type, size=payload.size, field_id=payload.field_id,
-    ))
+        db, actor=actor, purpose="form_answer", name=payload.name, content_type=payload.content_type,
+        size=payload.size, field_id=payload.field_id,
+    ), actor)
 
 
 def complete_upload(db: Session, file_id: int, actor: service.Actor) -> FileRead:
-    return file_read(service.complete(db, file_id=file_id, actor=actor))
+    return file_read(service.complete(db, file_id=file_id, actor=actor), actor)
 
 
 def replace_content(db: Session, file_id: int, payload, actor: EmployeePrincipal) -> UploadStartResponse:
     return _start_response(service.update(
         db, file_id=file_id, actor=actor, name=payload.name, content_type=payload.content_type, size=payload.size,
-    ))
+    ), actor)
 
 
 def rename(db: Session, file_id: int, name: str, actor: EmployeePrincipal) -> FileRead:
-    return file_read(service.rename(db, file_id=file_id, actor=actor, name=name))
+    return file_read(service.rename(db, file_id=file_id, actor=actor, name=name), actor)
 
 
 def delete(db: Session, file_id: int, actor: EmployeePrincipal) -> None:
@@ -74,7 +79,7 @@ def delete(db: Session, file_id: int, actor: EmployeePrincipal) -> None:
 
 
 def get(db: Session, file_id: int, actor: EmployeePrincipal) -> FileRead:
-    return file_read(service.get(db, file_id=file_id, actor=actor))
+    return file_read(service.get(db, file_id=file_id, actor=actor), actor)
 
 
 def list_files(db: Session, *, actor, purpose, attached_type, attached_id, limit, offset) -> Page[FileRead]:
@@ -82,7 +87,7 @@ def list_files(db: Session, *, actor, purpose, attached_type, attached_id, limit
         db, actor=actor, purpose=purpose, attached_type=attached_type,
         attached_id=attached_id, limit=limit, offset=offset,
     )
-    return Page[FileRead](items=[file_read(f) for f in items], total=total, limit=limit, offset=offset)
+    return Page[FileRead](items=[file_read(f, actor) for f in items], total=total, limit=limit, offset=offset)
 
 
 def link(db: Session, file_id: int, actor, *, variant: Optional[str], inline: bool) -> FileLinkResponse:

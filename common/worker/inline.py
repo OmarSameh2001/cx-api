@@ -19,6 +19,7 @@ from common.services.redis_client import get_redis, key as redis_key
 from config import RedisEnv
 from db import system_session
 
+from . import heartbeat
 from .registry import JOBS, Job
 
 
@@ -55,7 +56,9 @@ def run(job: Job, **kwargs: Any) -> JobRun:
     attempts = RedisEnv.JOB_MAX_RETRIES + 1
     for attempt in range(1, attempts + 1):
         try:
-            return JobRun(job.name, True, attempt, result=job.func(**kwargs))
+            result = job.func(**kwargs)
+            heartbeat.finished(job.name)
+            return JobRun(job.name, True, attempt, result=result)
         except Exception as exc:
             if attempt == attempts:
                 logger.error("job {} [{}] failed for good: {!r}", job.name, run_id, exc)

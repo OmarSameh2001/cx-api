@@ -77,6 +77,14 @@ def _can_manage_org(actor: Actor, organisation_id: int) -> bool:
     )
 
 
+def sender_hash(form_id: int, kind: str, ident: int) -> str:
+    """What stands for the uploader of an anonymous form's file, as on the
+    response itself (behaviour.respondent_key): only they can produce it."""
+    from modules.forms import behaviour
+
+    return _hash_token(behaviour.respondent_key(form_id, kind, ident))
+
+
 def _is_owner(file: StoredFile, actor: Actor) -> bool:
     if isinstance(actor, PublicActor):
         return bool(
@@ -85,13 +93,24 @@ def _is_owner(file: StoredFile, actor: Actor) -> bool:
             and file.form_id == actor.form_id
             and hmac.compare_digest(file.owner_token_hash, _hash_token(actor.token))
         )
-    return file.owner_employee_id is not None and file.owner_employee_id == actor.id
+    if file.owner_employee_id is not None:
+        return file.owner_employee_id == actor.id
+    if file.owner_token_hash is None or file.form_id is None:
+        return False
+    return hmac.compare_digest(file.owner_token_hash, sender_hash(file.form_id, actor.principal, actor.id))
 
 
 def _ensure_same_org(file: StoredFile, actor: Actor) -> None:
     if isinstance(actor, EmployeePrincipal) and not actor.is_platform_admin:
         if file.organisation_id != actor.organisation_id:
             raise _not_found()
+
+
+def _shown_by_a_task(db: Session, submission_id: int, actor: EmployeePrincipal) -> set[int]:
+    """The files of a response that a workflow asks the caller to decide on (E3.7)."""
+    from modules.workflow_tasks import service as tasks_service
+
+    return tasks_service.shown_files(db, submission_id, actor)
 
 
 def _ensure_can_view(db: Session, file: StoredFile, actor: Actor) -> None:
@@ -111,7 +130,7 @@ def _ensure_can_view(db: Session, file: StoredFile, actor: Actor) -> None:
 
             submission = submissions_repository.get_submission(db, file.attached_id)
             if submission is not None and (
-                submission.user_id == actor.id
+                submissions_service.is_owner(submission, actor)
                 or (
                     submission.form is not None
                     and form_access.can_review(actor, submission.form)
@@ -119,6 +138,8 @@ def _ensure_can_view(db: Session, file: StoredFile, actor: Actor) -> None:
                     and submissions_service.in_reviewer_units(db, submission, actor)
                 )
             ):
+                return
+            if file.id in _shown_by_a_task(db, file.attached_id, actor):
                 return
     raise _not_found()
 
@@ -472,7 +493,7 @@ def add(
     content_type = content_type.split(";")[0].strip().lower()
     name = clean_name(name)
     question_field = None
-    token = None
+    token = owner_hash = None
 
     if isinstance(actor, PublicActor):
         if not p.public:
@@ -489,6 +510,10 @@ def add(
         if purpose == "form_answer":
             form, field = _file_question(db, form_id, field_id, organisation_id)
             question_field = field
+            from modules.forms import behaviour
+
+            if behaviour.is_anonymous(form):
+                owner_hash = sender_hash(form.id, actor.principal, actor.id)
         elif purpose == "form_media":
             if not can_upload_form_media(actor):
                 raise AppError(403, "files.form_media_denied")
@@ -509,8 +534,8 @@ def add(
             organisation_id=organisation_id, purpose=purpose, provider=provider,
             key=_new_key(organisation_id, purpose, name), name=name,
             content_type=content_type, size=size, status="pending", processing="none",
-            owner_employee_id=actor.id if isinstance(actor, EmployeePrincipal) else None,
-            owner_token_hash=_hash_token(token) if token else None,
+            owner_employee_id=actor.id if isinstance(actor, EmployeePrincipal) and owner_hash is None else None,
+            owner_token_hash=_hash_token(token) if token else owner_hash,
             form_id=form_id, field_id=field_id,
         ),
     )
@@ -711,17 +736,22 @@ def list_files(
 ) -> tuple[list[StoredFile], int]:
     """Admins see the organisation's files; others see their own, or the
     files of one record they can see (attached_type + attached_id)."""
-    owner = None
+    owner = shown = None
     if attached_type == "submission" and attached_id is not None:
         from modules.submissions import service as submissions_service
 
-        # raises 403/404 unless the caller can see that submission
-        submissions_service.get_submission(db, submission_id=attached_id, principal=actor)
+        try:
+            # raises 403/404 unless the caller can see that submission
+            submissions_service.get_submission(db, submission_id=attached_id, principal=actor)
+        except AppError:
+            shown = _shown_by_a_task(db, attached_id, actor)
+            if not shown:
+                raise
     elif not (actor.is_admin or actor.is_platform_admin) and purpose != "org_logo":
         owner = actor.id
     return repository.list_files(
         db, organisation_id=actor.organisation_id, purpose=purpose, attached_type=attached_type,
-        attached_id=attached_id, owner_employee_id=owner, limit=limit, offset=offset,
+        attached_id=attached_id, owner_employee_id=owner, limit=limit, offset=offset, file_ids=shown,
     )
 
 

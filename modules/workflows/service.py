@@ -25,10 +25,22 @@ from common.errors import AppError, CodedHTTPException
 from common.fingerprint import fingerprint, wanted_by
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
+from modules.employees import repository as employees_repository
+from modules.forms import access as form_access
+from modules.forms import behaviour, logic
+from modules.forms import repository as forms_repository
+from modules.forms.dto import CHOICE_TYPES, DISPLAY_TYPES, read_config
+from modules.forms.model import PublishedForm, VersionField
+from modules.roles import repository as roles_repository
+from modules.shared.lookup import scope
+from modules.units import repository as units_repository
 
 from . import checks, repository
 from .document import WorkflowDocument
-from .dto import IssueRead, VersionRead, VersionSummary, WorkflowCreate, WorkflowRead, WorkflowSummary, WorkflowUpdate
+from .dto import (
+    FormFieldsRead, HiddenFieldRead, IssueRead, QuestionRead, ReferencesRead, VersionRead, VersionSummary,
+    WorkflowCreate, WorkflowRead, WorkflowSummary, WorkflowUpdate,
+)
 from .model import Workflow, WorkflowVersion
 
 MAX_DOCUMENT_KB = 512
@@ -89,18 +101,113 @@ def get_workflow(db: Session, workflow_id: int, employee: EmployeePrincipal) -> 
     return _read(_get(db, workflow_id, employee))
 
 
-def list_versions(db: Session, workflow_id: int, employee: EmployeePrincipal) -> list[VersionSummary]:
-    row = _get(db, workflow_id, employee)
-    versions = repository.list_versions(db, row.id, employee.organisation_id)
-    return [VersionSummary.model_validate(v) for v in versions]
-
-
-def get_version(db: Session, workflow_id: int, number: int, employee: EmployeePrincipal) -> VersionRead:
+def _version(db: Session, workflow_id: int, number: int, employee: EmployeePrincipal) -> WorkflowVersion:
     row = _get(db, workflow_id, employee)
     version = repository.get_version(db, row.id, number, employee.organisation_id)
     if version is None:
         raise AppError(404, "workflows.version_not_found")
-    return VersionRead.model_validate(version)
+    return version
+
+
+def _version_summaries(
+    db: Session, versions: list[WorkflowVersion], employee: EmployeePrincipal
+) -> list[dict[str, Any]]:
+    """With who published each, by name: one query for them all, and only for
+    people of the caller's organisation."""
+    ids = {v.published_by for v in versions} - {None}
+    names = employees_repository.names_in_organisation(db, sorted(ids), employee.organisation_id)
+    return [
+        {
+            "number": v.number, "published_at": v.published_at, "published_by": v.published_by,
+            "published_by_name": names.get(v.published_by),
+        }
+        for v in versions
+    ]
+
+
+def list_versions(db: Session, workflow_id: int, employee: EmployeePrincipal) -> list[VersionSummary]:
+    row = _get(db, workflow_id, employee)
+    versions = repository.list_versions(db, row.id, employee.organisation_id)
+    return [VersionSummary(**summary) for summary in _version_summaries(db, versions, employee)]
+
+
+def get_version(db: Session, workflow_id: int, number: int, employee: EmployeePrincipal) -> VersionRead:
+    version = _version(db, workflow_id, number, employee)
+    [summary] = _version_summaries(db, [version], employee)
+    return VersionRead(**summary, document=version.document)
+
+
+# --- what the builder shows of other rows ----------------------------------------
+
+
+def get_references(
+    db: Session, workflow_id: int, employee: EmployeePrincipal, *, version: Optional[int]
+) -> ReferencesRead:
+    """The names of what the draft, or a published version, refers to by id.
+    Anyone who edits a draft can write any id in it, so a name is given only
+    where the pickers would show it to the caller (shared/lookup). Any other id,
+    of another organisation or not, is left out like one that doesn't exist."""
+    if version is None:
+        document = _get(db, workflow_id, employee).draft
+    else:
+        document = _version(db, workflow_id, version, employee).document
+    used = checks.ids_used(WorkflowDocument.model_validate(document))
+
+    def names(kind: str, of: Any, **limits: Any) -> dict[int, str]:
+        return of.names_in_organisation(db, sorted(used.get(kind, ())), employee.organisation_id, **limits)
+
+    return ReferencesRead(
+        forms=names("form", forms_repository) if form_access.can_read_all_forms(employee) else {},
+        roles=names("role", roles_repository),
+        units=names("unit", units_repository, within=scope.visible_units(employee)),
+        employees=names("employee", employees_repository, unit_ids=scope.employee_units(employee)),
+        workflows=names("workflow", repository),
+    )
+
+
+# What a rule editor reads of a question's config: what an answer can be. The
+# rest stays with the form, such as the rules on it (required_if, validation)
+_CONFIG_KEYS = {
+    "rows", "columns", "multiple", "allow_other", "allow_na", "min", "max", "step", "levels", "top_n", "unit",
+    "currency", "decimals", "include_year", "include_time", "mode", "source",
+}
+
+
+def _config(field: VersionField) -> Optional[dict[str, Any]]:
+    """Those keys only, checked against the type's schema, so nothing written
+    under one by hand or by an older version gets out. None when they don't fit."""
+    stored = field.config if isinstance(field.config, dict) else {}
+    # list_id: a list picker isn't valid without it, and it isn't sent
+    kept = {k: v for k, v in stored.items() if k in _CONFIG_KEYS or k == "list_id"}
+    parsed = read_config(field.type, kept)
+    return parsed.model_dump(include=_CONFIG_KEYS, exclude_none=True) or None if parsed is not None else None
+
+
+def _question(field: VersionField) -> QuestionRead:
+    """Written out key by key: a new key of a question is not shown until
+    somebody adds it here."""
+    return QuestionRead(
+        key=field.key, question=field.question, type=field.type,
+        # on other types they are settings, such as an upload's limits
+        options=field.options if field.type in CHOICE_TYPES else None,
+        config=_config(field),
+    )
+
+
+def get_form_fields(db: Session, form_id: int, employee: EmployeePrincipal) -> FormFieldsRead:
+    """What rules may read of a form: the questions and hidden fields that the
+    check before publishing knows (checks.check). For who may read every form."""
+    if not form_access.can_read_all_forms(employee):
+        raise AppError(403, "auth.permissions_any", needed="forms:read")
+    form = forms_repository.published_snapshots(db, [form_id], employee.organisation_id).get(form_id)
+    if form is None:
+        raise AppError(404, "forms.not_found")
+    asked = logic.ordered_fields(PublishedForm(form, form))  # the row has its version's snapshot
+    return FormFieldsRead(
+        form_id=form.id, name=form.name,
+        questions=[_question(f) for f in asked if f.type not in DISPLAY_TYPES and f.key],
+        hidden_fields=[HiddenFieldRead(key=h.key, label=h.label) for h in behaviour.settings_of(form).hidden_fields],
+    )
 
 
 # --- the document ----------------------------------------------------------------

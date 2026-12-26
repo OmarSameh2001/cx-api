@@ -7,7 +7,10 @@ from modules.auth.dto import EmployeePrincipal
 
 from . import catalogue, service
 from .catalogue import NodeTypeRead
-from .dto import CheckRead, VersionRead, VersionSummary, WorkflowCreate, WorkflowRead, WorkflowSummary, WorkflowUpdate
+from .dto import (
+    CheckRead, FormFieldsRead, ReferencesRead, VersionRead, VersionSummary, WorkflowCreate, WorkflowRead,
+    WorkflowSummary, WorkflowUpdate,
+)
 
 
 def node_types() -> list[NodeTypeRead]:
@@ -55,3 +58,13 @@ def list_versions(db: Session, workflow_id: int, employee: EmployeePrincipal) ->
 
 def get_version(db: Session, workflow_id: int, number: int, employee: EmployeePrincipal) -> VersionRead:
     return service.get_version(db, workflow_id, number, employee)
+
+
+def get_references(
+    db: Session, workflow_id: int, employee: EmployeePrincipal, *, version: Optional[int]
+) -> ReferencesRead:
+    return service.get_references(db, workflow_id, employee, version=version)
+
+
+def get_form_fields(db: Session, form_id: int, employee: EmployeePrincipal) -> FormFieldsRead:
+    return service.get_form_fields(db, form_id, employee)

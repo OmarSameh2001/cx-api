@@ -6,6 +6,8 @@ from loguru import logger
 from config import RedisEnv
 from db import system_session
 
+from . import heartbeat
+
 
 class JobTask(Task):
     # Any error is retried with exponential backoff and jitter, up to
@@ -15,6 +17,9 @@ class JobTask(Task):
     retry_backoff = True
     retry_backoff_max = RedisEnv.JOB_RETRY_BACKOFF_MAX_SECONDS
     retry_jitter = True
+
+    def on_success(self, retval, task_id, args, kwargs):
+        heartbeat.finished(self.name)
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
         """Called once retries are used up: log the job to failed_jobs."""

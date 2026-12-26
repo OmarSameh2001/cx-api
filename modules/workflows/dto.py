@@ -58,15 +58,48 @@ class WorkflowRead(WorkflowSummary):
 
 
 class VersionSummary(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     number: int
     published_at: datetime
     published_by: Optional[int]
+    # null once they are deleted
+    published_by_name: Optional[str]
 
 
 class VersionRead(VersionSummary):
     document: dict[str, Any]
+
+
+class ReferencesRead(BaseModel):
+    """The names of what a document refers to by id, by id. One that was
+    deleted, or isn't the organisation's, is missing."""
+    forms: dict[int, str]
+    roles: dict[int, str]
+    units: dict[int, str]
+    employees: dict[int, str]
+    workflows: dict[int, str]
+
+
+class QuestionRead(BaseModel):
+    """A question as the rule editor needs it, and no more: another key of
+    the form's (an answer key, points, a rule of its own) is never added here
+    without asking who reads it."""
+    key: str
+    question: str
+    type: str
+    options: Optional[list[str]]
+    config: Optional[dict[str, Any]]
+
+
+class HiddenFieldRead(BaseModel):
+    key: str
+    label: Optional[str]
+
+
+class FormFieldsRead(BaseModel):
+    form_id: int
+    name: str
+    questions: list[QuestionRead]  # in the order they are asked
+    hidden_fields: list[HiddenFieldRead]
 
 
 class IssueRead(BaseModel):

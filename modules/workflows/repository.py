@@ -122,6 +122,18 @@ def live_ids(db: Session, ids: Iterable[int], organisation_id: int) -> set[int]:
     ))
 
 
+def names_in_organisation(db: Session, ids: Iterable[int], organisation_id: int) -> dict[int, str]:
+    """The names of those among these workflows that the organisation has,
+    whatever their status."""
+    wanted = list(ids)
+    if not wanted:
+        return {}
+    stmt = select(Workflow.id, Workflow.name).where(
+        Workflow.id.in_(wanted), Workflow.organisation_id == organisation_id
+    )
+    return {row.id: row.name for row in db.execute(stmt).all()}
+
+
 # --- instances -------------------------------------------------------------------
 
 
@@ -152,16 +164,27 @@ def add_instance(db: Session, **values: Any) -> Optional[WorkflowInstance]:
     return db.scalars(stmt).one_or_none()
 
 
+def _due(now: datetime) -> tuple[Any, ...]:
+    return WorkflowInstance.status == "running", WorkflowInstance.available_at <= now
+
+
 def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
     """The queue, as (instance id, organisation id), longest due first. Over
     every organisation: the caller passes a system session."""
     stmt = (
         select(WorkflowInstance.id, WorkflowInstance.organisation_id)
-        .where(WorkflowInstance.status == "running", WorkflowInstance.available_at <= now)
+        .where(*_due(now))
         .order_by(WorkflowInstance.available_at, WorkflowInstance.id)
         .limit(limit)
     )
     return [(row.id, row.organisation_id) for row in db.execute(stmt)]
+
+
+def due_depth(db: Session, *, now: datetime) -> tuple[int, Optional[datetime]]:
+    """How long that queue is, and since when its first one is due. Over every
+    organisation, as due_instances."""
+    stmt = select(func.count(), func.min(WorkflowInstance.available_at)).where(*_due(now))
+    return tuple(db.execute(stmt).one())
 
 
 def _running(instance_id: int, organisation_id: int):

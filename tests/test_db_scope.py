@@ -578,6 +578,8 @@ PLATFORM_ONLY = [
     ("GET", "/subscription-plans/{plan_id}", None),
     ("PATCH", "/subscription-plans/{plan_id}", {}),
     ("DELETE", "/subscription-plans/{plan_id}", None),
+    # how much waits in the queues, over every organisation (T3.7.6)
+    ("GET", "/jobs/health", None),
 ]
 SIGN_IN = [
     ("POST", "/auth/employee/login"),
@@ -684,6 +686,8 @@ def test_these_are_all_the_files_that_open_a_system_session():
         "common/decorator/platform_admin.py",
         # jobs, and the log of failed ones
         "common/worker/base_task.py", "common/worker/inline.py", "common/worker/registry.py",
+        # which platform admins to tell that the worker stopped
+        "modules/jobs/health.py",
         # sign-in, and the emails it sends after answering
         "modules/auth/route.py", "modules/sso/route.py", "modules/passwords/route.py", "modules/passwords/service.py",
         # whose link, tablet or domain this is

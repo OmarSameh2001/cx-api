@@ -54,7 +54,8 @@ CELERY_REMOTE_CONTROL = _bool("CELERY_REMOTE_CONTROL", "false")
 # "inline": no worker. A scheduler (cron-job.org, Vercel Cron...) calls
 #   POST /internal/jobs/tick with "Authorization: Bearer <JOBS_CRON_SECRET>"
 #   and the API runs whatever is due, in the request.
-# "celery": the Celery worker and Beat run them; the tick endpoint does nothing.
+# "celery": the Celery worker and Beat run them; the tick endpoint runs none, and
+#   only looks whether the worker still does (modules/jobs/health.py).
 JOBS_RUNNER = os.getenv("JOBS_RUNNER", "inline").strip().lower()
 # unset disables the tick endpoint (it answers 404)
 JOBS_CRON_SECRET = os.getenv("JOBS_CRON_SECRET", "").strip()

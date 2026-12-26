@@ -103,6 +103,9 @@ class RequestAnswer(CleanModel):
     options: Optional[list[str]]
     config: Optional[dict[str, Any]]
     answer: Optional[Any]
+    # what a list or branch picker's answer, a code, stands for. Null for any
+    # other question, and once the item or the branch is gone
+    label: Optional[str]
 
 
 class TaskRequest(CleanModel):
@@ -117,6 +120,8 @@ class TaskRead(TaskSummary):
     instructions: str
     mode: Optional[Literal["any", "all", "majority", "sequential"]]
     comment_required_on_reject: bool
+    # an approval: a rejection goes back to who sent the response, to change it
+    returns_on_reject: bool
     # what the caller may do with it now
     can_claim: bool
     can_decide: bool

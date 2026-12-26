@@ -2,7 +2,7 @@ import zlib
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import and_, cast, func, or_, select, update
+from sqlalchemy import String, and_, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session, defer, selectinload
 
@@ -48,6 +48,13 @@ def lock_respondent(db: Session, form_id: int, who: str) -> None:
     db.execute(select(func.pg_advisory_xact_lock(form_id, zlib.crc32(who.encode()) - 2**31)))
 
 
+def sender_may_be_told() -> Any:
+    """Its form isn't anonymous now (behaviour.is_anonymous, in SQL). For what
+    finds responses by who sent them: finding one would say it."""
+    flag = func.coalesce(func.lower(cast(Form.settings["anonymous"].as_string(), String)), "false")
+    return Submission.form_id.not_in(select(Form.id).where(Form.type == "questionnaire", flag.in_(("true", "1"))))
+
+
 def _apply_filters(
     stmt,
     *,
@@ -83,6 +90,7 @@ def _apply_filters(
             .outerjoin(Employee, Submission.user_id == Employee.id)
             .outerjoin(Customer, Submission.customer_id == Customer.id)
             .where(
+                sender_may_be_told(),
                 or_(
                     Employee.username.ilike(pattern),
                     Employee.first_name.ilike(pattern),

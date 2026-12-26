@@ -121,9 +121,11 @@ def list_responses(
     ensure_customer(db, customer_id, viewer.organisation_id)
     created_by = None if form_access.can_review_all(viewer) else viewer.id
     args = dict(customer_id=customer_id, organisation_id=viewer.organisation_id, form_created_by=created_by)
+    # none to a form that is anonymous now: this list says who sent them
+    args["conditions"] = [submissions_repository.sender_may_be_told()]
     if created_by is None:
         # a unit's reviewer: their units' responses only (M5)
-        args["conditions"] = submissions_service.reviewer_conditions(viewer)
+        args["conditions"] += submissions_service.reviewer_conditions(viewer)
     items = submissions_repository.list_submissions(db, **args, sort_by="started_at", limit=limit, offset=offset)
     total = submissions_repository.count_submissions(db, **args)
     return items, total

@@ -129,6 +129,7 @@ def count_customers(db: Session, *, organisation_id: int, search: Optional[str])
 def response_stats(db: Session, customer_ids: list[int]) -> dict[int, tuple[int, Optional[object]]]:
     """Finished responses per customer: (count, last submitted at)."""
     from modules.submissions.model import Submission
+    from modules.submissions.repository import sender_may_be_told
 
     if not customer_ids:
         return {}
@@ -137,6 +138,7 @@ def response_stats(db: Session, customer_ids: list[int]) -> dict[int, tuple[int,
         .where(
             Submission.customer_id.in_(customer_ids),
             Submission.status.in_(("submitted", "late")),
+            sender_may_be_told(),
         )
         .group_by(Submission.customer_id)
     ).all()

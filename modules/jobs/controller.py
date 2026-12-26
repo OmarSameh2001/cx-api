@@ -1,12 +1,13 @@
 import hmac
 from typing import Optional
 
+from sqlalchemy.orm import Session
 
 from common.errors import AppError
 from config import RedisEnv
 
-from . import service
-from .dto import TickResponse
+from . import health, service
+from .dto import PulseRead, TickResponse, WorkerHealthRead
 
 
 def _check_cron_secret(authorization: Optional[str]) -> None:
@@ -21,3 +22,12 @@ def _check_cron_secret(authorization: Optional[str]) -> None:
 def tick(*, authorization: Optional[str]) -> TickResponse:
     _check_cron_secret(authorization)
     return TickResponse.model_validate(service.run_scheduled_jobs())
+
+
+def pulse(*, authorization: Optional[str]) -> PulseRead:
+    _check_cron_secret(authorization)
+    return health.pulse()
+
+
+def worker_health(db: Session) -> WorkerHealthRead:
+    return health.read(db)

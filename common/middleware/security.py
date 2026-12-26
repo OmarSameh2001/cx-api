@@ -14,8 +14,9 @@ UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 
 
 class SecurityHeadersMiddleware:
-    """nosniff, no framing, a short Referrer-Policy and, when cookies are
-    Secure (production), HSTS. A header a route set itself is kept."""
+    """nosniff, no framing, a short Referrer-Policy, no copy kept by the browser
+    or a proxy and, when cookies are Secure (production), HSTS. A header a
+    route set itself is kept."""
 
     def __init__(self, app: ASGIApp):
         self.app = app
@@ -23,6 +24,7 @@ class SecurityHeadersMiddleware:
             (b"x-content-type-options", b"nosniff"),
             (b"x-frame-options", b"DENY"),
             (b"referrer-policy", b"no-referrer"),
+            (b"cache-control", b"no-store"),
         ]
         if AuthEnv.COOKIE_SECURE:
             self.headers.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))

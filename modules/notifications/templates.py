@@ -38,6 +38,20 @@ TEMPLATES: dict[str, dict[str, Text]] = {
         "en": Text("{title}", "{body}"),
         "ar": Text("{title}", "{body}"),
     },
+    # to the platform admins when background jobs stop (modules/jobs/health.py)
+    "system.worker_late": {
+        "en": Text(
+            "{app}: background jobs are not running",
+            "The job that sends workflow reminders and escalations has not finished for {minutes} minutes, so the "
+            "background worker may be down. Reminders, escalations and messages can be late until it runs again. "
+            "Please check the worker.",
+        ),
+        "ar": Text(
+            "{app}: المهام الخلفية متوقفة",
+            "لم تكتمل المهمة التي ترسل تذكيرات سير العمل وتصعيداته منذ {minutes} دقيقة، وقد يكون عامل المهام الخلفية "
+            "متوقفًا. قد تتأخر التذكيرات والتصعيدات والرسائل حتى يعود إلى العمل. يرجى التحقق منه.",
+        ),
+    },
     "submission.received": {
         "en": Text("New response to {form}", "{respondent} answered {form}."),
         "ar": Text("رد جديد على {form}", "قام {respondent} بالإجابة على {form}."),

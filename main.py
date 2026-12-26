@@ -31,7 +31,7 @@ from modules.employees.route import router as employees_router
 from modules.files.route import router as files_router
 from modules.imports.route import router as imports_router
 from modules.forms.route import router as forms_router
-from modules.jobs.route import router as jobs_router
+from modules.jobs.route import platform_router as worker_health_router, router as jobs_router
 from modules.notifications.route import router as notifications_router
 from modules.organisations.route import router as organisations_router
 from modules.subscriptions.route import router as subscriptions_router
@@ -143,6 +143,7 @@ app.include_router(lookups_router)
 app.include_router(public_router)
 app.include_router(ai_router)
 app.include_router(jobs_router)
+app.include_router(worker_health_router)
 app.include_router(files_router)
 app.include_router(audit_router)
 app.include_router(notifications_router)

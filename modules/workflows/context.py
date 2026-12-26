@@ -21,7 +21,7 @@ paths may be written in them.
 
 import re
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from sqlalchemy.orm import Session
 
@@ -37,6 +37,10 @@ _PARTS = {
     "subject": ("id", "unit"),
     "unit": ("id", "name", "type"),
 }
+# the paths whose value is the id of a unit or a role
+_IDS = {"requester.unit": "unit", "subject.unit": "unit", "unit.id": "unit", "requester.role": "role"}
+_COMPARE = ("==", "!=", "in", "any_of", "all_of")
+_MAX_ID = 2_147_483_647  # past this it is no row's (schemas.fields.RowId)
 _FIELD = re.compile(r"fields\.([A-Za-z][A-Za-z0-9_]{0,39})")
 _DECISION = re.compile(r"decisions\.([A-Za-z0-9_-]{1,40})\.(?:outcome|by|comment)")
 
@@ -84,10 +88,53 @@ def paths(rule: Any) -> list[Optional[str]]:
     return list(found)
 
 
+def _operations(rule: Any) -> Iterator[tuple[str, list[Any]]]:
+    """Every operation of a valid rule with its arguments, however deep."""
+    waiting = [rule]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, list):
+            waiting += node
+        elif isinstance(node, dict):
+            (op, args), = node.items()
+            args = args if isinstance(args, list) else [args]
+            waiting += args
+            yield op, args
+
+
+def _id_kinds(args: list[Any]) -> set[str]:
+    """What the arguments read an id of: "unit", "role", both or neither."""
+    return {_IDS[path] for arg in args if isinstance(arg, dict) and "var" in arg for path in paths(arg) if path in _IDS}
+
+
+def compared_ids(rule: Any) -> Iterator[tuple[str, int]]:
+    """The units and roles a valid rule compares with, as ("unit", id): the
+    numbers written next to a path that reads one, alone or in a list."""
+    for op, args in _operations(rule):
+        if op in _COMPARE:
+            written = [value for arg in args for value in (arg if isinstance(arg, list) else [arg])]
+            ids = [v for v in written if type(v) is int and 0 < v <= _MAX_ID]
+            yield from ((kind, value) for kind in _id_kinds(args) for value in ids)
+
+
+def ids_not_chosen(rule: Any) -> set[str]:
+    """What a rule compares with nobody yet, "unit" or "role": the editor
+    writes 0 until one is chosen, which no unit or role is."""
+    return {
+        kind for op, args in _operations(rule) if op in ("==", "!=")
+        if any(arg is None or (type(arg) in (int, float) and arg == 0) for arg in args) for kind in _id_kinds(args)
+    }
+
+
+def has_date_not_chosen(rule: Any) -> bool:
+    """It counts days from or to a date that isn't set, so it is always null."""
+    return any(op in ("days_between", "working_days_between") and None in args for op, args in _operations(rule))
+
+
 def is_anonymous(submission: Any) -> bool:
     """Who sent it must not be told: answered anonymously, or the form is
     anonymous now (as the audit log treats it)."""
-    return submissions_service.is_anonymous_row(submission) or behaviour.is_anonymous(submission.form)
+    return submissions_service.is_anonymous_now(submission)
 
 
 def _score(submission: Any) -> Optional[float]:

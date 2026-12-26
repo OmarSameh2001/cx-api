@@ -27,3 +27,7 @@ WORKFLOWS_DEADLINE_SECONDS = int(os.getenv("WORKFLOWS_DEADLINE_SECONDS", "60"))
 WORKFLOWS_DEADLINE_BATCH_SIZE = int(os.getenv("WORKFLOWS_DEADLINE_BATCH_SIZE", "100"))
 WORKFLOWS_DEADLINE_MAX_SECONDS = float(os.getenv("WORKFLOWS_DEADLINE_MAX_SECONDS", "20"))
 WORKFLOWS_DEADLINE_RETRY_SECONDS = int(os.getenv("WORKFLOWS_DEADLINE_RETRY_SECONDS", "300"))
+# The platform admins are alerted when the deadline job hasn't finished for
+# this long, or for three times WORKFLOWS_DEADLINE_SECONDS when that is longer
+# (T3.7.6). With the job switched off (0 there) nobody is alerted
+WORKFLOWS_DEADLINE_ALERT_SECONDS = int(os.getenv("WORKFLOWS_DEADLINE_ALERT_SECONDS", "300"))

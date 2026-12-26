@@ -14,15 +14,13 @@ from .customer_lookup import CustomerLookup, search_customers
 from .employee_lookup import EmployeeLookup, search_employees
 from .form_lookup import FormLookup, search_forms
 from .role_lookup import RoleLookup, search_roles
+from .scope import ORGANISATION_PICKERS
 from .unit_lookup import UnitLookup, search_units
 
 
 router = APIRouter(prefix="/lookups", tags=["lookups"])
 
 
-# who may look across the whole organisation: picking a manager or a unit
-# head means picking people outside one's own units
-_ORGANISATION_PICKERS = {"employees:create", "employees:update", "units:create", "units:update"}
 # who picks a form without reading forms: the kiosk screen
 _FORM_PICKERS = {"kiosks:create", "kiosks:update"}
 
@@ -38,8 +36,8 @@ def employees_lookup(
     emp: EmployeePrincipal = Depends(current_employee),
 ):
     if scope == "organisation" or emp.is_admin:
-        if not (emp.is_admin or _ORGANISATION_PICKERS & set(emp.permissions or [])):
-            raise AppError(403, "auth.permissions_any", needed=", ".join(sorted(_ORGANISATION_PICKERS)))
+        if not (emp.is_admin or ORGANISATION_PICKERS & set(emp.permissions or [])):
+            raise AppError(403, "auth.permissions_any", needed=", ".join(sorted(ORGANISATION_PICKERS)))
         unit_ids = None
     else:
         unit_ids = emp.assigned_unit_ids

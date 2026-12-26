@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .model import OutboxEvent, ProcessedEvent
@@ -13,14 +13,24 @@ def add_event(db: Session, event: OutboxEvent) -> OutboxEvent:
     return event
 
 
+def _due(now: datetime) -> tuple[Any, ...]:
+    return OutboxEvent.status == "pending", OutboxEvent.available_at <= now
+
+
 def pending_event_ids(db: Session, *, now: datetime, limit: int) -> list[int]:
     stmt = (
         select(OutboxEvent.id)
-        .where(OutboxEvent.status == "pending", OutboxEvent.available_at <= now)
+        .where(*_due(now))
         .order_by(OutboxEvent.available_at, OutboxEvent.id)
         .limit(limit)
     )
     return list(db.execute(stmt).scalars().all())
+
+
+def pending_depth(db: Session, *, now: datetime) -> tuple[int, Optional[datetime]]:
+    """How many events wait for the relay, and since when the first one does.
+    Over every organisation: the caller passes a system session."""
+    return tuple(db.execute(select(func.count(), func.min(OutboxEvent.available_at)).where(*_due(now))).one())
 
 
 def lock_pending_event(

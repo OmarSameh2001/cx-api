@@ -1,8 +1,9 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 from sqlalchemy.orm import Session
 
+from common import i18n
 from common.decorator.permission import require_permission
 from common.dto import Page
 from db import get_db
@@ -36,10 +37,11 @@ def list_tasks(
 
 @router.get("/{task_id}", response_model=TaskRead)
 def get_task(
-    task_id: TaskId, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+    task_id: TaskId, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     """With the response to decide on, and why it was routed here."""
-    return controller.get_task(db, task_id, employee)
+    return controller.get_task(db, task_id, employee, i18n.request_locale(request))
 
 
 @router.get("/{task_id}/history", response_model=list[HistoryEntry])
@@ -60,33 +62,34 @@ def get_form(
 
 @router.post("/{task_id}/claim", response_model=TaskRead)
 def claim(
-    task_id: TaskId, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+    task_id: TaskId, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.claim(db, task_id, employee)
+    return controller.claim(db, task_id, employee, i18n.request_locale(request))
 
 
 @router.post("/{task_id}/decide", response_model=TaskRead)
 def decide(
-    task_id: TaskId, payload: TaskDecision,
+    task_id: TaskId, payload: TaskDecision, request: Request,
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     """The same request sent again, with the same decision_key, changes nothing."""
-    return controller.decide(db, task_id, payload, employee)
+    return controller.decide(db, task_id, payload, employee, i18n.request_locale(request))
 
 
 @router.post("/{task_id}/resubmit", response_model=TaskRead)
 def resubmit(
-    task_id: TaskId, payload: TaskResubmit,
+    task_id: TaskId, payload: TaskResubmit, request: Request,
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     """Sends a returned response again, with its new answers."""
-    return controller.resubmit(db, task_id, payload, employee)
+    return controller.resubmit(db, task_id, payload, employee, i18n.request_locale(request))
 
 
 @router.post("/{task_id}/reassign", response_model=TaskRead)
 @require_permission("workflows:publish")
 def reassign(
-    task_id: TaskId, payload: TaskReassign,
+    task_id: TaskId, payload: TaskReassign, request: Request,
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.reassign(db, task_id, payload, employee)
+    return controller.reassign(db, task_id, payload, employee, i18n.request_locale(request))

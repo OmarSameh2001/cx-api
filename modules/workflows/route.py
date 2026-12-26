@@ -14,6 +14,8 @@ from . import controller
 from .catalogue import NodeTypeRead
 from .dto import (
     CheckRead,
+    FormFieldsRead,
+    ReferencesRead,
     VersionRead,
     VersionSummary,
     WorkflowCreate,
@@ -55,6 +57,16 @@ def create_workflow(
 def node_types(employee: EmployeePrincipal = Depends(current_employee)):
     """Every kind of node, with its ports, its schema and a sample."""
     return controller.node_types()
+
+
+@router.get("/form-fields/{form_id}", response_model=FormFieldsRead)
+@require_permission("workflows:read")
+def get_form_fields(
+    form_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The questions and hidden fields of a form's published version, for the
+    rule editor. Never the right answers, the points or the form's own rules."""
+    return controller.get_form_fields(db, form_id, employee)
 
 
 @router.get("/{workflow_id}", response_model=WorkflowRead)
@@ -110,6 +122,18 @@ def retire_workflow(
 ):
     """Starts nothing new. What already runs goes on."""
     return controller.retire_workflow(db, workflow_id, employee)
+
+
+@router.get("/{workflow_id}/references", response_model=ReferencesRead)
+@require_permission("workflows:read")
+def get_references(
+    workflow_id: int,
+    # a published version; without it, the draft
+    version: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The names of the forms, roles, units, employees and workflows it refers to by id."""
+    return controller.get_references(db, workflow_id, employee, version=version)
 
 
 @router.get("/{workflow_id}/versions", response_model=list[VersionSummary])

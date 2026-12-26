@@ -256,6 +256,24 @@ def _settings(node: Any) -> Iterator[Issue]:
             yield _issue("role_missing", node, f"{field}.role_id")
         if rule.kind == "employee" and rule.employee_id is None:
             yield _issue("employee_missing", node, f"{field}.employee_id")
+    yield from _unfinished_rules(node)
+
+
+def _unfinished_rules(node: Any) -> Iterator[Issue]:
+    """Rules the editor saved before everything in them was chosen. They are
+    valid and give null, so the workflow would run and take the wrong way."""
+    # _references asks for these by itself
+    asked_for = set()
+    if node.type == "notify" and node.config.template in WORKFLOW_TEMPLATES:
+        asked_for = {f"config.params.{name}" for name in _placeholders(node.config.template)}
+    for field, rule in _rules_of(node):
+        _, part, *name = field.split(".")
+        if rule is None and part in ("fields", "params", "inputs") and field not in asked_for:
+            yield _issue("value_missing", node, field, name=name[0])
+        if context.has_date_not_chosen(rule):
+            yield _issue("dates_missing", node, field)
+        for kind in sorted(context.ids_not_chosen(rule)):
+            yield _issue(f"rule_{kind}_missing", node, field)
 
 
 # --- what it refers to ------------------------------------------------------------------
@@ -270,6 +288,35 @@ def _placeholders(template: str) -> list[str]:
     return list(names)
 
 
+def _used(document: WorkflowDocument) -> Iterator[tuple[str, Any, str, int]]:
+    """Every row it refers to by id, also a unit or a role that a rule compares
+    with: the kind, the node, where it is in the node, and the id."""
+    for node in document.nodes:
+        config = node.config
+        if node.type in ("trigger", "form") and config.form_id is not None:
+            yield "form", node, "config.form_id", config.form_id
+        if node.type == "sub_workflow" and config.workflow_id is not None:
+            yield "workflow", node, "config.workflow_id", config.workflow_id
+        for field, rule in _people(node):
+            for kind in ("role", "unit", "employee"):
+                value = getattr(rule, f"{kind}_id", None)
+                if value is not None:
+                    yield kind, node, f"{field}.{kind}_id", value
+        for field, rule in _rules_of(node):
+            for kind, value in dict.fromkeys(context.compared_ids(rule)):
+                yield kind, node, field, value
+
+
+def ids_used(document: WorkflowDocument) -> dict[str, set[int]]:
+    """The ids of what a document refers to, by kind ("form", "role", "unit",
+    "employee", "workflow"). As written: nobody has checked that the
+    organisation has them."""
+    found: dict[str, set[int]] = defaultdict(set)
+    for kind, _, _, value in _used(document):
+        found[kind].add(value)
+    return found
+
+
 def _references(
     db: Session, document: WorkflowDocument, forms: dict[int, Any], *, organisation_id: int,
     workflow_id: Optional[int],
@@ -277,15 +324,13 @@ def _references(
     """A row of another organisation reads as one that doesn't exist. One
     query per kind, however many nodes there are."""
     used: dict[str, list[tuple[Any, str, int]]] = defaultdict(list)
+    for kind, node, field, value in _used(document):
+        if kind == "workflow" and value == workflow_id:
+            yield _issue("workflow_itself", node, field)
+        else:
+            used[kind].append((node, field, value))
     for node in document.nodes:
         config = node.config
-        if node.type in ("trigger", "form") and config.form_id is not None:
-            used["form"].append((node, "config.form_id", config.form_id))
-        if node.type == "sub_workflow" and config.workflow_id is not None:
-            if config.workflow_id == workflow_id:
-                yield _issue("workflow_itself", node, "config.workflow_id")
-            else:
-                used["workflow"].append((node, "config.workflow_id", config.workflow_id))
         if node.type == "notify" and config.template:
             if config.template not in WORKFLOW_TEMPLATES:
                 yield _issue("template_not_found", node, "config.template", template=config.template)
@@ -293,11 +338,6 @@ def _references(
                 for name in _placeholders(config.template):
                     if config.params.get(name) is None:
                         yield _issue("placeholder_missing", node, f"config.params.{name}", name=name)
-        for field, rule in _people(node):
-            for kind in ("role", "unit", "employee"):
-                value = getattr(rule, f"{kind}_id", None)
-                if value is not None:
-                    used[kind].append((node, f"{field}.{kind}_id", value))
 
     def ids(kind: str) -> list[int]:
         return sorted({value for _, _, value in used[kind]})

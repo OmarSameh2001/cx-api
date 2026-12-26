@@ -1,5 +1,5 @@
 from datetime import date, datetime, timedelta
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -92,16 +92,24 @@ def skip_due_of_ended_subscriptions(db: Session, *, today) -> int:
     return result.rowcount or 0
 
 
+def _due(now: datetime) -> tuple[Any, ...]:
+    return NotificationDelivery.status.in_(("pending", "sending")), NotificationDelivery.next_attempt_at <= now
+
+
+def due_depth(db: Session, *, now: datetime) -> tuple[int, Optional[datetime]]:
+    """How many deliveries are due and not sent, and since when the first one
+    is. Over every organisation: the caller passes a system session."""
+    stmt = select(func.count(), func.min(NotificationDelivery.next_attempt_at)).where(*_due(now))
+    return tuple(db.execute(stmt).one())
+
+
 def claim_due(db: Session, *, now: datetime, limit: int, hold: timedelta) -> list[NotificationDelivery]:
     """Takes up to `limit` deliveries that are due: pending ones, and ones
     left "sending" by a worker that died (their hold ran out). They become
     "sending" until `now + hold`; SKIP LOCKED keeps two workers apart."""
     stmt = (
         select(NotificationDelivery)
-        .where(
-            NotificationDelivery.status.in_(("pending", "sending")),
-            NotificationDelivery.next_attempt_at <= now,
-        )
+        .where(*_due(now))
         .order_by(NotificationDelivery.next_attempt_at)
         .limit(limit)
         .with_for_update(skip_locked=True)

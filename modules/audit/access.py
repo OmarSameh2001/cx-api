@@ -10,12 +10,23 @@ service themselves, to record their changes.
 """
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
 from common.errors import AppError
 from modules.auth.dto import EmployeePrincipal
+
+from . import repository as audit_repository
+from .model import AuditEvent
+
+# What is shown of an entry about a run of a workflow whose response is
+# anonymous now. Everything else can narrow down who sent it: which way the
+# conditions went, how many were asked, who that was, why nobody was found.
+# So a new detail stays out until somebody adds it here
+ANONYMOUS_RUN_DATA = frozenset({
+    "source", "workflow_id", "version", "submission_id", "step", "outcome", "settled", "returned", "resubmitted",
+})
 
 
 @dataclass(frozen=True)
@@ -23,9 +34,9 @@ class RecordAccess:
     organisation_id: int
     # entries of these actions are listed, but their values are not shown
     masked_actions: frozenset[str] = frozenset()
-    # entries of these actions are listed without who made them or from where
-    # (an anonymous respondent's own changes)
-    actor_hidden_actions: frozenset[str] = frozenset()
+    # it is about a response that is anonymous now: its entries don't say who
+    # sent it (service._page)
+    anonymous: bool = False
 
 
 def _require(employee: EmployeePrincipal, permission: str) -> None:
@@ -82,8 +93,7 @@ def _submission(db: Session, employee: EmployeePrincipal, record_id: int) -> Rec
     # an anonymous response's edits are its respondent's: entries written
     # before edits stopped naming them must not name them either
     anonymous = service.is_anonymous_row(submission) or behaviour.is_anonymous(form)
-    hidden = frozenset({"submission.edited"}) if anonymous else frozenset()
-    return RecordAccess(form.organisation_id, actor_hidden_actions=hidden)
+    return RecordAccess(form.organisation_id, anonymous=anonymous)
 
 
 def _organisation(db: Session, employee: EmployeePrincipal, record_id: int) -> RecordAccess:
@@ -108,8 +118,7 @@ def _workflow_instance(db: Session, employee: EmployeePrincipal, record_id: int)
     if instance.submission_id is not None:
         submission = submissions_repository.get_submission(db, instance.submission_id)
     anonymous = submission is not None and context.is_anonymous(submission)
-    hidden = frozenset({"workflow.task_resubmitted"}) if anonymous else frozenset()
-    return RecordAccess(instance.organisation_id, actor_hidden_actions=hidden)
+    return RecordAccess(instance.organisation_id, anonymous=anonymous)
 
 
 CHECKS: dict[str, Callable[[Session, EmployeePrincipal, int], RecordAccess]] = {
@@ -128,3 +137,44 @@ def check(db: Session, employee: EmployeePrincipal, entity_type: str, record_id:
     if rule is None:
         raise AppError(404, "audit.no_history", entity_type=entity_type)
     return rule(db, employee, record_id)
+
+
+def _response_of(row: AuditEvent) -> Any:
+    """The response an entry that could name its sender is about; None: there is none."""
+    if row.entity_type == "workflow_instance":
+        # always written, null for a run without a response. Without it: unknown
+        return (row.data or {}).get("submission_id", "unknown")
+    return row.entity_id if row.action in audit_repository.RESPONDENT_ACTIONS else None
+
+
+def anonymous_rows(db: Session, rows: Sequence[AuditEvent], organisation_id: Optional[int]) -> frozenset[int]:
+    """The entries on a page that are about a response that is anonymous now,
+    by the same rule as a record's history, with one query for the page. One
+    whose response is gone is treated as anonymous: nobody can tell any more."""
+    from modules.forms import behaviour
+    from modules.submissions import service
+
+    about = {row.id: _response_of(row) for row in rows}
+    wanted = {i for i in about.values() if isinstance(i, int)}
+    named = {
+        r.id for r in audit_repository.responses(db, wanted, organisation_id=organisation_id)
+        if not (service.is_anonymous_row(r) or behaviour.is_anonymous(r))
+    }
+    return frozenset(row_id for row_id, response in about.items() if response is not None and response not in named)
+
+
+def sender_rows(
+    db: Session, rows: Sequence[AuditEvent], anonymous: frozenset[int], organisation_id: Optional[int]
+) -> frozenset[int]:
+    """Those of the `anonymous` entries that whoever sent the response made:
+    what only they can do, and what was done in a task that was theirs. At most
+    one query for the page."""
+    about = [row for row in rows if row.id in anonymous]
+    of_task = {row.id: (row.data or {}).get("task_id") for row in about if row.action in audit_repository.TASK_ACTIONS}
+    others = audit_repository.tasks_of_others(
+        db, {i for i in of_task.values() if isinstance(i, int)}, organisation_id=organisation_id
+    )
+    return frozenset(
+        row.id for row in about
+        if row.action in audit_repository.RESPONDENT_ACTIONS or (row.id in of_task and of_task[row.id] not in others)
+    )

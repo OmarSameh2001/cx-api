@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import Iterable, Optional
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import Row, func, literal, select
 from sqlalchemy.orm import Session, joinedload
 
 from .model import Employee
@@ -99,6 +99,32 @@ def get_employees_in_organisation(db: Session, ids: list[int], organisation_id: 
     ).scalars().all()
     by_id = {r.id: r for r in rows}
     return [by_id[i] for i in ids if i in by_id]
+
+
+def names_in_organisation(
+    db: Session, ids: Iterable[int], organisation_id: int, *, unit_ids: Optional[list[int]] = None
+) -> dict[int, str]:
+    """The names of those among these employees that the organisation has,
+    deactivated ones too; with `unit_ids`, only of those in one of these units."""
+    wanted = list(ids)
+    if not wanted or unit_ids == []:
+        return {}
+    stmt = select(Employee.id, Employee.first_name, Employee.last_name).where(
+        Employee.id.in_(wanted), Employee.organisation_id == organisation_id
+    )
+    if unit_ids is not None:
+        stmt = stmt.where(Employee.unit_id.in_(unit_ids))
+    return {row.id: f"{row.first_name} {row.last_name}".strip() for row in db.execute(stmt).all()}
+
+
+def active_platform_admins(db: Session) -> list[Row]:
+    """Where to write to whoever runs the platform, and in which language, as
+    (email, preferred_locale). They can be of any organisation: the caller
+    passes a system session."""
+    stmt = select(Employee.email, Employee.preferred_locale).where(
+        Employee.is_platform_admin.is_(True), Employee.is_active.is_(True)
+    )
+    return list(db.execute(stmt.order_by(Employee.id)).all())
 
 
 def direct_reports(db: Session, manager_id: int, organisation_id: int) -> list[Employee]:

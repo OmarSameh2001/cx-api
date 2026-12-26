@@ -540,7 +540,9 @@ def test_a_unit_reviewers_customer_responses_are_their_units(client, monkeypatch
     assert "unit_id" in " ".join(str(c) for c in seen["conditions"])
     customers_service.list_responses(None, customer_id=5, viewer=viewer.model_copy(update={"is_admin": True}),
                                      limit=10, offset=0)
-    assert not seen.get("conditions")
+    # only the one that leaves out forms that are anonymous now
+    [only] = seen["conditions"]
+    assert "unit_id" not in str(only) and "forms.settings" in str(only)
 
 
 # units:update: moving a unit
@@ -712,6 +714,8 @@ def test_submission_files_follow_the_reviewer_unit_limit(monkeypatch, in_units):
     monkeypatch.setattr(subs_repo, "get_submission", lambda db, id: submission)
     monkeypatch.setattr(form_access, "can_review", lambda actor, f: True)
     monkeypatch.setattr(subs_service, "in_reviewer_units", lambda db, s, p: in_units)
+    # nor does a workflow ask them about it (E3.7)
+    monkeypatch.setattr("modules.workflow_tasks.repository.submission_tasks", lambda db, submission_id, org: [])
     if in_units:
         files_service._ensure_can_view(None, file, reviewer)
     else:

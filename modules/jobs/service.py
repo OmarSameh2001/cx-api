@@ -50,14 +50,20 @@ def purge_old_failures(db: Session) -> int:
 
 
 def run_scheduled_jobs() -> dict:
-    """One scheduler tick. With JOBS_RUNNER=celery, Beat owns the schedule,
-    so the tick does nothing (no job runs twice during a migration)."""
+    """One scheduler tick. With JOBS_RUNNER=celery, Beat owns the schedule, so
+    the tick runs no job (none runs twice during a migration). In both cases it
+    looks whether the deadline job still runs (T3.7.6): a worker that is down
+    can't say so."""
+    # imported here: the registry, and what health reads, import this module
+    from . import health
+
     if RedisEnv.JOBS_RUNNER == "celery":
+        health.watch()
         return {"runner": "celery"}
-    # imported here: the registry imports this module
     from common.worker import inline
 
     tick = inline.run_due_jobs()
+    health.watch()
     return {
         "runner": "inline",
         "ran": [run.__dict__ for run in tick.ran],

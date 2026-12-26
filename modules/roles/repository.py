@@ -25,6 +25,15 @@ def ids_in_organisation(db: Session, role_ids: list[int], organisation_id: int) 
     return set(db.execute(stmt).scalars().all())
 
 
+def names_in_organisation(db: Session, role_ids: Iterable[int], organisation_id: int) -> dict[int, str]:
+    """The names of those among these roles that the organisation has."""
+    wanted = list(role_ids)
+    if not wanted:
+        return {}
+    stmt = select(Role.id, Role.name).where(Role.id.in_(wanted), Role.organisation_id == organisation_id)
+    return {row.id: row.name for row in db.execute(stmt).all()}
+
+
 def get_role_by_name(db: Session, name: str, organisation_id: int) -> Optional[Role]:
     stmt = select(Role).where(Role.name == name, Role.organisation_id == organisation_id)
     return db.execute(stmt).scalar_one_or_none()

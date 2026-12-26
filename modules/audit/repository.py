@@ -1,17 +1,24 @@
 import base64
 import uuid
 from datetime import datetime
-from typing import Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
-from sqlalchemy import and_, delete, func, select, text, tuple_
+from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, or_, select, text, tuple_
 from sqlalchemy.orm import Session
 
 from modules.employees.model import Employee
 from modules.forms.model import Form
 from modules.roles.model import Role
+from modules.submissions.model import Submission
 from modules.units.model import Unit
+from modules.workflow_tasks.model import WorkflowTask
 
 from .model import AuditEvent as AE
+
+# made by who sent a response: on an anonymous one, the actor is that person
+RESPONDENT_ACTIONS = ("submission.edited", "workflow.task_resubmitted")
+# made by whoever had the task, which can be the sender's own (_somebody_elses)
+TASK_ACTIONS = ("workflow.task_claimed", "workflow.task_decided")
 
 
 def encode_cursor(row: AE) -> str:
@@ -30,6 +37,62 @@ def decode_cursor(cursor: str) -> tuple[datetime, int]:
 
 def _escaped(prefix: str) -> str:
     return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _somebody_elses() -> Any:
+    """Not a task the workflow gave to whoever sent the response, as in
+    workflow_tasks.service._is_senders. After retention nobody can tell, so
+    then it is taken for one."""
+    rule = WorkflowTask.trace["kind"].as_string()
+    return and_(
+        WorkflowTask.kind != "revision", rule.is_not(None),
+        or_(rule != "requester", WorkflowTask.trace["reassigned"].as_string().is_not(None)),
+    )
+
+
+def tasks_of_others(db: Session, ids: Iterable[int], *, organisation_id: Optional[int]) -> set[int]:
+    """Which of these workflow tasks weren't the sender's own."""
+    wanted = sorted(ids)
+    if not wanted:
+        return set()
+    stmt = select(WorkflowTask.id).where(WorkflowTask.id.in_(wanted), _somebody_elses())
+    if organisation_id is not None:
+        stmt = stmt.where(WorkflowTask.organisation_id == organisation_id)
+    return set(db.execute(stmt).scalars().all())
+
+
+def _sender_may_be_named() -> Any:
+    """The entry isn't the sender's own, or its response is a named one: the
+    rule of access.anonymous_rows and access.sender_rows, for a filter. One it
+    can't tell stays out."""
+    response = case(
+        (AE.entity_type == "submission", AE.entity_id), else_=AE.data["submission_id"].as_integer()
+    )
+    anonymous = func.coalesce(func.lower(cast(Form.settings["anonymous"].as_string(), String)), "false")
+    named = (
+        select(Submission.id)
+        .join(Form, Form.id == Submission.form_id)
+        .where(
+            Submission.id == response,
+            or_(
+                Submission.user_id.is_not(None), Submission.customer_id.is_not(None),
+                func.coalesce(Submission.respondent_key, "") == "",
+            ),
+            or_(Form.type != "questionnaire", anonymous.not_in(("true", "1"))),
+        )
+        .exists()
+    )
+    anothers = (
+        select(WorkflowTask.id)
+        .where(
+            WorkflowTask.id == cast(AE.data["task_id"].as_string(), BigInteger),
+            WorkflowTask.organisation_id == AE.organisation_id, _somebody_elses(),
+        )
+        .exists()
+    )
+    return or_(
+        AE.action.not_in((*RESPONDENT_ACTIONS, *TASK_ACTIONS)), named, and_(AE.action.in_(TASK_ACTIONS), anothers)
+    )
 
 
 def list_events(
@@ -76,6 +139,9 @@ def list_events(
         stmt = stmt.where(AE.actor_id == actor_id)
     if correlation_id is not None:
         stmt = stmt.where(AE.correlation_id == correlation_id)
+    if actor_id is not None or correlation_id is not None:
+        # both would find what the entry itself doesn't say
+        stmt = stmt.where(_sender_may_be_named())
     if occurred_from is not None:
         stmt = stmt.where(AE.occurred_at >= occurred_from)
     if occurred_to is not None:
@@ -88,6 +154,26 @@ def list_events(
     more = len(rows) > limit
     rows = rows[:limit]
     return rows, encode_cursor(rows[-1]) if more and rows else None
+
+
+def responses(db: Session, ids: Iterable[int], *, organisation_id: Optional[int]) -> list[Row]:
+    """What says whether these responses are anonymous now. Each reads like a
+    Submission and like its Form for that (submissions.service.is_anonymous_row,
+    forms.behaviour.is_anonymous)."""
+    wanted = sorted(ids)
+    if not wanted:
+        return []
+    stmt = (
+        select(
+            Submission.id, Submission.user_id, Submission.customer_id, Submission.contact, Submission.respondent_key,
+            Form.type, Form.settings,
+        )
+        .join(Form, Form.id == Submission.form_id)
+        .where(Submission.id.in_(wanted))
+    )
+    if organisation_id is not None:
+        stmt = stmt.where(Submission.organisation_id == organisation_id, Form.organisation_id == organisation_id)
+    return list(db.execute(stmt).all())
 
 
 def names(

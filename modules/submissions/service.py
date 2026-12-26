@@ -1446,6 +1446,19 @@ def is_anonymous_row(submission: Submission) -> bool:
         and bool(submission.respondent_key)
 
 
+def is_anonymous_now(submission: Submission) -> bool:
+    """Who sent it must not be told: answered anonymously, or its form was
+    made anonymous since."""
+    return is_anonymous_row(submission) or (submission.form is not None and behaviour.is_anonymous(submission.form))
+
+
+def _hide_sender(read: SubmissionRead, submission: Submission, *, owner: bool) -> None:
+    """Says whether it's anonymous, and then names nobody but to the sender."""
+    read.anonymous = is_anonymous_now(submission)
+    if read.anonymous and not owner:
+        read.user_id = read.customer_id = read.submitter_name = None
+
+
 def submitter_name(submission: Submission) -> Optional[str]:
     return _submitter_name(submission)
 
@@ -1484,7 +1497,7 @@ def serialize_read(submission: Submission, *, principal: Principal) -> Submissio
     named = subjects.names(submission)
     read.subject_employee_name = named["subject_employee_name"]
     read.subject_unit_name = named["subject_unit_name"]
-    read.anonymous = is_anonymous_row(submission)
+    _hide_sender(read, submission, owner=owner)
     read.scored = has_score(submission)
     if is_reviewer:
         read.review = review_view(submission)
@@ -1742,7 +1755,7 @@ def serialize_detail(
     named = subjects.names(submission)
     base.subject_employee_name = named["subject_employee_name"]
     base.subject_unit_name = named["subject_unit_name"]
-    base.anonymous = is_anonymous_row(submission)
+    _hide_sender(base, submission, owner=owner)
     base.scored = has_score(submission)
     if not revealed:
         base.score = None
@@ -1753,7 +1766,7 @@ def serialize_detail(
         can_review=is_reviewer,
         duration_seconds=results_service.duration_of(submission),
         # personal details: for the form's reviewers only
-        contact=submission.contact if is_reviewer else None,
+        contact=submission.contact if is_reviewer and not base.anonymous else None,
         hidden_fields=submission.hidden_fields if is_reviewer else None,
         answers=answers,
         scores=scores_view(submission, reviewer=is_reviewer) if revealed else None,
@@ -1845,7 +1858,7 @@ def apply_edit(
     changed = before is None or abs(before - result.total) > 1e-9
     # the one changing an anonymous response is its respondent: who and from
     # where stay out of the log, which the form's reviewers can read
-    anonymous = is_anonymous_row(submission) or behaviour.is_anonymous(submission.form)
+    anonymous = is_anonymous_now(submission)
     hidden = {"actor_id": None, "ip": None} if anonymous else {}
     audit.record(
         db, "submission.edited", entity_type="submission", entity_id=submission.id,

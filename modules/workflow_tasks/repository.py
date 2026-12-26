@@ -49,6 +49,13 @@ def cancel_unfinished(db: Session, instance_id: int, organisation_id: int) -> No
     )
 
 
+def _timer_due(now: datetime) -> tuple[Any, ...]:
+    return (
+        WorkflowTask.status == "open", WorkflowTask.timer_at <= now,
+        WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
+    )
+
+
 def due_timers(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
     """The deadline job's queue: the instances with a reminder or a deadline
     that has come, as (instance id, organisation id), longest due first. Over
@@ -56,15 +63,23 @@ def due_timers(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int
     stmt = (
         select(WorkflowTask.instance_id, WorkflowTask.organisation_id)
         .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
-        .where(
-            WorkflowTask.status == "open", WorkflowTask.timer_at <= now,
-            WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
-        )
+        .where(*_timer_due(now))
         .group_by(WorkflowTask.instance_id, WorkflowTask.organisation_id)
         .order_by(func.min(WorkflowTask.timer_at), WorkflowTask.instance_id)
         .limit(limit)
     )
     return [(row.instance_id, row.organisation_id) for row in db.execute(stmt)]
+
+
+def due_timers_depth(db: Session, *, now: datetime) -> tuple[int, Optional[datetime]]:
+    """How many instances that queue holds, and since when its first timer is
+    due. Over every organisation, as due_timers."""
+    stmt = (
+        select(func.count(WorkflowTask.instance_id.distinct()), func.min(WorkflowTask.timer_at))
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .where(*_timer_due(now))
+    )
+    return tuple(db.execute(stmt).one())
 
 
 def postpone_timers(db: Session, instance_id: int, organisation_id: int, *, now: datetime, until: datetime) -> None:
@@ -112,6 +127,24 @@ def instance_tasks(db: Session, instance_id: int, organisation_id: int) -> list[
         .order_by(WorkflowTask.round, WorkflowTask.position)
     )
     return list(db.scalars(stmt))
+
+
+def submission_tasks(
+    db: Session, submission_id: int, organisation_id: int
+) -> list[tuple[WorkflowTask, WorkflowInstance]]:
+    """Everything workflows asked anyone about a response, each with its
+    instance. All three must be the organisation's."""
+    stmt = (
+        select(WorkflowTask, WorkflowInstance)
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .join(Submission, Submission.id == WorkflowInstance.submission_id)
+        .where(
+            Submission.id == submission_id, Submission.organisation_id == organisation_id,
+            WorkflowInstance.organisation_id == organisation_id, WorkflowTask.organisation_id == organisation_id,
+        )
+        .order_by(WorkflowTask.id)
+    )
+    return [(task, instance) for task, instance in db.execute(stmt).all()]
 
 
 def _open_for(employee: EmployeePrincipal) -> Any:

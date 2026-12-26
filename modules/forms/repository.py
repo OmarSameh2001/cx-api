@@ -1,4 +1,4 @@
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from sqlalchemy import Row, delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -360,11 +360,23 @@ def published_snapshots(db: Session, form_ids: list[int], organisation_id: int) 
     if not form_ids:
         return {}
     stmt = (
-        select(Form.id, Form.type, Form.is_active, Form.submitter_type, Form.settings, FormVersion.snapshot)
+        select(
+            Form.id, Form.name, Form.type, Form.is_active, Form.submitter_type, Form.settings, FormVersion.snapshot
+        )
         .join(FormVersion, FormVersion.id == Form.current_version_id)
         .where(Form.id.in_(form_ids), Form.organisation_id == organisation_id, Form.is_archived.is_(False))
     )
     return {row.id: row for row in db.execute(stmt).all()}
+
+
+def names_in_organisation(db: Session, form_ids: Iterable[int], organisation_id: int) -> dict[int, str]:
+    """The names of those among these forms that the organisation has,
+    published or not."""
+    wanted = list(form_ids)
+    if not wanted:
+        return {}
+    stmt = select(Form.id, Form.name).where(Form.id.in_(wanted), Form.organisation_id == organisation_id)
+    return {row.id: row.name for row in db.execute(stmt).all()}
 
 
 def set_version_snapshot(db: Session, version: FormVersion, snapshot: dict) -> None:

@@ -566,6 +566,82 @@ def test_a_trigger_cannot_read_what_comes_after_it(path):
                           ("rule_too_early", "start", None, "config.fields.days")]
 
 
+# --- what the editor saves before everything is chosen (cx-front, field-mapping.ts) ---
+
+NOTHING = None  # "none": no source chosen
+DAYS = [{"working_days_between": [None, {"var": "q.end_date"}]}, {"days_between": [{"var": "q.start_date"}, None]},
+        {"working_days_between": [None, None]}, {"+": [1, {"days_between": [None, None]}]}]
+
+
+def test_a_field_without_a_source_is_named_not_refused_on_save():
+    doc = leave_workflow()
+    config_of(doc, "start")["fields"] = {"days": 3, "why": NOTHING}
+    config_of(doc, "tell")["params"]["extra"] = NOTHING
+    config_of(doc, "next")["inputs"] = {"days": NOTHING}
+    assert WorkflowDocument.model_validate(doc)  # what a save checks
+    assert found(doc) == [
+        ("value_missing", "start", None, "config.fields.why"), ("value_missing", "tell", None, "config.params.extra"),
+        ("value_missing", "next", None, "config.inputs.days"),
+    ]
+    # one the message needs is asked for once
+    config_of(doc, "tell")["params"].update(extra="x", title=NOTHING)
+    config_of(doc, "next")["inputs"] = {}
+    config_of(doc, "start")["fields"].pop("why")
+    assert found(doc) == [("placeholder_missing", "tell", None, "config.params.title")]
+
+
+@pytest.mark.parametrize("rule", DAYS)
+def test_days_between_dates_that_are_not_chosen(rule):
+    doc = leave_workflow()
+    config_of(doc, "start")["fields"] = {"days": rule}
+    config_of(doc, "tell")["params"]["title"] = rule
+    config_of(doc, "next")["inputs"] = {"days": rule}
+    assert WorkflowDocument.model_validate(doc)
+    assert found(doc) == [("dates_missing", "start", None, "config.fields.days"),
+                          ("dates_missing", "tell", None, "config.params.title"),
+                          ("dates_missing", "next", None, "config.inputs.days")]
+
+
+@pytest.mark.parametrize("path, code", [
+    ("requester.unit", "rule_unit_missing"), ("subject.unit", "rule_unit_missing"), ("unit.id", "rule_unit_missing"),
+    ("requester.role", "rule_role_missing"),
+])
+@pytest.mark.parametrize("nobody", [0, None])
+def test_a_rule_that_compares_with_no_unit_or_role(path, code, nobody):
+    doc = leave_workflow()
+    branch = config_of(doc, "long")["branches"][0]
+    for rule in ({"==": [{"var": path}, nobody]}, {"and": [{"or": [{"!=": [nobody, {"var": path}]}]}]}):
+        branch["when"] = rule
+        assert found(doc) == [(code, "long", None, "config.branches.0.when")]
+    config_of(doc, "start")["filter"] = {"==": [{"var": path}, nobody]}
+    assert (code, "start", None, "config.filter") in found(doc)
+    # asking whether there is one is a rule like any other
+    config_of(doc, "start")["filter"] = None
+    for rule in ({"empty": {"var": path}}, {"not": {"empty": {"var": path}}}, {"==": [{"var": "fields.days"}, 0]}):
+        branch["when"] = rule
+        assert found(doc) == []
+
+
+@pytest.mark.parametrize("path, kind, mine, theirs", [
+    ("requester.unit", "unit", 2, 12), ("subject.unit", "unit", 2, 12), ("unit.id", "unit", 2, 12),
+    ("requester.role", "role", 1, 11),
+])
+def test_a_unit_or_role_only_a_rule_names_must_exist_too(path, kind, mine, theirs):
+    doc = leave_workflow()
+    branch = config_of(doc, "long")["branches"][0]
+    branch["when"] = {"==": [{"var": path}, mine]}
+    assert found(doc) == []
+    # another organisation's reads as one that doesn't exist, and is named once
+    for id in (theirs, 999):
+        branch["when"] = {"or": [{"==": [{"var": path}, id]}, {"in": [{"var": path}, [mine, id]]}]}
+        [issue] = run(doc)
+        assert (issue.code, issue.field) == (f"workflow_checks.{kind}_not_found", "config.branches.0.when")
+        assert issue.params == {"id": id}
+    # a number that isn't compared isn't an id
+    branch["when"] = {"==": [{"if": [{"empty": {"var": path}}, 999, 998]}, {"var": "fields.days"}]}
+    assert found(doc) == []
+
+
 # --- the rest ---
 
 
@@ -576,7 +652,7 @@ def test_every_code_has_a_message_and_a_test():
     }
     names = {c.removeprefix("workflow_checks.") for c in i18n.codes() if c.startswith("workflow_checks.")}
     # built from the kind of reference, the rest are written out
-    built = {f"{kind}_not_found" for kind in ("form", *ROWS)}
+    built = {f"{kind}_not_found" for kind in ("form", *ROWS)} | {"rule_unit_missing", "rule_role_missing"}
     assert names - built <= written
     tests = pathlib.Path(__file__).read_text(encoding="utf-8")
     assert [n for n in names if f'"{n}"' not in tests] == []

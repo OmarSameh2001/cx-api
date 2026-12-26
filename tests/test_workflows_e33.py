@@ -12,6 +12,7 @@ from sqlalchemy import inspect
 from sqlalchemy.dialects import postgresql
 
 from modules.audit.model import AuditEvent
+from modules.employees import repository as employees_repo
 from modules.events.model import OutboxEvent
 from modules.roles.permissions import DEFAULT_ROLES, PermissionKey
 from modules.workflows import checks, repository, service
@@ -90,6 +91,11 @@ def store(monkeypatch):
     for name in ("lock_workflow", "get_workflow", "list_workflows", "add_workflow", "add_version", "list_versions",
                  "get_version"):
         monkeypatch.setattr(repository, name, getattr(store, name))
+    # who published a version (E3.7)
+    people = {(MINE, 1): "Ada Admin"}
+    monkeypatch.setattr(employees_repo, "names_in_organisation", lambda db, ids, organisation_id: {
+        i: people[organisation_id, i] for i in ids if (organisation_id, i) in people
+    })
     return store
 
 
@@ -134,7 +140,9 @@ ROUTES = [
     ("GET", "/workflows", "read", None),
     ("POST", "/workflows", "update", {"name": "Leave"}),
     ("GET", "/workflows/node-types", "read", None),
+    ("GET", "/workflows/form-fields/7", "read", None),
     ("GET", "/workflows/1", "read", None),
+    ("GET", "/workflows/1/references", "read", None),
     ("PATCH", "/workflows/1", "update", {"name": "Taken"}),
     ("POST", "/workflows/1/check", "read", None),
     ("POST", "/workflows/1/publish", "publish", None),
@@ -148,7 +156,8 @@ def test_these_are_all_the_routes():
     import main
 
     paths = {(m, r.path) for r in main.app.routes if r.path.startswith("/workflows") for m in r.methods}
-    assert paths == {(m, p.replace("/1/versions/1", "/{workflow_id}/versions/{number}").replace("/1", "/{workflow_id}"))
+    assert paths == {(m, p.replace("/1/versions/1", "/{workflow_id}/versions/{number}").replace("/1", "/{workflow_id}")
+                      .replace("/7", "/{form_id}"))
                      for m, p, _, _ in ROUTES}
 
 
@@ -513,6 +522,7 @@ class Recorder:
     lambda db: repository.get_version(db, 1, 1, MINE),
     lambda db: repository.live_versions(db, MINE),
     lambda db: repository.live_ids(db, [1, 2], MINE),
+    lambda db: repository.names_in_organisation(db, [1, 2], MINE),
 ])
 def test_every_query_is_for_one_organisation(call):
     db = Recorder()

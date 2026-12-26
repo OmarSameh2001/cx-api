@@ -287,9 +287,9 @@ def _changes(raw: Optional[dict[str, Any]]) -> list[Change]:
     return out
 
 
-def _refs_wanted(rows: list[AuditEvent], actor_hidden: frozenset[str] = frozenset()) -> dict[str, set[int]]:
-    """Ids the page mentions, by kind, so their names can be shown. The
-    actors of `actor_hidden` actions are not."""
+def _refs_wanted(rows: list[AuditEvent], by_sender: frozenset[int] = frozenset()) -> dict[str, set[int]]:
+    """Ids the page mentions, by kind, so their names can be shown. Who made
+    the entries `by_sender` is not among them."""
     wanted: dict[str, set[int]] = {"employee": set(), "role": set(), "unit": set(), "form": set()}
 
     def add(kind: Optional[str], value: Any) -> None:
@@ -299,7 +299,7 @@ def _refs_wanted(rows: list[AuditEvent], actor_hidden: frozenset[str] = frozense
                     wanted[kind].add(v)
 
     for row in rows:
-        if row.action not in actor_hidden:
+        if row.id not in by_sender:
             add("employee", row.actor_id)
         add(row.entity_type, row.entity_id)
         refs = REFS.get(row.entity_type or "", {})
@@ -329,25 +329,34 @@ REFS: dict[str, dict[str, str]] = {
 def query(db: Session, *, organisation_id: Optional[int], payload: AuditQuery) -> AuditPage:
     """One organisation's log, or with organisation_id None the platform's
     (entries without an organisation: platform actions, sign-ins to unknown
-    accounts). The route decides which the caller may read."""
+    accounts). The route decides which the caller may read. Who sent a response
+    that is anonymous now isn't told here either."""
+    from . import access
+
     try:
         rows, next_cursor = _list(db, organisation_id, payload)
     except ValueError as exc:  # a cursor that isn't one of ours
         raise AppError(422, "audit.invalid_cursor") from exc
-    return _page(db, organisation_id, rows, next_cursor)
+    return _page(db, organisation_id, rows, next_cursor, access.anonymous_rows(db, rows, organisation_id))
 
 
 def _page(
     db: Session, organisation_id: Optional[int], rows: list[AuditEvent], next_cursor: Optional[str],
-    actor_hidden: frozenset[str] = frozenset(),
+    anonymous: frozenset[int] = frozenset(),
 ) -> AuditPage:
-    names = repository.names(db, organisation_id=organisation_id, wanted=_refs_wanted(rows, actor_hidden))
+    """`anonymous`: the ids of the entries about a response that is anonymous now."""
+    from .access import ANONYMOUS_RUN_DATA, sender_rows
+
+    by_sender = sender_rows(db, rows, anonymous, organisation_id)
+    names = repository.names(db, organisation_id=organisation_id, wanted=_refs_wanted(rows, by_sender))
     items = [_read(r) for r in rows]
     for item in items:
-        if item.action in actor_hidden:
+        if item.id in by_sender:
             item.actor_id = None
             item.ip = None
             item.correlation_id = None
+        if item.id in anonymous and item.entity_type == "workflow_instance":
+            item.data = {k: v for k, v in (item.data or {}).items() if k in ANONYMOUS_RUN_DATA} or None
     return AuditPage(
         items=items,
         next_cursor=next_cursor,
@@ -378,7 +387,8 @@ def record_history(
         )
     except ValueError as exc:
         raise AppError(422, "audit.invalid_cursor") from exc
-    page = _page(db, organisation_id, rows, next_cursor, allowed.actor_hidden_actions)
+    anonymous = frozenset(r.id for r in rows) if allowed.anonymous else frozenset()
+    page = _page(db, organisation_id, rows, next_cursor, anonymous)
     for item in page.items:
         if item.action in allowed.masked_actions:
             item.changes = [Change(field=c.field, kind="hidden") for c in item.changes]

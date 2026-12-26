@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -40,6 +40,7 @@ def list_files(
     owner_employee_id: Optional[int],
     limit: int,
     offset: int,
+    file_ids: Optional[Iterable[int]] = None,
 ) -> tuple[list[StoredFile], int]:
     stmt = select(StoredFile).where(
         StoredFile.organisation_id == organisation_id, StoredFile.status == "ready"
@@ -52,6 +53,8 @@ def list_files(
         stmt = stmt.where(StoredFile.attached_id == attached_id)
     if owner_employee_id is not None:
         stmt = stmt.where(StoredFile.owner_employee_id == owner_employee_id)
+    if file_ids is not None:  # none of them: nothing
+        stmt = stmt.where(StoredFile.id.in_(list(file_ids)))
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = db.execute(stmt.order_by(StoredFile.id.desc()).limit(limit).offset(offset)).scalars().all()
     return list(rows), total

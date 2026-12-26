@@ -80,9 +80,9 @@ def office(world, monkeypatch):
     person(world, 8, role=HR, unit=50)
     with world.engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE forms (id INTEGER, name TEXT, type TEXT, settings TEXT)")
-        connection.exec_driver_sql("CREATE TABLE submissions (id INTEGER, form_id INTEGER)")
+        connection.exec_driver_sql("CREATE TABLE submissions (id INTEGER, form_id INTEGER, organisation_id INTEGER)")
         connection.exec_driver_sql("INSERT INTO forms VALUES (7, 'Leave', 'questionnaire', '{}')")
-        connection.exec_driver_sql("INSERT INTO submissions VALUES (500, 7), (501, 7)")
+        connection.exec_driver_sql("INSERT INTO submissions VALUES (500, 7, 10), (501, 7, 10)")
     monkeypatch.setattr(
         employees_repo, "get_employees_in_organisation",
         lambda db, ids, organisation_id: [
@@ -464,6 +464,29 @@ def test_the_task_shows_the_response_and_why_it_is_theirs(office):
     assert why["conditions"][0]["when"] == {">": [{"var": "fields.days"}, 3]}
 
 
+@pytest.mark.parametrize("step, expected", [
+    (approval(on_reject="return"), True), (approval(on_reject="route"), False), (approval(), False),
+    # not a setting of a task: a document can't hold it, and it would mean nothing
+    (node("ask", "task", assignees=[{"kind": "manager"}]), False),
+])
+def test_a_task_says_whether_a_rejection_goes_back_to_the_sender(office, step, expected):
+    if step["type"] == "task":
+        doc = document(step, node("ok", "end"), links=[("t", "next", "ask"), ("ask", "next", "ok")])
+    else:
+        doc = asks(step)
+    [task] = start(office, doc)
+    read = call(office, 3, "GET", f"/{task.id}").json()
+    assert (read["kind"], read["returns_on_reject"]) == (step["type"], expected)
+    # nothing else of the step's settings
+    assert not {"config", "on_reject", "approvers", "assignees"} & set(read)
+
+
+def test_a_returned_response_does_not_itself_return(office):
+    task = returned(office)
+    read = call(office, 2, "GET", f"/{task.id}").json()
+    assert (read["kind"], read["returns_on_reject"]) == ("revision", False)
+
+
 def test_who_looks_after_workflows_sees_the_task_but_not_the_words(office):
     [task] = start(office, asks(approval()))
     decide(office, 3, task.id, R, comment=WORDS)
@@ -648,9 +671,9 @@ def test_the_log_hides_who_resubmitted_an_anonymous_response(office):
     task = returned(office)
     call(office, 2, "POST", f"/{task.id}/resubmit", {"answers": {"1": "2"}, "decision_key": KEY})
     me = EmployeePrincipal(id=8, jti="", organisation_id=ORG, permissions=["workflows:read"])
-    for hidden in (frozenset(), frozenset({"workflow.task_resubmitted"})):
+    for anonymous in (False, True):
         with database.SessionLocal() as db:
-            assert access.check(db, me, "workflow_instance", 1).actor_hidden_actions == hidden
+            assert access.check(db, me, "workflow_instance", 1).anonymous is anonymous
         make_anonymous(office)
 
 
