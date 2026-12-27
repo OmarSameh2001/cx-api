@@ -1,12 +1,13 @@
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import Text, and_, case, cast, delete, distinct, extract, func, literal_column, or_, select, true
+from sqlalchemy import Text, and_, case, cast, delete, distinct, extract, func, literal_column, not_, or_, select, true
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from modules.employees.model import Employee
 from modules.submissions.answer_rules import MAX_NUMBER
 from modules.submissions.model import Submission
+from modules.submissions.repository import sender_may_be_told
 from modules.units.model import Unit
 
 from .model import SubmissionValue as SV
@@ -77,7 +78,6 @@ _COLUMNS = {
     "section_id": SV.section_id,
     "form_id": SV.form_id,
     "form_version_id": SV.form_version_id,
-    "unit_id": SV.unit_id,
     "subject_employee_id": SV.subject_employee_id,
 }
 
@@ -148,9 +148,35 @@ def _counted_unit():
     return func.coalesce(Submission.subject_unit_id, of_rows, own)
 
 
+# for the dashboards (E3.8), which count the same way
+person = _person
+
+
+def _hides_sender():
+    """Who sent a submission may not be told (submissions.service.
+    is_anonymous_now), or retention has anonymised it, which also clears the
+    key that says it was answered anonymously."""
+    nobody_kept = and_(
+        Submission.user_id.is_(None), Submission.customer_id.is_(None),
+        # no contact may be stored as a JSON null
+        func.coalesce(func.json_typeof(Submission.contact), "null") == "null",
+        func.coalesce(Submission.respondent_key, "") != "",
+    )
+    return or_(nobody_kept, Submission.anonymised_at.is_not(None), not_(sender_may_be_told()))
+
+
+def shown_unit():
+    """The unit a submission may be said to be from: what anyone sees, groups
+    by or filters on. The counted unit, but when its sender may not be told
+    only the unit it is about: their own would help to tell who they are. A
+    reviewer's limit goes by the counted unit all the same."""
+    return case((_hides_sender(), Submission.subject_unit_id), else_=_counted_unit())
+
+
 def submission_conditions(
     *,
     unit_ids: Optional[Sequence[int]] = None,
+    asked_unit_ids: Optional[Sequence[int]] = None,
     subject_employee_ids: Optional[Sequence[int]] = None,
     statuses: Optional[Sequence[str]] = None,
     min_score: Optional[float] = None,
@@ -162,10 +188,16 @@ def submission_conditions(
 ) -> list[Any]:
     """Filters as conditions on Submission. Scoping to an organisation is the
     caller's: these never widen a query. An unfinished attempt's date is
-    when it started."""
+    when it started.
+
+    `unit_ids`: the units the caller may see. `asked_unit_ids`: the ones they
+    chose to look at. Two conditions, never one set: a filter that found an
+    anonymous submission by its sender's unit would tell that unit."""
     out: list[Any] = []
     if unit_ids is not None:
         out.append(_counted_unit().in_(list(unit_ids)))
+    if asked_unit_ids is not None:
+        out.append(shown_unit().in_(list(asked_unit_ids)))
     if subject_employee_ids:
         out.append(Submission.subject_employee_id.in_(list(subject_employee_ids)))
     if statuses:
@@ -256,10 +288,10 @@ def overview(
 def subjects_of_form(
     db: Session, *, organisation_id: int, form_id: int, conditions: Sequence[Any]
 ) -> tuple[set[int], list[tuple[int, str]]]:
-    """(the units a form's responses count under, the employees they are
-    about as (id, name))."""
+    """(the units a form's responses may be said to be from, the employees
+    they are about as (id, name))."""
     scope = [*_of_form(organisation_id, form_id), Submission.status.in_(FINISHED), *conditions]
-    unit = _counted_unit().label("unit_id")
+    unit = shown_unit().label("unit_id")
     rows = db.execute(select(unit).select_from(Submission).where(*scope).distinct()).all()
     units = {r[0] for r in rows if r[0] is not None}
     people = db.execute(
@@ -305,6 +337,19 @@ def submissions_after(
     ).scalars().all())
 
 
+def _asked_units(organisation_id: int, unit_ids: Sequence[int]):
+    """An answer row's unit is one of these, as submission_conditions'
+    `asked_unit_ids`: the unit its row has, or for a hidden sender only the
+    one the submission is about."""
+    unit = case((_hides_sender(), Submission.subject_unit_id), else_=SV.unit_id)
+    return (
+        select(Submission.id)
+        .where(Submission.id == SV.submission_id, Submission.organisation_id == organisation_id,
+               unit.in_(list(unit_ids)))
+        .correlate(SV).exists()
+    )
+
+
 def _value_conditions(
     *,
     organisation_id: int,
@@ -312,6 +357,7 @@ def _value_conditions(
     form_version_ids: Optional[Sequence[int]] = None,
     question_keys: Optional[Sequence[str]] = None,
     unit_ids: Optional[Sequence[int]] = None,
+    asked_unit_ids: Optional[Sequence[int]] = None,
     subject_employee_ids: Optional[Sequence[int]] = None,
     submitted_from: Optional[datetime] = None,
     submitted_to: Optional[datetime] = None,
@@ -330,6 +376,8 @@ def _value_conditions(
         out.append(SV.question_key.in_(question_keys))
     if unit_ids is not None:
         out.append(SV.unit_id.in_(unit_ids))
+    if asked_unit_ids is not None:
+        out.append(_asked_units(organisation_id, asked_unit_ids))
     if subject_employee_ids:
         out.append(SV.subject_employee_id.in_(subject_employee_ids))
     if submitted_from is not None:
@@ -389,8 +437,8 @@ def aggregate(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Rows of {group column: value, measure: value}, ordered by the group
     columns, and whether there were more than `limit`. The organisation is
-    always applied; `unit_ids` (when given) restricts to those units, so
-    answers without a unit are left out."""
+    always applied; `unit_ids` and `asked_unit_ids` (when given) restrict to
+    those units, so answers without a unit are left out."""
     groups = []
     stmt = select().select_from(SV)
     for name in group_by:
@@ -402,6 +450,15 @@ def aggregate(
             # the unit inline (it is one of TIME_BUCKETS): as a bound parameter the
             # select and the GROUP BY would get different ones, which Postgres refuses
             groups.append(func.date_trunc(literal_column(f"'{name}'"), SV.submitted_at).label("period"))
+        elif name == "unit_id":
+            # from a subquery, so that what is grouped by is plain columns
+            sender = (
+                select(Submission.id, Submission.subject_unit_id, _hides_sender().label("hidden"))
+                .where(Submission.organisation_id == organisation_id)
+                .subquery("sender")
+            )
+            stmt = stmt.join(sender, sender.c.id == SV.submission_id)
+            groups.append(case((sender.c.hidden, sender.c.subject_unit_id), else_=SV.unit_id).label("unit_id"))
         else:
             groups.append(_COLUMNS[name].label(name))
     stmt = stmt.add_columns(*groups, *(_MEASURES[m]().label(m) for m in measures))

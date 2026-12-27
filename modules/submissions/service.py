@@ -1402,7 +1402,9 @@ def list_submissions(
     if filters is not None and isinstance(principal, EmployeePrincipal):
         if not reviewing:
             filters = filters.model_copy(update={"min_score": None, "max_score": None})
-        units = results_service.wanted_units(db, organisation_id=principal.organisation_id, filters=filters)
+        asked = results_service.wanted_units(db, organisation_id=principal.organisation_id, filters=filters)
+        # beside a reviewer's own limit, which is added below
+        units = results_service.Units(None, asked)
         conditions = results_repository.submission_conditions(
             **{**results_service.submission_args(filters, units), "statuses": None},
         )

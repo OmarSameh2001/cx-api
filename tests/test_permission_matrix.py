@@ -54,6 +54,12 @@ EXCEPTIONS = {
         ("PATCH", "/data-tables/{table_id}/rows/{row_id}"), ("DELETE", "/data-tables/{table_id}/rows/{row_id}"),
     )},
     ("POST", "/data-tables"): "data_tables:update",
+    # dashboards (E3.8): making one is editing, and a chart's query only reads.
+    # Whoever saved a query may delete it with update (checked in the service)
+    ("POST", "/dashboards"): "dashboards:update",
+    ("POST", "/dashboards/query"): "dashboards:read",
+    ("POST", "/dashboards/queries"): "dashboards:update",
+    ("DELETE", "/dashboards/queries/{query_id}"): ("dashboards:update", "dashboards:delete"),
     # adding or removing a role's permissions edits the role
     ("POST", "/roles/{role_id}/permissions"): "roles:update",
     ("DELETE", "/roles/{role_id}/permissions/{permission_id}"): "roles:update",

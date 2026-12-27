@@ -11,10 +11,15 @@ Who sees what (I10):
 - employees who review submissions (submissions:read): the results of
   their own units, i.e. their unit and every unit under it, from the token;
 - anyone else: nothing (403).
+
+Whose results those are goes by the unit a response counts under. The units
+anyone can see, group by or filter on are another matter: for a response whose
+sender may not be told (anonymous, or anonymised by retention), only the unit
+it is about (repository.shown_unit).
 """
 
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy.orm import Session
 
@@ -194,8 +199,23 @@ def wanted_units(db: Session, *, organisation_id: int, filters: ResultsFilters) 
     return units
 
 
-def _scope(
-    db: Session, *, employee: EmployeePrincipal, form_id: Optional[int], filters: ResultsFilters
+class Units(NamedTuple):
+    """The units a caller's results are limited to, and the ones their filters
+    ask for (None: all). Kept apart: the limit goes by the unit a response
+    counts under, the filters by the one that may be shown."""
+    limit: Optional[set[int]]
+    asked: Optional[set[int]] = None
+
+    @property
+    def none(self) -> bool:
+        """No response can be in both."""
+        if self.limit is None:
+            return self.asked is not None and not self.asked
+        return not (self.limit if self.asked is None else self.limit & self.asked)
+
+
+def scope_of(
+    db: Session, *, employee: EmployeePrincipal, form_id: Optional[int]
 ) -> tuple[Optional[Any], Optional[set[int]], str]:
     """The form asked about, the units the caller's results are limited to
     (None: no limit) and what they cover. Raises unless the caller may see
@@ -210,11 +230,17 @@ def _scope(
     if not whole_organisation and not form_access.can_review_all(employee):
         raise AppError(403, "results.view_denied")
 
-    units = wanted_units(db, organisation_id=employee.organisation_id, filters=filters)
-    if not whole_organisation:
-        allowed = _visible_units(employee)
-        units = allowed if units is None else units & allowed
-    return form, units, "organisation" if whole_organisation else "units"
+    if whole_organisation:
+        return form, None, "organisation"
+    return form, _visible_units(employee), "units"
+
+
+def _scope(
+    db: Session, *, employee: EmployeePrincipal, form_id: Optional[int], filters: ResultsFilters
+) -> tuple[Optional[Any], Units, str]:
+    """scope_of, with the units the filters ask for."""
+    form, limit, scope = scope_of(db, employee=employee, form_id=form_id)
+    return form, Units(limit, wanted_units(db, organisation_id=employee.organisation_id, filters=filters)), scope
 
 
 def policy_of(form) -> str:
@@ -225,12 +251,13 @@ def policy_of(form) -> str:
     return settings_of(form).attempt_policy if form is not None else "all"
 
 
-def _filter_args(filters: ResultsFilters, units: Optional[set[int]], form=None) -> dict[str, Any]:
+def _filter_args(filters: ResultsFilters, units: Units, form=None) -> dict[str, Any]:
     return {
         "attempt_policy": policy_of(form),
         "form_version_ids": filters.form_version_ids,
         "question_keys": filters.question_keys,
-        "unit_ids": sorted(units) if units is not None else None,
+        "unit_ids": sorted(units.limit) if units.limit is not None else None,
+        "asked_unit_ids": sorted(units.asked) if units.asked is not None else None,
         "subject_employee_ids": filters.subject_employee_ids,
         "submitted_from": filters.submitted_from,
         "submitted_to": filters.submitted_to,
@@ -240,7 +267,7 @@ def _filter_args(filters: ResultsFilters, units: Optional[set[int]], form=None) 
     }
 
 
-def submission_args(filters: ResultsFilters, units: Optional[set[int]], form=None) -> dict[str, Any]:
+def submission_args(filters: ResultsFilters, units: Units, form=None) -> dict[str, Any]:
     """The filters that apply to whole submissions (repository.submission_conditions)."""
     args = _filter_args(filters, units, form)
     args.pop("question_keys")
@@ -249,7 +276,7 @@ def submission_args(filters: ResultsFilters, units: Optional[set[int]], form=Non
 
 def query(db: Session, *, employee: EmployeePrincipal, payload: ResultsQuery) -> ResultsResponse:
     form, units, scope = _scope(db, employee=employee, form_id=payload.form_id, filters=payload.filters)
-    if units is not None and not units:
+    if units.none:
         return ResultsResponse(rows=[], truncated=False, scope=scope)
 
     rows, truncated = repository.aggregate(
@@ -434,7 +461,7 @@ def summary(db: Session, *, employee: EmployeePrincipal, payload: SummaryQuery, 
     view = published(form) or form
     # as respondents meet them: section by section
     fields = [f for f in logic.ordered_fields(view) if f.type not in DISPLAY_TYPES]
-    if units is not None and not units:
+    if units.none:
         totals, counts, grid, samples, rankings = {}, {}, {}, {}, {}
     else:
         args = {
@@ -522,7 +549,7 @@ def overview(db: Session, *, employee: EmployeePrincipal, payload: OverviewQuery
     """How many responses a form got, how many attempts finished, their
     average score and time, and NPS, CSAT and CES from its tagged questions."""
     form, units, scope = _scope(db, employee=employee, form_id=payload.form_id, filters=payload.filters)
-    if units is not None and not units:
+    if units.none:
         row: dict[str, Any] = {}
     else:
         row = repository.overview(
@@ -572,7 +599,7 @@ def _position(field, value: Any, *, reverse: bool) -> Optional[float]:
     return 1 - position if reverse else position
 
 
-def metrics(db: Session, *, form, filters: ResultsFilters, units: Optional[set[int]]) -> Metrics:
+def metrics(db: Session, *, form, filters: ResultsFilters, units: Units) -> Metrics:
     from modules.forms.model import VersionField
 
     newest: dict[str, VersionField] = {}
@@ -591,7 +618,7 @@ def metrics(db: Session, *, form, filters: ResultsFilters, units: Optional[set[i
     if filters.question_keys is not None:
         keys = [k for k in keys if k in set(filters.question_keys)]
     counts: list[dict[str, Any]] = []
-    if keys and (units is None or units):
+    if keys and not units.none:
         counts, _ = repository.aggregate(
             db, organisation_id=form.organisation_id, form_id=form.id,
             group_by=["question_key", "form_version_id", "value"], measures=["count"], limit=5000,
@@ -649,7 +676,7 @@ def metrics(db: Session, *, form, filters: ResultsFilters, units: Optional[set[i
 
 
 def filter_options(db: Session, *, employee: EmployeePrincipal, form_id: int) -> FilterOptions:
-    form, units, _ = _scope(db, employee=employee, form_id=form_id, filters=ResultsFilters())
+    form, units, _ = scope_of(db, employee=employee, form_id=form_id)
     if units is not None and not units:
         return FilterOptions(units=[], branches=[], employees=[])
     used, people = repository.subjects_of_form(
@@ -696,7 +723,7 @@ def export(
         organisation_id=employee.organisation_id, form_id=form.id,
         conditions=repository.submission_conditions(**submission_args(filters, units, form)),
     )
-    nobody = units is not None and not units
+    nobody = units.none
     total = 0 if nobody else repository.count_submissions(db, **args)
     if total > EXPORT_MAX_ROWS:
         raise AppError(422, "results.export_too_many", max=EXPORT_MAX_ROWS, total=total)

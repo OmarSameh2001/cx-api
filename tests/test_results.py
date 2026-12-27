@@ -362,7 +362,8 @@ def test_reviewers_see_their_own_units(client, exam, captured):
 
 def test_a_unit_filter_stays_inside_the_reviewers_units(client, exam, captured):
     query(client, REVIEWER, {"form_id": 7, "filters": {"unit_ids": [32, 99]}})
-    assert captured[0]["unit_ids"] == [32]
+    # two conditions, and both must hold (E3.8: they test different units)
+    assert (captured[0]["unit_ids"], captured[0]["asked_unit_ids"]) == ([31, 32], [32, 99])
 
 
 def test_a_filter_outside_the_reviewers_units_returns_nothing_without_a_query(client, exam, captured):
@@ -379,7 +380,7 @@ def test_a_reviewer_without_a_unit_sees_nothing(client, exam, captured):
 
 def test_admins_can_filter_by_any_unit(client, exam, captured):
     query(client, ADMIN, {"form_id": 7, "filters": {"unit_ids": [99]}})
-    assert captured[0]["unit_ids"] == [99]
+    assert (captured[0]["unit_ids"], captured[0]["asked_unit_ids"]) == (None, [99])
 
 
 def test_employees_who_do_not_review_are_refused(client, exam, captured):

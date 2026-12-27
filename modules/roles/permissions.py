@@ -23,6 +23,8 @@ class PermissionKey:
         "workflows",
         # data tables (T3.4.5); who reaches a table's rows is also in its definition
         "data_tables",
+        # dashboards (E3.8); whose responses a chart shows is the results rule
+        "dashboards",
     ]
 
     ACTIONS = [
@@ -41,6 +43,8 @@ class PermissionKey:
         "workflows": ["read", "update", "publish"],
         # creating one needs update
         "data_tables": ["read", "update", "delete"],
+        # creating one needs update
+        "dashboards": ["read", "update", "delete"],
     }
 
     # Resources that used to be role permissions and must not be any more.
@@ -77,6 +81,8 @@ DEFAULT_ROLES: list[tuple[str, bool, list[tuple[str, str]] | None]] = [
             ("submissions", "read"),
             ("submissions", "create"),
             ("submissions", "update"),
+            # a manager's charts show their own units' responses (E3.8)
+            ("dashboards", "read"),
         ],
     ),
     # Agents answer forms and see their own submissions (/submissions/mine

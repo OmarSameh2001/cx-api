@@ -126,6 +126,12 @@ ACTIONS: dict[str, Action] = {
     "data_table.row_created": Action(S.INFO, "Data table row added"),
     "data_table.row_updated": Action(S.INFO, "Data table row changed"),
     "data_table.row_deleted": Action(S.INFO, "Data table row deleted"),
+    # dashboards (E3.8); logged with their name and number of widgets only
+    "dashboard.created": Action(S.INFO, "Dashboard created"),
+    "dashboard.updated": Action(S.INFO, "Dashboard changed"),
+    "dashboard.deleted": Action(S.NOTICE, "Dashboard deleted"),
+    "saved_query.created": Action(S.INFO, "Chart query saved"),
+    "saved_query.deleted": Action(S.INFO, "Saved chart query deleted"),
     "customer.created": Action(S.INFO, "Customer added"),
     "customer.updated": Action(S.INFO, "Customer changed"),
     "customer.deleted": Action(S.NOTICE, "Customer removed"),
@@ -273,6 +279,10 @@ TRACKED: dict[str, Tracked] = {
     "Workflow": Tracked("workflow", fields=("name", "description"), title_attr="name"),
     # a data table (T3.4.5); its columns and access are recorded by the service
     "DataTable": Tracked("data_table", fields=("name", "description"), title_attr="name"),
+    # a dashboard (E3.8): that its charts changed is recorded by the service,
+    # never what they ask
+    "Dashboard": Tracked("dashboard", fields=("name",), title_attr="name"),
+    "SavedQuery": Tracked("saved_query", fields=("name",), title_attr="name"),
     "Form": Tracked(
         "form",
         fields=(

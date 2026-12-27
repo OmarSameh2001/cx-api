@@ -29,3 +29,4 @@ from modules.workflows.model import *
 from modules.workflow_tasks.model import *
 from modules.data_tables.model import *
 from modules.calendars.model import *
+from modules.dashboards.model import *

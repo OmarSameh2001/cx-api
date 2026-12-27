@@ -159,8 +159,10 @@ def build(
     anonymous = is_anonymous(submission)
     requester = None if anonymous else submission.employee
     # counted_unit falls back to the respondent's own unit, which on a small
-    # unit says who answered: an anonymous response only has its subject's
-    unit_id = submission.subject_unit_id if anonymous else submissions_service.counted_unit(db, submission)
+    # unit says who answered: an anonymous response, or one retention has
+    # anonymised, only has its subject's (as results: repository.shown_unit)
+    hidden = anonymous or getattr(submission, "anonymised_at", None) is not None
+    unit_id = submission.subject_unit_id if hidden else submissions_service.counted_unit(db, submission)
     unit = units_repository.get_unit(db, unit_id) if unit_id is not None else None
     if unit is not None and unit.organisation_id != organisation_id:
         unit = None

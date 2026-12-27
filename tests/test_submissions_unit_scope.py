@@ -62,7 +62,8 @@ def test_a_reviewer_lists_and_counts_only_their_units_and_their_own_forms(where)
 def test_asking_for_another_unit_or_a_form_only_narrows_the_list(where, monkeypatch):
     monkeypatch.setattr(units_repo, "descendants_in_organisation", lambda db, roots, org: set(roots))
     for sql in where(_reviewer(), "?unit_id=9&form_id=7"):
-        assert f"{COUNTED_UNIT} IN (9) AND ({OWN_FORMS} OR {COUNTED_UNIT} IN (1, 2)) AND " in sql
+        # the unit asked for is the one that may be shown (E3.8)
+        assert f"THEN submissions.subject_unit_id ELSE {COUNTED_UNIT} END IN (9) AND ({OWN_FORMS} OR {COUNTED_UNIT} IN (1, 2)) AND " in sql
         assert sql.endswith("submissions.form_id = 7 AND forms.organisation_id = 10")
 
 
