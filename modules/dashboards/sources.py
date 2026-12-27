@@ -54,6 +54,8 @@ SHARED = (
     SourceField("status", "status"),
     # final scores only
     SourceField("score", "number", dimension=False, measure=True),
+    # clock hours from sending to the decision of a review (not working hours)
+    SourceField("decision_hours", "number", dimension=False, measure=True),
 )
 SHARED_DIMENSIONS = frozenset(f.name for f in SHARED if f.dimension)
 

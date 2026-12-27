@@ -17,6 +17,7 @@
   "other": "Other answers",
   "ready_responses": "Number of responses",
   "ready_average_score": "Average final score",
+  "ready_decision_hours": "Average time to a decision (hours)",
   "ready_over_time": "Responses over time",
   "ready_by_branch": "Responses by branch",
   "ready_by_unit": "Responses by unit",

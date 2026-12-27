@@ -50,9 +50,11 @@ class _Page:
 
 def build(
     form_id: int, fields: dict[str, SourceField], *, scored: bool, place: Optional[str], employees: bool, locale: str,
+    decided: bool = False,
 ) -> Dashboard:
     """`place`: "branch" or "unit", what its responses are counted under, if
-    anything; `employees`: whether they can be about one."""
+    anything; `employees`: whether they can be about one; `decided`: whether
+    one of them has a decision, so the time to it means something."""
     def title(name: str) -> str:
         return i18n.t(f"dashboards.ready_{name}", locale)
 
@@ -60,6 +62,8 @@ def build(
     page.add(KPI, "kpi", title("responses"))
     if scored:
         page.add(KPI, "kpi", title("average_score"), agg="avg", of="score")
+    if decided:
+        page.add(KPI, "kpi", title("decision_hours"), agg="avg", of="decision_hours")
     page.add(FULL, "line", title("over_time"), by="submitted_at", bucket="day", limit=MAX_DAYS)
     if place:
         page.add(HALF, "bar", title(f"by_{place}"), by=place, largest=True)

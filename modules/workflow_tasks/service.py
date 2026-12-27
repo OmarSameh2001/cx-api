@@ -217,8 +217,11 @@ def _request(db: Session, submission: Submission, locale: str) -> TaskRequest:
         found = names(field, code)
         return str(found) if found != code else None
 
+    # the exact time could tell who sent an anonymous one
+    told = not _is_anonymous(submission)
     return TaskRequest(
-        submission_id=submission.id, submitted_at=submission.submitted_at, edited_at=submission.edited_at,
+        submission_id=submission.id, submitted_at=submission.submitted_at if told else None,
+        edited_at=submission.edited_at if told else None,
         answers=[
             RequestAnswer(
                 field_id=f.id, key=f.key, question=f.question, type=f.type, options=f.options,
@@ -260,7 +263,9 @@ def _conditions(instance: WorkflowInstance, route: list[dict[str, str]]) -> list
     return passed
 
 
-def _why(db: Session, task: WorkflowTask, instance: WorkflowInstance, *, anonymous: bool) -> TaskWhy:
+def _why(
+    db: Session, task: WorkflowTask, instance: WorkflowInstance, *, anonymous: bool, theirs: bool,
+) -> TaskWhy:
     trace, organisation_id = task.trace or {}, instance.organisation_id
     if anonymous and trace.get("of") == "requester":
         # their managers and their unit would say who sent it
@@ -290,8 +295,12 @@ def _why(db: Session, task: WorkflowTask, instance: WorkflowInstance, *, anonymo
         rule=trace.get("kind"), of=trace.get("of"), levels=trace.get("levels"), path=[_ref(names, i) for i in path],
         role=role, unit=unit,
         # The rules a request is judged by aren't shown to who sent it. They can
-        # read the sender's unit, role or id, and the branch says what held
-        conditions=[] if task.kind == "revision" or was_named else _conditions(instance, trace.get("route") or []),
+        # read the sender's unit, role or id, and the branch says what held. Nor
+        # to who only looks after the workflows: the branch tells of the answers
+        conditions=(
+            [] if task.kind == "revision" or was_named or not theirs
+            else _conditions(instance, trace.get("route") or [])
+        ),
         reassigned=[
             Reassignment(
                 from_employee=_ref(names, m["from"]), to_employee=_ref(names, m["to"]), by=_ref(names, m["by"]),
@@ -328,7 +337,8 @@ def _read(
         can_decide=is_open and theirs and task.kind != "revision",
         can_resubmit=is_open and theirs and task.kind == "revision",
         can_reassign=_may_reassign(task, instance) and REASSIGN in employee.permissions,
-        comment=task.comment if theirs else None, why=_why(db, task, instance, anonymous=anonymous),
+        comment=task.comment if theirs else None,
+        why=_why(db, task, instance, anonymous=anonymous, theirs=theirs),
         request=_request(db, submission, locale) if theirs and submission is not None else None,
     )
 

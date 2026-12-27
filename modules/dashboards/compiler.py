@@ -175,6 +175,8 @@ class _Compiler:
             return self.r.status
         if f.name == "score":
             return self.r.score
+        if f.name == "decision_hours":
+            return self.r.decision_hours
         answer = self._answer(f)
         if f.type == "boolean":
             return answer.value_bool
@@ -316,14 +318,18 @@ def _responses(scope: Scope, conditions: Sequence[Any]):
     """The layer everything else reads: `r`. The caller's own limit tests the
     unit a response counts under; all they ask for sees only `unit_id`."""
     organisation_id, form_id = scope.organisation_id, scope.form_id
+    # as results: a finished response without it is dated by its start
+    sent = func.coalesce(Submission.submitted_at, Submission.started_at)
+    # clock hours to the decision; null while undecided or if it would be negative
+    decided = and_(Submission.review_status.in_(("approved", "rejected")), Submission.reviewed_at >= sent)
     return select(
         Submission.id.label("id"),
         shown_unit().label("unit_id"),
-        # as results: a finished response without it is dated by its start
-        func.coalesce(Submission.submitted_at, Submission.started_at).label("submitted_at"),
+        sent.label("submitted_at"),
         Submission.status.label("status"),
         Submission.subject_employee_id.label("employee_id"),
         case((final_score(), Submission.score)).label("score"),
+        case((decided, func.extract("epoch", Submission.reviewed_at - sent) / 3600.0)).label("decision_hours"),
         func.coalesce(person(), func.concat("s", Submission.id)).label("person"),
     ).where(
         Submission.organisation_id == organisation_id,

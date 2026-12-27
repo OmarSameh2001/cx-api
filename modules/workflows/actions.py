@@ -9,7 +9,7 @@ class in document.py's ActionConfig and a function here:
     def archive(step, config): ...
 """
 
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from modules.forms.logic import OTHER
 from modules.forms.service import as_answered
@@ -46,15 +46,10 @@ def run(step: Step, config: Any) -> dict[str, Any]:
 # --- the review status -----------------------------------------------------------
 
 
-def _rejection_comment(decisions: dict[str, Any]) -> Optional[str]:
-    """What the last person who rejected wrote."""
-    rejected = [d for d in decisions.values() if d.get("outcome") == "rejected"]
-    last = max(rejected, key=lambda d: d.get("at") or "", default={})
-    return last.get("comment") or None
-
-
 @action("submission.set_review_status")
 def set_review_status(step: Step, config: SetReviewStatus) -> dict[str, Any]:
+    """Without a reason: what an approver wrote is for those the workflow asks,
+    and everyone who reviews the form would read it here."""
     submission, wanted = step.submission, config.status
     if wanted is None:
         raise StepFailed("status_missing")
@@ -69,7 +64,6 @@ def set_review_status(step: Step, config: SetReviewStatus) -> dict[str, Any]:
         raise StepFailed("review_move")
     submissions_service.apply_review_status(
         step.db, submission, status=wanted, workflow_instance_id=step.instance.id,
-        reason=_rejection_comment(step.instance.decisions) if wanted == "rejected" else None,
     )
     return {"status": wanted, "changed": True}
 

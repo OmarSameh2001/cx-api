@@ -5,8 +5,9 @@ from sqlalchemy.orm import Session
 from common.dto import Page
 from modules.auth.dto import EmployeePrincipal
 
-from . import catalogue, service
+from . import catalogue, service, templates as workflow_templates
 from .catalogue import NodeTypeRead
+from .templates import TemplateRead
 from .dto import (
     CheckRead, FormFieldsRead, ReferencesRead, VersionRead, VersionSummary, WorkflowCreate, WorkflowRead,
     WorkflowSummary, WorkflowUpdate,
@@ -15,6 +16,10 @@ from .dto import (
 
 def node_types() -> list[NodeTypeRead]:
     return catalogue.node_types()
+
+
+def templates(locale: str) -> list[TemplateRead]:
+    return workflow_templates.templates(locale)
 
 
 def list_workflows(

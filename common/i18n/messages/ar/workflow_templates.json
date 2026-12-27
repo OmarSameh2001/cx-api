@@ -1,0 +1,19 @@
+{
+  "leave_request_name": "طلب إجازة",
+  "leave_request_description": "يوافق المدير؛ وتُعتمد الإجازة من 1 إلى 3 أيام عمل بعد ذلك. وتُطلب موافقة الموارد البشرية أيضًا للإجازة الأطول أو إذا تعذّر حساب الأيام. يلزم أن يكون لمقدّم الطلب مدير في التطبيق. ولا يغيّر رصيد الإجازات.",
+  "leave_request_start": "إرسال طلب إجازة",
+  "leave_request_manager": "موافقة المدير",
+  "leave_request_how_long": "مدة الإجازة",
+  "leave_request_hr": "موافقة الموارد البشرية",
+  "leave_request_mark_approved": "تسجيل الموافقة",
+  "leave_request_mark_rejected": "تسجيل الرفض",
+  "leave_request_approved": "تمت الموافقة",
+  "leave_request_rejected": "تم الرفض",
+  "corrective_action_name": "إجراء تصحيحي بعد درجة منخفضة",
+  "corrective_action_description": "عندما يُقيَّم رد يخص موظفًا بأقل من 60 لأول مرة (لا يبدأه تعديل الدرجة لاحقًا)، تصل مديره مهمة متابعة خلال 24 ساعة عمل. يلزم أن يكون للموظف المُقيَّم مدير.",
+  "corrective_action_start": "رد تقييمه أقل من 60",
+  "corrective_action_follow_up": "متابعة الموظف",
+  "corrective_action_follow_up_instructions": "راجع الرد مع الموظف، واتفقا على ما سيتحسن، ثم اضغط «تحديد كمنجزة».",
+  "corrective_action_done": "تم",
+  "leave_request_short": "من 1 إلى 3 أيام عمل"
+}

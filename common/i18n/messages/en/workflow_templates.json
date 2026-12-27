@@ -1,0 +1,19 @@
+{
+  "leave_request_name": "Leave request",
+  "leave_request_description": "The manager approves; a leave of 1 to 3 working days is then approved. HR is also asked for a longer one, or when the days can't be counted. The requester needs a manager in the app. It changes no leave balance.",
+  "leave_request_start": "Leave request sent",
+  "leave_request_manager": "Manager approval",
+  "leave_request_how_long": "How long is the leave",
+  "leave_request_hr": "HR approval",
+  "leave_request_mark_approved": "Mark approved",
+  "leave_request_mark_rejected": "Mark rejected",
+  "leave_request_approved": "Approved",
+  "leave_request_rejected": "Rejected",
+  "corrective_action_name": "Corrective action after a low score",
+  "corrective_action_description": "When a response about an employee is first graded below 60 (a later override doesn't start it), their manager gets a task to follow up within 24 working hours. The rated employee needs a manager.",
+  "corrective_action_start": "Response graded below 60",
+  "corrective_action_follow_up": "Follow up with the employee",
+  "corrective_action_follow_up_instructions": "Review the response with the employee, agree on what will improve, then choose \"Mark as done\".",
+  "corrective_action_done": "Done",
+  "leave_request_short": "1 to 3 working days"
+}

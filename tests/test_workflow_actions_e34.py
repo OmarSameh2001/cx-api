@@ -65,17 +65,10 @@ def test_no_person_is_named_and_nothing_is_committed(world, monkeypatch):
     assert entry.data == {"form_id": 7, "workflow_instance_id": 1}
 
 
-@pytest.mark.parametrize("decisions, reason", [
-    ({}, None),
-    ({"a": {"outcome": "approved", "comment": "fine", "at": "2026-12-24T12:00:00Z"}}, None),
-    ({"a": {"outcome": "rejected", "at": "2026-12-24T12:00:00Z"}}, None),
-    # the last by time, not by where it is in the document
-    ({"b": {"outcome": "rejected", "comment": SECRET, "at": "2026-12-24T12:00:00Z"},
-      "a": {"outcome": "rejected", "comment": "too long", "at": "2026-12-24T09:00:00Z"}}, SECRET),
-])
-def test_a_rejection_gives_the_last_rejecting_comment(world, decisions, reason):
-    run_action(world, "rejected", decisions)
-    assert world.submission.review_status == "rejected" and world.submission.review_reason == reason
+def test_a_rejection_never_copies_what_the_approver_wrote(world):
+    """Everyone who reviews the form reads the review's reason."""
+    run_action(world, "rejected", {"a": {"outcome": "rejected", "comment": SECRET, "at": "2026-12-24T12:00:00Z"}})
+    assert world.submission.review_status == "rejected" and world.submission.review_reason is None
     assert SECRET not in str([e.data for e in world.rows(AuditEvent)])
 
 

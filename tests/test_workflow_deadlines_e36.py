@@ -338,6 +338,7 @@ def in_unit(id):
     (HEAD, 4, lambda w: setattr(w.units[40], "head_employee_id", None), "no_head"),
     (HEAD, 4, lambda w: setattr(w.people[2], "unit_id", None), "no_unit"),
     (HEAD, 4, lambda w: setattr(w.units[40], "head_employee_id", 2), "own_request"),
+    (HEAD, 4, lambda w: setattr(w.submissions[500], "subject_employee_id", 3), "about_them"),
     (HEAD, 3, None, "already_asked"),
 ])
 def test_when_the_head_cannot_take_it_those_asked_are_told(office, escalation, asked, change, reason):

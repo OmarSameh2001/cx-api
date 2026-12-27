@@ -6,6 +6,7 @@ for real."""
 import ast
 import itertools
 import pathlib
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -462,6 +463,20 @@ def test_the_task_shows_the_response_and_why_it_is_theirs(office):
     assert (why["rule"], why["levels"], [p["id"] for p in why["path"]]) == ("manager", 2, [3, 4])
     assert [(c["node_id"], c["branch"]) for c in why["conditions"]] == [("c", "Over 3 days")]
     assert why["conditions"][0]["when"] == {">": [{"var": "fields.days"}, 3]}
+    # the branch tells of the answers: not for who only looks after the workflows
+    answer = call(office, 8, "GET", f"/{task.id}", None, "workflows:read")
+    assert answer.json()["why"]["conditions"] == [] and "Over 3 days" not in answer.text
+
+
+def test_when_an_anonymous_response_was_sent_is_not_told(office):
+    [task] = start(office, asks(approval(someone(3))))
+    sent = office.submissions[500]
+    sent.submitted_at = sent.edited_at = datetime(2026, 12, 24, 9, 41, 7, tzinfo=timezone.utc)
+    request = call(office, 3, "GET", f"/{task.id}").json()["request"]
+    assert "09:41:07" in request["submitted_at"] and "09:41:07" in request["edited_at"]
+    make_anonymous(office)
+    request = call(office, 3, "GET", f"/{task.id}").json()["request"]
+    assert (request["submitted_at"], request["edited_at"]) == (None, None) and request["answers"]
 
 
 @pytest.mark.parametrize("step, expected", [

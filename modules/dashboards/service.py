@@ -125,6 +125,19 @@ def _place(db: Session, form, fields: Fields, units: Optional[set[int]]) -> Opti
     return "branch" if any(row["d1"] is not None for row in rows) else "unit" if rows else None
 
 
+def _decided(db: Session, form, fields: Fields, units: Optional[set[int]]) -> bool:
+    """Whether a response the caller may see has a decision to time. Asked like
+    any chart, so only the caller's own responses count."""
+    if units is not None and not units:
+        return False
+    query = Query(
+        source={"type": "form", "form_id": form.id},
+        measures=[{"name": "decided", "agg": "count", "field": "decision_hours"}],
+    )
+    rows = _rows(db, compiler.compile_query(query, fields, _scope(form, units)))
+    return bool(rows) and (rows[0]["m0"] or 0) > 0
+
+
 def get_ready_made(db: Session, form_id: int, employee: EmployeePrincipal, *, locale: str) -> ReadyMade:
     form, fields, units, _ = _source(db, employee, form_id, locale)
     view = published(form) or form
@@ -133,7 +146,7 @@ def get_ready_made(db: Session, form_id: int, employee: EmployeePrincipal, *, lo
     subject = behaviour.settings_of(form).subject
     definition = ready_made.build(
         form.id, fields, scored=is_scored(view.type, view.scoring), locale=locale,
-        place=_place(db, form, fields, units),
+        place=_place(db, form, fields, units), decided=_decided(db, form, fields, units),
         employees=bool(found.employees) or (subject is not None and subject.employee != "off"),
     )
     return ReadyMade(form_id=form.id, name=form.name, definition=definition.to_json())

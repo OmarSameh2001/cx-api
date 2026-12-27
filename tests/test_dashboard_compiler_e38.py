@@ -243,7 +243,7 @@ def test_only_the_question_types_named_are_offered():
     assert {t for t, f in questions.items() if not f.dimension} == {"number", "currency", "slider"}
     assert [t for t, f in questions.items() if f.multiple] == ["multi_choice"]
     assert [f.name for f in fields.values() if not f.key] == [
-        "submitted_at", "unit", "branch", "employee", "status", "score",
+        "submitted_at", "unit", "branch", "employee", "status", "score", "decision_hours",
     ]
     assert questions["scale"].options == [{"value": i, "label": str(i)} for i in range(1, 6)]
 

@@ -305,7 +305,7 @@ def test_a_source_s_fields(client, world):
     fields = {f["field"]: f for f in res["fields"]}
     assert (res["form_id"], res["name"]) == (7, "Visit")
     assert list(fields) == [
-        "submitted_at", "unit", "branch", "employee", "status", "score",
+        "submitted_at", "unit", "branch", "employee", "status", "score", "decision_hours",
         "answers.one7", "answers.many7", "answers.scale7", "answers.price7", "answers.day7", "answers.city7",
     ]
     assert fields["answers.one7"] == {
@@ -684,7 +684,7 @@ def test_saving_keeps_the_forms_and_what_they_were_made_of(client, world):
     assert schemas.read(row.definition) and made["definition"] == row.definition
     assert [args[:2] for args in world.saved_sources] == [(MINE, 7), (MINE, 9)]
     snapshot = world.saved_sources[0][2]
-    assert snapshot["form_version_id"] == 701 and snapshot["fields"][6] == {
+    assert snapshot["form_version_id"] == 701 and snapshot["fields"][7] == {
         "key": "answers.one7", "type": "choice", "label": "Visit: one?"}
     # reading writes nothing
     client.get("/dashboards/1", headers=ADMIN)
@@ -840,7 +840,7 @@ def test_a_ready_made_dashboard_charts_every_question_it_can(client, world, foun
     res = client.get("/dashboards/ready-made/7", headers={**REVIEWER, "Accept-Language": "ar"}).json()
     widgets = res["definition"]["widgets"]
     assert [(w["chart"]["type"], w["chart"]["title"]) for w in widgets] == [
-        ("kpi", "عدد الردود"), ("line", "الردود بمرور الوقت"), ("bar", "الردود حسب الوحدة"),
+        ("kpi", "عدد الردود"), ("kpi", "متوسط الوقت حتى القرار (بالساعات)"), ("line", "الردود بمرور الوقت"), ("bar", "الردود حسب الوحدة"),
         ("bar", "Visit: one?"), ("bar", "Visit: many?"), ("kpi", "Visit: scale?"), ("bar", "Visit: scale?"),
         ("kpi", "Visit: price?"), ("bar", "Visit: city?"),
     ]
@@ -863,8 +863,9 @@ def test_what_a_ready_made_one_has_depends_on_the_form(client, world, found):
     republish(form)
     definition = client.get("/dashboards/ready-made/7", headers=ADMIN).json()["definition"]
     titles = [w["chart"]["title"] for w in definition["widgets"]]
-    assert titles[:5] == [
-        "Number of responses", "Average final score", "Responses over time", "Responses by branch", "Responses by employee"]
+    assert titles[:6] == [
+        "Number of responses", "Average final score", "Average time to a decision (hours)", "Responses over time",
+        "Responses by branch", "Responses by employee"]
     assert [f["dimension"] for f in definition["filters"]] == ["submitted_at", "branch", "employee"]
 
 
@@ -876,11 +877,12 @@ def test_a_ready_made_one_has_no_unit_that_may_not_be_shown(client, world, found
     definition = client.get("/dashboards/ready-made/7", headers=ADMIN).json()["definition"]
     assert "Responses by unit" not in [w["chart"]["title"] for w in definition["widgets"]]
     assert [f["dimension"] for f in definition["filters"]] == ["submitted_at"]
-    [statement] = world.statements
+    # what it can be split by, then whether anything was decided
+    statement, _ = world.statements
     assert "r.unit_id IS NOT NULL" in str(statement)
     # a caller with no units has none, without asking
     client.get("/dashboards/ready-made/7", headers=who(91, "dashboards:read", "submissions:read"))
-    assert len(world.statements) == 1
+    assert len(world.statements) == 2
 
 
 def test_a_long_form_s_ready_made_dashboard_stops_at_thirty(client, world, found):

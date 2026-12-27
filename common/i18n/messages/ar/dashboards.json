@@ -17,6 +17,7 @@
   "other": "إجابات أخرى",
   "ready_responses": "عدد الردود",
   "ready_average_score": "متوسط الدرجة النهائية",
+  "ready_decision_hours": "متوسط الوقت حتى القرار (بالساعات)",
   "ready_over_time": "الردود بمرور الوقت",
   "ready_by_branch": "الردود حسب الفرع",
   "ready_by_unit": "الردود حسب الوحدة",

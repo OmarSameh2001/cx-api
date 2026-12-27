@@ -24,6 +24,7 @@ from .dto import (
     WorkflowSummary,
     WorkflowUpdate,
 )
+from .templates import TemplateRead
 
 # The organisation is always the caller's, from the token.
 router = APIRouter(prefix="/workflows", tags=["workflows"])
@@ -57,6 +58,15 @@ def create_workflow(
 def node_types(employee: EmployeePrincipal = Depends(current_employee)):
     """Every kind of node, with its ports, its schema and a sample."""
     return controller.node_types()
+
+
+@router.get("/templates", response_model=list[TemplateRead])
+@require_permission("workflows:read")
+def templates(request: Request, employee: EmployeePrincipal = Depends(current_employee)):
+    """Documents to start from, in the caller's language. Create one with POST /workflows;
+    `choose` is what must be filled in before it can be published.
+    The leave form also needs date questions with the keys start_date and end_date."""
+    return controller.templates(i18n.request_locale(request))
 
 
 @router.get("/form-fields/{form_id}", response_model=FormFieldsRead)

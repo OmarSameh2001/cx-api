@@ -60,6 +60,9 @@ def _head(step: Step, tasks: list[WorkflowTask]) -> tuple[Optional[int], Optiona
     if not found.employees:
         return None, found.reason
     [head] = found.employees
+    if step.data["subject"]["id"] == head:
+        # a task shows the answers: nobody is given those about themselves
+        return None, "about_them"
     # retention takes out who has voted, so nobody can say whether they did
     if any(t.status == "done" and not t.trace for t in tasks):
         return None, "votes_unknown"
