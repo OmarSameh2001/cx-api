@@ -109,6 +109,12 @@ def list_dashboards(
     return list(db.scalars(stmt)), total
 
 
+def dashboards_on_form(db: Session, organisation_id: int, form_id: int) -> list[Dashboard]:
+    """The dashboards with a widget on this form, by name."""
+    stmt = select(Dashboard).where(Dashboard.organisation_id == organisation_id, form_id == any_(Dashboard.form_ids))
+    return list(db.scalars(stmt.order_by(func.lower(Dashboard.name), Dashboard.id)))
+
+
 def get_dashboard(db: Session, dashboard_id: int, organisation_id: int, *, lock: bool = False) -> Optional[Dashboard]:
     stmt = select(Dashboard).where(Dashboard.id == dashboard_id, Dashboard.organisation_id == organisation_id)
     if lock:

@@ -11,7 +11,9 @@ Who is asked, by mode:
 - all, majority, sequential: everyone meant has a vote of their own, also
   each one who holds a role. Sequential asks one at a time, in order.
 
-Whoever sent the response never approves it. In "any" a rule that finds nobody
+Whoever sent the response never approves it, and whoever it is about is never
+asked anything of it, unless a step is for its sender and that is them. In
+"any" a rule that finds nobody
 is passed over while another finds someone; in the other modes the step fails,
 as an approval that was asked for would be missing.
 
@@ -70,11 +72,13 @@ def _seats(step: Step, rules: list[Any], mode: str, *, excluded: Optional[int], 
     seats: list[dict] = []
     missing: list[dict] = []
     taken: set[int] = set()
+    subject = step.data["subject"]["id"]
     for index, rule in enumerate(rules):
         found = people.find(step.db, rule, step.data, organisation_id=step.instance.organisation_id)
-        able = [i for i in found.employees if i != excluded]
+        able = [i for i in found.employees if i != excluded and (i != subject or rule.kind == "requester")]
         if not able:
-            missing.append({"rule": index, "kind": rule.kind, "reason": found.reason or "own_request"})
+            reason = found.reason or ("own_request" if excluded in found.employees else "about_them")
+            missing.append({"rule": index, "kind": rule.kind, "reason": reason})
             continue
         trace = {
             "rule": index, **rule.model_dump(exclude_none=True), "path": list(found.path),
@@ -153,7 +157,11 @@ def give(task: WorkflowTask, employee_id: int, *, by: Optional[int]) -> None:
     deadline stays. `by`: who gave it, None when its deadline did."""
     trace = task.trace or {}
     move = {"from": task.assignee_id, "to": employee_id, "by": by, "at": _now().isoformat()}
-    task.trace = {**trace, "reassigned": [*(trace.get("reassigned") or []), move]}
+    kept = {k: v for k, v in trace.items() if k != "escalated"}
+    # escalated: whose unit's head it is can say who sent it (_names_sender)
+    task.trace = {
+        **kept, "reassigned": [*(trace.get("reassigned") or []), move], **({"escalated": True} if by is None else {}),
+    }
     task.assignee_id, task.role_id, task.unit_id, task.claimed_at = employee_id, None, None, None
 
 
@@ -206,10 +214,14 @@ def _next_in_line(step: Step, tasks: list[WorkflowTask]) -> Wait:
     if any(t.status == "open" for t in tasks):
         return Wait()
     turn = next((t for t in tasks if t.status == "pending"), None)
+    reason = None
     if turn is None or not _is_active(step, turn.assignee_id):
-        # chosen when the round began, and deactivated or deleted since
+        reason = "inactive"  # chosen when the round began, and deactivated or deleted since
+    elif turn.assignee_id == step.data["subject"]["id"] and not tasks_repository.is_senders(turn):
+        reason = "about_them"  # chosen before nobody was asked about themselves
+    if reason is not None:
         raise StepFailed("no_approver", {"missing": [{
-            "rule": turn.trace.get("rule") if turn is not None else None, "reason": "inactive",
+            "rule": turn.trace.get("rule") if turn is not None else None, "reason": reason,
         }]})
     turn.status, turn.opened_at = "open", _now()
     _ask_now(step, [turn])

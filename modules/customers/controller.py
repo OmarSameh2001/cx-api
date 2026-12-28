@@ -51,5 +51,6 @@ def list_responses(
     db: Session, customer_id: int, viewer: EmployeePrincipal, *, limit: int, offset: int
 ) -> Page[SubmissionRead]:
     items, total = service.list_responses(db, customer_id=customer_id, viewer=viewer, limit=limit, offset=offset)
-    rows = [submissions_service.serialize_read(s, principal=viewer) for s in items]
+    runs = submissions_service.workflow_decisions(db, items)
+    rows = [submissions_service.serialize_read(s, principal=viewer, runs=runs) for s in items]
     return Page(items=rows, total=total, limit=limit, offset=offset)

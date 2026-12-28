@@ -38,7 +38,8 @@ class WorkflowTask(Base):
     assignee_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
     role_id: Mapped[Optional[int]] = mapped_column(ForeignKey("roles.id", ondelete="SET NULL"))
     unit_id: Mapped[Optional[int]] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"))
-    # why it is theirs (T3.5.5): {"rule", "kind", "path", ..., "route", "reassigned"},
+    # why it is theirs (T3.5.5): {"rule", "kind", "path", ..., "route", "reassigned",
+    # "escalated" (while it is with the head its deadline gave it to)},
     # ids and codes only
     trace: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
 

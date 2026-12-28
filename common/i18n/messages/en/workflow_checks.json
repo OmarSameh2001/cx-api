@@ -9,6 +9,7 @@
   "unreachable": "Nothing leads to this step",
   "never_ends": "The workflow can't reach an end from this step",
   "unbounded_loop": "This step is part of a loop that may never stop: set how many times it can repeat",
+  "step_not_supported": "This step can't run yet: remove it to publish the workflow",
   "form_missing": "Choose a form for this step",
   "branches_missing": "Add at least one branch to this condition",
   "branch_rule_missing": "Set when this branch is taken",

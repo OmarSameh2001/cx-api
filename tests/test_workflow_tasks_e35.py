@@ -80,16 +80,25 @@ def office(world, monkeypatch):
     person(world, 7, role=HR)
     person(world, 8, role=HR, unit=50)
     with world.engine.begin() as connection:
-        connection.exec_driver_sql("CREATE TABLE forms (id INTEGER, name TEXT, type TEXT, settings TEXT)")
-        connection.exec_driver_sql("CREATE TABLE submissions (id INTEGER, form_id INTEGER, organisation_id INTEGER)")
-        connection.exec_driver_sql("INSERT INTO forms VALUES (7, 'Leave', 'questionnaire', '{}')")
-        connection.exec_driver_sql("INSERT INTO submissions VALUES (500, 7, 10), (501, 7, 10)")
+        connection.exec_driver_sql("CREATE TABLE forms (id INTEGER, name TEXT, type TEXT, settings TEXT, "
+                                    "created_by INTEGER)")
+        connection.exec_driver_sql("CREATE TABLE submissions (id INTEGER, form_id INTEGER, organisation_id INTEGER, "
+                                    "subject_employee_id INTEGER, user_id INTEGER)")
+        connection.exec_driver_sql("INSERT INTO forms VALUES (7, 'Leave', 'questionnaire', '{}', 9)")
+        connection.exec_driver_sql("INSERT INTO submissions VALUES (500, 7, 10, NULL, 2), (501, 7, 10, NULL, 2)")
     monkeypatch.setattr(
         employees_repo, "get_employees_in_organisation",
         lambda db, ids, organisation_id: [
             SimpleNamespace(id=i, first_name=f"P{i}", last_name="") for i in ids
             if i in world.people and world.people[i].organisation_id == organisation_id
         ],
+    )
+    monkeypatch.setattr(
+        employees_repo, "names_in_organisation",
+        lambda db, ids, organisation_id, *, unit_ids=None: {
+            i: f"P{i}" for i in ids if i in world.people and world.people[i].organisation_id == organisation_id
+            and (unit_ids is None or world.people[i].unit_id in unit_ids)
+        },
     )
     monkeypatch.setattr(
         roles_repo, "get_role",
@@ -721,8 +730,14 @@ def test_sent_again_its_review_is_open_again(office):
 # --- reassigning ---
 
 
-def reassign(world, task, to, who=8, permissions=("workflows:publish",)):
-    return call(world, who, "POST", f"/{task}/reassign", {"employee_id": to}, *permissions)
+def reassign(world, task, to, who=8, permissions=("workflows:publish",), units=(40, 50)):
+    """`units`: those whose people the caller can pick."""
+    p = world.people[who]
+    headers = employee_token(
+        id=who, organisation_id=p.organisation_id, role_id=p.role_id, unit_id=p.unit_id, permissions=permissions,
+        assigned_unit_ids=units,
+    )
+    return world.client.post(f"/workflow-tasks/{task}/reassign", json={"employee_id": to}, headers=headers)
 
 
 def test_an_admin_gives_a_task_to_someone_else(office):

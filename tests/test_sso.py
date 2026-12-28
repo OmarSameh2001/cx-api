@@ -261,9 +261,18 @@ def test_a_forged_flow_cookie_is_refused(client, providers, world):
     forged = jwt.encode({"typ": "sso_flow", "provider": "google", "state": "s", "nonce": "n", "verifier": "v",
                          "mode": "login", "iat": int(time.time()), "exp": int(time.time()) + 60, "iss": "cx-api"},
                         "not-our-secret", algorithm="HS256")
+    ours = client.cookies["sso_flow"]
+    # instead of ours: a client that holds two of one name may send either last, and the last one counts
+    client.cookies.clear()
     client.cookies.set("sso_flow", forged, path="/auth/sso")
     res = finish(client, code="good", state="s")
     assert where(res) == ("/login", {"sso_error": "expired"})
+    for both in ([ours, forged], [forged, ours]):
+        client.cookies.clear()
+        res = client.get("/auth/sso/google/callback", params={"code": "good", "state": "s"}, follow_redirects=False,
+                         headers={"cookie": "; ".join(f"sso_flow={c}" for c in both)})
+        assert where(res)[0] == "/login" and "sso_error" in where(res)[1]
+    assert providers.google.seen_verifiers == [] and world.identities == []
 
 
 def test_a_replayed_callback_fails(client, providers, world):

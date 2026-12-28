@@ -1,3 +1,4 @@
 {
-  "not_found": "Notification not found"
+  "not_found": "Notification not found",
+  "duplicate_channels": "Each channel can be tested once per request"
 }

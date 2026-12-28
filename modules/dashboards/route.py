@@ -78,6 +78,7 @@ def get_ready_made(
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     """A dashboard built from the form's questions; nothing is saved."""
+    enforce(f"dashboard-query:{employee.id}", QUERIES_PER_MINUTE, 60)
     return controller.get_ready_made(db, form_id, employee, i18n.request_locale(request))
 
 

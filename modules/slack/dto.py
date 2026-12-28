@@ -8,6 +8,9 @@ class SlackSettings(BaseModel):
 
     configured: bool
     webhook_masked: Optional[str] = None
+    # the server really sends on Slack (SLACK_PROVIDERS): without it a test
+    # can succeed and no alert ever comes
+    channel_on: bool = False
 
 
 class SlackWebhookSet(BaseModel):

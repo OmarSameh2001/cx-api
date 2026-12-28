@@ -86,6 +86,8 @@
   "problem_rank_all": "must put every option in order",
   "problem_rank_top": "must put the first {count} options in order",
   "review_denied": "Only the form's reviewers can review its responses",
+  "review_own": "You can't review your own response",
+  "review_by_workflow": "A workflow is waiting for a decision on this response. Approve or reject it under Tasks",
   "review_assignee_invalid": "That person can't review this response: they aren't an active employee of this organisation, or they can't open the responses of its unit",
   "review_move": "A review can't go from {from_status} to {to}",
   "review_reason_required": "Say why the response is rejected",

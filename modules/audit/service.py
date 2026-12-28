@@ -326,27 +326,39 @@ REFS: dict[str, dict[str, str]] = {
 }
 
 
-def query(db: Session, *, organisation_id: Optional[int], payload: AuditQuery) -> AuditPage:
+def query(
+    db: Session, *, organisation_id: Optional[int], payload: AuditQuery, reader: Optional[EmployeePrincipal] = None,
+) -> AuditPage:
     """One organisation's log, or with organisation_id None the platform's
     (entries without an organisation: platform actions, sign-ins to unknown
     accounts). The route decides which the caller may read. Who sent a response
-    that is anonymous now isn't told here either."""
+    that is anonymous now isn't told here either, nor which way a workflow went
+    by the answers to one that `reader` may not review. One about the reader,
+    who neither sent nor reviews it, isn't told of at all."""
+    from modules.submissions import service as submissions_service
+
     from . import access
 
+    kept = submissions_service.kept_from_subject(reader) if reader is not None else None
     try:
-        rows, next_cursor = _list(db, organisation_id, payload)
+        rows, next_cursor = _list(db, organisation_id, payload, kept)
     except ValueError as exc:  # a cursor that isn't one of ours
         raise AppError(422, "audit.invalid_cursor") from exc
-    return _page(db, organisation_id, rows, next_cursor, access.anonymous_rows(db, rows, organisation_id))
+    return _page(db, organisation_id, rows, next_cursor, access.anonymous_rows(db, rows, organisation_id), reader=reader)
 
 
 def _page(
     db: Session, organisation_id: Optional[int], rows: list[AuditEvent], next_cursor: Optional[str],
-    anonymous: frozenset[int] = frozenset(),
+    anonymous: frozenset[int] = frozenset(), *, reader: Optional[EmployeePrincipal],
 ) -> AuditPage:
     """`anonymous`: the ids of the entries about a response that is anonymous now."""
-    from .access import ANONYMOUS_RUN_DATA, sender_rows
+    from .access import (
+        ANONYMOUS_RUN_DATA, CONDITION_DATA, REASON_DATA, passed_condition, sender_rows, unreviewed_rows,
+    )
 
+    # an anonymous one's say even less, below
+    unreviewed = unreviewed_rows(db, [r for r in rows if r.id not in anonymous], reader)
+    of_condition = {r.id for r in rows if passed_condition(r)}
     by_sender = sender_rows(db, rows, anonymous, organisation_id)
     names = repository.names(db, organisation_id=organisation_id, wanted=_refs_wanted(rows, by_sender))
     items = [_read(r) for r in rows]
@@ -355,6 +367,9 @@ def _page(
             item.actor_id = None
             item.ip = None
             item.correlation_id = None
+        if item.id in unreviewed:
+            hidden = REASON_DATA | CONDITION_DATA if item.id in of_condition else REASON_DATA
+            item.data = {k: v for k, v in (item.data or {}).items() if k not in hidden} or None
         if item.id in anonymous and item.entity_type == "workflow_instance":
             item.data = {k: v for k, v in (item.data or {}).items() if k in ANONYMOUS_RUN_DATA} or None
     return AuditPage(
@@ -388,7 +403,7 @@ def record_history(
     except ValueError as exc:
         raise AppError(422, "audit.invalid_cursor") from exc
     anonymous = frozenset(r.id for r in rows) if allowed.anonymous else frozenset()
-    page = _page(db, organisation_id, rows, next_cursor, anonymous)
+    page = _page(db, organisation_id, rows, next_cursor, anonymous, reader=employee)
     for item in page.items:
         if item.action in allowed.masked_actions:
             item.changes = [Change(field=c.field, kind="hidden") for c in item.changes]
@@ -399,7 +414,7 @@ def record_history(
     return page
 
 
-def _list(db: Session, organisation_id: Optional[int], payload: AuditQuery):
+def _list(db: Session, organisation_id: Optional[int], payload: AuditQuery, kept: Optional[Any]):
     return repository.list_events(
         db,
         organisation_id=organisation_id,
@@ -413,6 +428,7 @@ def _list(db: Session, organisation_id: Optional[int], payload: AuditQuery):
         correlation_id=payload.correlation_id,
         occurred_from=payload.occurred_from,
         occurred_to=payload.occurred_to,
+        kept=kept,
         cursor=payload.cursor,
         limit=payload.limit,
     )

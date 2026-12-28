@@ -90,6 +90,8 @@ EXCEPTIONS = {
     ("DELETE", "/forms/{form_id}/customer-assignments/{assignment_id}"): "customers:read",
     # emailing an employee a reset link is part of managing their account
     ("POST", "/passwords/employees/{employee_id}/reset-link"): "employees:update",
+    # asked before changing the account, by whoever may
+    ("GET", "/employees/{employee_id}/open-tasks"): "employees:update",
 }
 # Needs tenants:*, which no role can hold since platform admin became a flag
 # (E0.2); the router is to be unmounted (E0.3).

@@ -1,7 +1,17 @@
-"""When a scheduled job last finished (T3.7.6), so that somebody else can tell
-that it stopped: a worker that is down can't say so itself.
+"""When the scheduler, the worker and each job were last heard of (T3.7.6), so
+that somebody else can tell that one stopped: a worker that is down can't say so
+itself.
 
-Three small keys in Redis for each job that is watched, next to the runner's
+One hash in Redis, "jobs:runs", for the health page and the outside monitor, with
+a time for each of:
+
+  scheduler     when it last came: the tick, or Beat when the jobs run on Celery
+  worker        when the Celery worker last took the small job made for this
+  done:<job>    when the job last finished without an error
+  failed:<job>  when it last failed for good, its retries used up
+  since         when the hash was first looked at; what counts for the others until they come
+
+And three small keys for each job that is watched, next to the runner's
 own "jobs","due" ones:
 
   jobs:done:<job>     when it last finished without an error
@@ -13,7 +23,7 @@ apart (`Pulse.reachable`): without Redis there is no worker, and one whose Redis
 can't be reached gets no jobs either.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -22,7 +32,11 @@ from loguru import logger
 from common.services.redis_client import get_redis, key as redis_key
 
 DEADLINES = "workflows.deadlines"
-WATCHED = frozenset({DEADLINES})  # only these are written down: Redis is small
+WATCHED = frozenset({DEADLINES})  # those whose lateness people are told of
+# Beat sends it and the worker takes it (celery_app.py, tasks.py)
+WORKER = "jobs.heartbeat"
+# how often the scheduler comes: the cron job's tick, and Beat with WORKER
+SCHEDULER_SECONDS = 60
 
 
 def _now() -> datetime:
@@ -49,9 +63,36 @@ def _unavailable(what: str, exc: Exception) -> None:
     logger.warning("jobs: {} ({})", what, type(exc).__name__)
 
 
+def _runs_key() -> str:
+    return redis_key("jobs", "runs")
+
+
+def _write_down(what: str) -> None:
+    """Never raises: a job, a tick or Beat doesn't fail over this."""
+    try:
+        client = get_redis()
+        if client is not None:
+            client.hset(_runs_key(), what, str(int(_now().timestamp())))
+    except Exception as exc:
+        _unavailable("a run could not be written down", exc)
+
+
+def scheduler_came() -> None:
+    _write_down("scheduler")
+
+
+def worker_alive() -> None:
+    _write_down("worker")
+
+
+def failed(job: str) -> None:
+    """Both runners call it when a job has used up its retries."""
+    _write_down(f"failed:{job}")
+
+
 def finished(job: str) -> None:
-    """Both runners call it after each job that went well. Never raises: a job
-    that is done doesn't fail over this."""
+    """Both runners call it after each job that went well."""
+    _write_down(f"done:{job}")
     if job not in WATCHED:
         return
     try:
@@ -66,6 +107,56 @@ def finished(job: str) -> None:
 
 def _time(raw: Optional[bytes]) -> Optional[datetime]:
     return datetime.fromtimestamp(float(raw), timezone.utc) if raw is not None else None
+
+
+@dataclass(frozen=True)
+class Runs:
+    """The hash. With no Redis (`set_up`) or one that doesn't answer
+    (`reachable`) nothing is known."""
+
+    since: Optional[datetime] = None
+    scheduler: Optional[datetime] = None
+    worker: Optional[datetime] = None
+    done: dict[str, datetime] = field(default_factory=dict)
+    failed: dict[str, datetime] = field(default_factory=dict)
+    set_up: bool = True
+    reachable: bool = True
+
+    @property
+    def known(self) -> bool:
+        return self.set_up and self.reachable
+
+    def late(self, last: Optional[datetime], every_seconds: float, now: datetime) -> bool:
+        """Whether something that comes every so often hasn't for too long. What
+        never came yet has as long as any other time, from the first look."""
+        since = last or self.since
+        return since is not None and (now - since).total_seconds() > late_after(every_seconds)
+
+
+def late_after(every_seconds: float) -> float:
+    return max(3 * every_seconds, 300)
+
+
+def runs() -> Runs:
+    try:
+        client = get_redis()
+        if client is None:
+            return Runs(set_up=False)
+        raw = {name.decode(): at for name, at in client.hgetall(_runs_key()).items()}
+        if "since" not in raw:
+            client.hsetnx(_runs_key(), "since", str(int(_now().timestamp())))
+            raw["since"] = client.hget(_runs_key(), "since")
+    except Exception as exc:
+        _unavailable("the last runs are unknown", exc)
+        return Runs(reachable=False)
+
+    def of(kind: str) -> dict[str, datetime]:
+        return {name.removeprefix(kind): _time(at) for name, at in raw.items() if name.startswith(kind)}
+
+    return Runs(
+        since=_time(raw["since"]), scheduler=_time(raw.get("scheduler")), worker=_time(raw.get("worker")),
+        done=of("done:"), failed=of("failed:"),
+    )
 
 
 def pulse(job: str) -> Pulse:

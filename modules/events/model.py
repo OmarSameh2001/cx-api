@@ -70,6 +70,14 @@ class OutboxEvent(Base):
             "id",
             postgresql_where=text("status = 'pending'"),
         ),
+        # and each organisation's part of it, as they take turns (common/turns.py)
+        Index(
+            "ix_event_outbox_turns",
+            "organisation_id",
+            "available_at",
+            "id",
+            postgresql_where=text("status = 'pending'"),
+        ),
         Index("ix_event_outbox_aggregate", "aggregate_type", "aggregate_id"),
         # the retention purge: handled events by age
         Index(

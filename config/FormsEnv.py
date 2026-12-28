@@ -1,6 +1,7 @@
 """Form settings that live on the server, not on each form (E2.2)."""
 
 import os
+from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 
@@ -13,9 +14,19 @@ def _int(name: str, default: str) -> int:
     return int(os.getenv(name, default))
 
 
+def _moment(name: str, default: str) -> datetime:
+    at = datetime.fromisoformat((os.getenv(name) or default).strip())
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
 # Signs prefilled links, resume links, edit links and shuffle seeds. Changing
 # it ends every link already handed out.
 FORM_LINK_SECRET = os.getenv("FORM_LINK_SECRET", AuthEnv.JWT_SECRET + ":forms")
+
+# Since when whoever sent a response reads why it was rejected (M3, B2). What a
+# reviewer or an approver wrote before this moment was written for colleagues,
+# so the sender is never shown it.
+SENDER_READS_REASONS_FROM = _moment("SENDER_READS_REASONS_FROM", "2026-12-28T00:00:00+00:00")
 
 # A public respondent's saved draft (save and continue later) expires this
 # many days after it was last saved.

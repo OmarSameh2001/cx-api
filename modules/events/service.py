@@ -12,7 +12,8 @@ each pending event to its registered handlers, one after the other:
 - the attempt is saved before the handlers run, so one that takes the process
   down counts as failed too and can't hold up the events behind it;
 - rows are locked with SKIP LOCKED, so two relays never take the same event;
-- failed events are kept until replay_failed() queues them again.
+- failed events are kept until replay_failed() queues them again, or until the
+  response they are about is deleted or anonymised (modules/retention).
 """
 
 import time

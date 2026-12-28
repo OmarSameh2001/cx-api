@@ -441,6 +441,32 @@ def get_dashboard(db: Session, dashboard_id: int, employee: EmployeePrincipal) -
     return _read(db, row, visible, employee)
 
 
+def broken_by_form(db: Session, form_id: int, employee: EmployeePrincipal) -> list[tuple[int, str]]:
+    """The (id, name) of the dashboards with a chart that can't be drawn from
+    the form as it is published now: a question it reads is gone, or is of
+    another type. None unless the caller may open dashboards and see the form."""
+    if not _holds(employee, "read"):
+        return []
+    try:
+        form, fields, _, _ = _source(db, employee, form_id)
+    except AppError:
+        return []
+
+    def fails(widget: dict[str, Any]) -> bool:
+        chart = Chart.model_validate(widget["chart"])
+        try:
+            compiler.compile_query(chart.query, fields, _scope(form, None))
+            _ensure_shape(chart, fields, "chart")
+        except AppError:
+            return True
+        return False
+
+    return [
+        (row.id, row.name) for row in repository.dashboards_on_form(db, employee.organisation_id, form_id)
+        if any(_form_of(w) == form_id and fails(w) for w in row.definition["widgets"])
+    ]
+
+
 def _log_data(row: Dashboard) -> dict[str, Any]:
     # nothing of the charts: they hold question texts and answers
     return {"title": row.name, "widgets": len(row.definition["widgets"])}

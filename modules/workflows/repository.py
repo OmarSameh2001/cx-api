@@ -1,9 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, defer, selectinload
+
+from modules.organisations.model import Organisation
 
 from .model import Workflow, WorkflowInstance, WorkflowVersion
 
@@ -164,17 +166,46 @@ def add_instance(db: Session, **values: Any) -> Optional[WorkflowInstance]:
     return db.scalars(stmt).one_or_none()
 
 
+def subscribed(organisation_id: Any, now: datetime) -> Any:
+    """The organisation of this column may still work: the condition for
+    subscriptions.policy.is_expired, whose day is UTC's too. What an ended one
+    has waiting stays as it is, and goes on once it has renewed."""
+    return ~(
+        select(Organisation.id)
+        .where(
+            Organisation.id == organisation_id,
+            Organisation.subscription_end < now.astimezone(timezone.utc).date(),
+        )
+        .exists()
+    )
+
+
 def _due(now: datetime) -> tuple[Any, ...]:
-    return WorkflowInstance.status == "running", WorkflowInstance.available_at <= now
+    return (
+        WorkflowInstance.status == "running", WorkflowInstance.available_at <= now,
+        subscribed(WorkflowInstance.organisation_id, now),
+    )
 
 
 def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
-    """The queue, as (instance id, organisation id), longest due first. Over
-    every organisation: the caller passes a system session."""
-    stmt = (
-        select(WorkflowInstance.id, WorkflowInstance.organisation_id)
+    """The queue, as (instance id, organisation id). The organisations take
+    turns, each with its longest due first, so the backlog of one doesn't hold
+    up the others. Over every organisation: the caller passes a system session."""
+    due = (
+        select(
+            WorkflowInstance.id, WorkflowInstance.organisation_id, WorkflowInstance.available_at,
+            func.row_number().over(
+                partition_by=WorkflowInstance.organisation_id,
+                order_by=(WorkflowInstance.available_at, WorkflowInstance.id),
+            ).label("turn"),
+        )
         .where(*_due(now))
-        .order_by(WorkflowInstance.available_at, WorkflowInstance.id)
+        .subquery("due")
+    )
+    stmt = (
+        select(due.c.id, due.c.organisation_id)
+        .where(due.c.turn <= limit)  # Postgres stops counting an organisation's there
+        .order_by(due.c.turn, due.c.available_at, due.c.id)
         .limit(limit)
     )
     return [(row.id, row.organisation_id) for row in db.execute(stmt)]

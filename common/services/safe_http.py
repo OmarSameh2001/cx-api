@@ -9,15 +9,20 @@ Rules: https only, no user name in the URL, and every address the host resolves
 to must be a public one (not private, loopback, link-local, multicast or
 reserved). The check is repeated when the connection is made, on the very
 address then connected to, so a host that answers differently the second time
-(DNS rebinding) is refused too. Redirects are never followed and the reply is
-size-limited. CONNECTORS_ALLOW_PRIVATE_URLS=true turns the address and https
+(DNS rebinding) is refused too. Redirects are never followed. The reply is
+size-limited and never unpacked, and `timeout` is for the whole call, not for
+each read: a server that answers a byte at a time is cut off too.
+CONNECTORS_ALLOW_PRIVATE_URLS=true turns the address and https
 rules off, for tests against a stand-in on this machine only.
 """
 
 import ipaddress
 import json
 import socket
-from typing import Any
+import threading
+import time
+from contextvars import ContextVar
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import requests
@@ -25,6 +30,7 @@ from requests.adapters import HTTPAdapter
 from urllib3 import PoolManager
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import HTTPError, ReadTimeoutError
 from urllib3.util import connection as urllib3_connection
 
 from config import ConnectorsEnv as Env
@@ -98,6 +104,60 @@ def check_url(url: str) -> tuple[str, int]:
     return host, port or (443 if parts.scheme == "https" else 80)
 
 
+# --- the time one call may take ---------------------------------------------------------
+
+
+class _TimeLimit:
+    """Ends the call's connection when its time is up. A socket's own timeout
+    starts again with every byte that arrives, so an answer that trickles in,
+    headers included, would never end."""
+
+    def __init__(self, seconds: float):
+        self.ends = time.monotonic() + seconds
+        self.expired = False
+        self._socket: Optional[socket.socket] = None
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def left(self) -> float:
+        return self.ends - time.monotonic()
+
+    def watch(self, sock: socket.socket) -> None:
+        # a second handle on the same connection: TLS takes the first one over
+        with self._lock:
+            self._release()
+            self._socket = sock.dup()
+            if self.expired:
+                self._cut()
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            self._cut()
+
+    def _cut(self) -> None:
+        if self._socket is not None:
+            try:
+                self._socket.shutdown(socket.SHUT_RDWR)  # wakes the read that waits on it
+            except OSError:
+                pass
+
+    def _release(self) -> None:
+        if self._socket is not None:
+            self._socket.close()
+            self._socket = None
+
+    def stop(self) -> None:
+        self._timer.cancel()
+        with self._lock:
+            self._release()
+
+
+_limit: ContextVar[Optional[_TimeLimit]] = ContextVar("safe_http_limit", default=None)
+
+
 # --- connecting only to the address that was checked ----------------------------------
 
 
@@ -105,14 +165,24 @@ def _connect(self):
     # Same as urllib3's HTTPConnection._new_conn, but the address connected
     # to is the one just checked. TLS still verifies the host name.
     last: OSError | None = None
+    limit = _limit.get()
     for address in resolve(self._dns_host, self.port):  # every one checked; the first that answers wins
+        timeout = self.timeout
+        if limit is not None:
+            timeout = min(timeout, limit.left())  # a host with many addresses gets no more time
+            if timeout <= 0:
+                raise TimeoutError("no time left")
         try:
-            return urllib3_connection.create_connection(
-                (address, self.port), self.timeout, source_address=self.source_address,
+            sock = urllib3_connection.create_connection(
+                (address, self.port), timeout, source_address=self.source_address,
                 socket_options=self.socket_options,
             )
         except OSError as exc:
             last = exc
+            continue
+        if limit is not None:
+            limit.watch(sock)
+        return sock
     raise last or OSError("no address")
 
 
@@ -138,8 +208,17 @@ class _Adapter(HTTPAdapter):
         self.poolmanager.pool_classes_by_scheme = {"http": _Pool, "https": _SecurePool}
 
 
+class _Session(requests.Session):
+    def get_redirect_target(self, resp):
+        # not even looked at: requests reads the whole body of a redirect first,
+        # however long it is
+        return None
+
+
 def _session() -> requests.Session:
-    session = requests.Session()
+    session = _Session()
+    # the reply isn't unpacked below, so a small one can't turn into a huge one
+    session.headers["Accept-Encoding"] = "identity"
     session.trust_env = False  # no proxy from the environment: it would bypass the address check
     adapter = _Adapter()
     session.mount("https://", adapter)
@@ -149,11 +228,12 @@ def _session() -> requests.Session:
 
 def post_json(url: str, payload: Any, *, timeout: float | None = None, text_reply: bool = False) -> Any:
     """POSTs JSON and returns the decoded JSON reply (or, with text_reply,
-    the reply as text: Slack webhooks answer "ok"). Raises UnsafeUrl or
-    HttpFailure."""
+    the reply as text: Slack webhooks answer "ok"). `timeout` is for the whole
+    call. Raises UnsafeUrl or HttpFailure."""
     check_url(url)
     timeout = timeout or Env.CONNECTORS_TIMEOUT_SECONDS
-    session = _session()
+    session, limit = _session(), _TimeLimit(timeout)
+    token = _limit.set(limit)
     try:
         with session.post(url, json=payload, timeout=timeout, allow_redirects=False, stream=True) as response:
             if 300 <= response.status_code < 400:
@@ -163,21 +243,25 @@ def post_json(url: str, payload: Any, *, timeout: float | None = None, text_repl
             if response.status_code >= 400:
                 raise HttpFailure("rejected", retryable=False, status=response.status_code)
             body = bytearray()
-            for chunk in response.iter_content(chunk_size=65536):
+            for chunk in response.raw.stream(65536, decode_content=False):
                 body.extend(chunk)
                 if len(body) > MAX_RESPONSE_BYTES:
                     raise HttpFailure("too_large", retryable=False, status=response.status_code)
+            if limit.expired:  # what was cut off can look like the end
+                raise HttpFailure("timeout", retryable=True)
             try:
                 if text_reply:
                     return bytes(body).decode("utf-8", errors="replace")
                 return json.loads(bytes(body).decode("utf-8"))
-            except (ValueError, UnicodeError):
+            except (ValueError, UnicodeError, RecursionError):
                 raise HttpFailure("not_json", retryable=False, status=response.status_code)
-    except requests.Timeout:
+    except (requests.Timeout, ReadTimeoutError):
         raise HttpFailure("timeout", retryable=True)
     except requests.exceptions.SSLError:
-        raise HttpFailure("tls_error", retryable=False)
-    except requests.RequestException:
-        raise HttpFailure("unreachable", retryable=True)
+        raise HttpFailure("timeout" if limit.expired else "tls_error", retryable=limit.expired)
+    except (requests.RequestException, HTTPError):
+        raise HttpFailure("timeout" if limit.expired else "unreachable", retryable=True)
     finally:
+        _limit.reset(token)
+        limit.stop()
         session.close()

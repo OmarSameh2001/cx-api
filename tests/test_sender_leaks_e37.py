@@ -228,16 +228,18 @@ AUDITOR = ("audit:read", "workflows:read")
 @pytest.fixture
 def desk(office, monkeypatch):  # noqa: F811
     """The office with what the audit log reads of a response and its form."""
-    for table, columns in (("submissions", ("user_id INTEGER", "customer_id INTEGER", "contact TEXT", "respondent_key TEXT")),
+    for table, columns in (("submissions", ("customer_id INTEGER", "contact TEXT", "respondent_key TEXT")),
                            ("forms", ("organisation_id INTEGER",))):
         for column in columns:
             sql(office, f"ALTER TABLE {table} ADD COLUMN {column}")
     sql(office, "UPDATE forms SET organisation_id = 10")
-    sql(office, f"UPDATE submissions SET user_id = {SENDER}")
     office.asked = []  # whose names a page looks up
     monkeypatch.setattr(audit_repo, "names", lambda db, *, organisation_id, wanted: (
         office.asked.append(wanted["employee"]) or {"employee": {i: f"P{i}" for i in wanted["employee"]}}
     ))
+    # the responses the reader may review (audit.access.unreviewed_rows)
+    office.readable = set()
+    monkeypatch.setattr(audit_repo, "readable_responses", lambda db, ids, **who: office.readable & set(ids))
     return office
 
 
@@ -279,8 +281,9 @@ def test_the_log_stops_naming_the_sender_once_the_form_is_anonymous(desk):
     for query in (f"?actor_id={SENDER}", f"?correlation_id={request}", f"?actor_id={SENDER}&action_prefix=submission.",
                   f"?actor_id={SENDER}&entity_type=workflow_instance&entity_id=1"):
         assert [e for e in events(desk, query) if e["action"] in OWN] == [], query
-    # who decided is still found
-    assert "workflow.task_decided" in {e["action"] for e in events(desk, "?actor_id=3")}
+    # nor who decided: the workflow found them as the sender's manager
+    assert events(desk, "?actor_id=3") == []
+    assert {e["actor_id"] for e in shown if e["action"] == "workflow.task_decided"} == {None}
     # the record's own history says the same
     assert {e["actor_id"] for e in history(desk) if e["action"] in OWN} == {None}
 
@@ -349,6 +352,7 @@ def test_the_runs_entries_keep_only_what_can_t_narrow_it_down(desk):
     desk.run()
     [task] = [t for t in tasks(desk) if t.instance_id == 2]
     reassign(desk, task.id, 3)
+    desk.readable = {500}
     entries = [e for e in events(desk) if e["entity_type"] == "workflow_instance"]
     keys = {k for e in entries for k in e["data"]}
     assert {"port", "branch_index", "missing", "tasks", "node", "to_employee"} <= keys

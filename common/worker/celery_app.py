@@ -10,9 +10,12 @@ in the queue too long, and keys carry REDIS_KEY_PREFIX.
 """
 
 from celery import Celery
+from celery.signals import after_task_publish, worker_process_init
 
+from common.services.text_scoring import embeddings
 from config import RedisEnv
 
+from . import heartbeat
 from .registry import JOBS
 
 if not RedisEnv.REDIS_URL:
@@ -59,5 +62,25 @@ celery_app.conf.update(
         }
         for name, job in JOBS.items()
         if job.every_seconds
+    } | {
+        heartbeat.WORKER: {
+            "task": heartbeat.WORKER,
+            "schedule": float(heartbeat.SCHEDULER_SECONDS),
+            "options": {"expires": heartbeat.SCHEDULER_SECONDS},
+        },
     },
 )
+
+
+@after_task_publish.connect(sender=heartbeat.WORKER, weak=False)
+def _beat_came(**_) -> None:
+    """In Beat, which alone sends this job: that it was sent shows that Beat
+    runs, whether or not a worker takes it."""
+    heartbeat.scheduler_came()
+
+
+@worker_process_init.connect(weak=False)
+def _load_the_grading_model(**_) -> None:
+    # in each process that runs jobs, and not in the one that started them: a
+    # loaded model doesn't survive a fork
+    embeddings.preload()

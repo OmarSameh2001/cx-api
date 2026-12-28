@@ -1,14 +1,14 @@
 import hmac
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from sqlalchemy.orm import Session
 
 from common import i18n
 from common.db_scope import organisation_scope
 from common.errors import AppError
-from config import GradingEnv
+from config import FormsEnv, GradingEnv
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal, Principal
 from modules.employees import repository as employees_repository
@@ -61,6 +61,7 @@ from .dto import (
     BulkGradeResult,
     BulkGrading,
     BulkGradingResponse,
+    DecisionRead,
     GradingUpdate,
     QuestionGrade,
     ScoreOverride,
@@ -72,6 +73,9 @@ from .dto import (
     SubmissionRead,
 )
 from .model import Submission
+
+if TYPE_CHECKING:
+    from modules.workflow_tasks.repository import SenderDecision
 
 
 GRACE = timedelta(seconds=30)
@@ -893,6 +897,10 @@ def in_reviewer_units(db: Session, submission: Submission, principal: Principal)
     are limited (E1.6). A respondent's own response is theirs anywhere."""
     if not isinstance(principal, EmployeePrincipal) or is_owner(submission, principal):
         return True
+    return _reviews_its_unit(db, submission, principal)
+
+
+def _reviews_its_unit(db: Session, submission: Submission, principal: EmployeePrincipal) -> bool:
     if results_service.reviews_whole_organisation(principal, submission.form):
         return True
     unit = counted_unit(db, submission)
@@ -910,6 +918,26 @@ def reviewer_conditions(principal: EmployeePrincipal, form: Optional[Form] = Non
     if results_service.reviews_whole_organisation(principal, form):
         return []
     return [repository.in_units_or_forms_of(results_service.visible_units(principal), principal.id)]
+
+
+def is_kept_from_subject(db: Session, submission: Submission, employee: EmployeePrincipal) -> bool:
+    """It is about the caller, who neither sent it nor may review it: nothing
+    else may tell them that it exists, such as its workflow."""
+    return submission.subject_employee_id == employee.id and not is_owner(submission, employee) and not (
+        form_access.can_review(employee, submission.form) and _reviews_its_unit(db, submission, employee)
+    )
+
+
+def kept_from_subject(employee: EmployeePrincipal) -> Optional[Any]:
+    """The same for a list: the ids of those responses, as a query. None for
+    an admin, who reviews everything. One they sent anonymously is among them:
+    only their own token tells whose it is, which a query can't ask."""
+    if employee.is_admin:
+        return None
+    return repository.kept_from_subject(
+        employee.id, employee.organisation_id, every_form=form_access.can_review_all(employee),
+        conditions=reviewer_conditions(employee),
+    )
 
 
 def _ensure_submitter_allowed(form: Form, principal_type: str) -> None:
@@ -1343,7 +1371,7 @@ def submit_submission(
     if person is not None:
         receipt.queue(
             db, live=submission.form, answered=form, answers=final_answers, email=person.email,
-            name=person.first_name, locale=locale,
+            name=person.first_name, locale=locale, submission_id=submission.id,
         )
     return repository.save(db, submission)
 
@@ -1477,8 +1505,50 @@ def _submitter_name(submission: Submission) -> Optional[str]:
     return None
 
 
-def serialize_read(submission: Submission, *, principal: Principal) -> SubmissionRead:
-    """Return a SubmissionRead with score nulled out when results are not yet revealed."""
+def workflow_decisions(db: Session, submissions: Iterable[Submission]) -> dict[int, "SenderDecision"]:
+    """What workflows made of these responses, by response id: one query for
+    all of them (none for drafts, which no workflow has)."""
+    from modules.workflow_tasks import repository as tasks_repository
+
+    ids: dict[int, list[int]] = {}
+    for s in submissions:
+        if s.status in FINALIZED and s.form is not None:
+            ids.setdefault(s.form.organisation_id, []).append(s.id)
+    found: dict[int, "SenderDecision"] = {}
+    for organisation_id, wanted in ids.items():  # one, but for a customer of several
+        found.update(tasks_repository.sender_decisions(db, organisation_id, wanted))
+    return found
+
+
+def _decision(submission: Submission, run: Optional["SenderDecision"]) -> Optional[DecisionRead]:
+    """What the sender is told came of their response. A workflow that is
+    still asking, or a review in progress, is "pending" whatever was decided
+    before: it may end otherwise. Else the later of the two decisions, as it
+    is the one that stands. Nothing on an anonymous response."""
+    if is_anonymous_now(submission):
+        return None
+    status = submission.review_status
+    if status == "in_review" or (run is not None and run.status == "pending"):
+        return DecisionRead(status="pending")
+    at = submission.reviewed_at
+    # nor what a reviewer wrote before senders could read it
+    written = submission.review_reason if at is not None and at >= FormsEnv.SENDER_READS_REASONS_FROM else None
+    if status is not None and (run is None or run.decided_at is None or (at is not None and at >= run.decided_at)):
+        # a workflow that rejects gives the review no reason: the approver's comment is it
+        reason = written or (run.reason if run is not None and run.status == status else None)
+        return DecisionRead(status=status, reason=reason if status == "rejected" else None, decided_at=at)
+    if run is None:
+        return None
+    return DecisionRead(
+        status=run.status, reason=run.reason if run.status == "rejected" else None, decided_at=run.decided_at,
+    )
+
+
+def serialize_read(
+    submission: Submission, *, principal: Principal, runs: Optional[dict[int, "SenderDecision"]] = None,
+) -> SubmissionRead:
+    """Return a SubmissionRead with score nulled out when results are not yet
+    revealed. `runs`: the workflow_decisions of the responses being read."""
     form = submission.form
 
     owner = is_owner(submission, principal)
@@ -1501,12 +1571,14 @@ def serialize_read(submission: Submission, *, principal: Principal) -> Submissio
     read.subject_unit_name = named["subject_unit_name"]
     _hide_sender(read, submission, owner=owner)
     read.scored = has_score(submission)
+    run = (runs or {}).get(submission.id)
     if is_reviewer:
-        read.review = review_view(submission)
+        read.review = review_view(submission, by_workflow=run is not None and run.by_workflow_pending)
     if not revealed:
         read.score = None
     if owner and form is not None:
         read.editable_until = behaviour.editable_until(form, submission)
+        read.decision = _decision(submission, run)
     return read
 
 
@@ -1521,7 +1593,7 @@ REVIEW_MOVES: dict[Optional[str], set[str]] = {
 }
 
 
-def review_view(submission: Submission) -> ReviewRead:
+def review_view(submission: Submission, *, by_workflow: bool = False) -> ReviewRead:
     assignee = getattr(submission, "review_assignee", None)
     due = submission.review_due_at
     return ReviewRead(
@@ -1533,13 +1605,16 @@ def review_view(submission: Submission) -> ReviewRead:
         reviewed_at=submission.reviewed_at,
         reviewed_by=submission.reviewed_by,
         reason=submission.review_reason,
+        by_workflow=by_workflow,
     )
 
 
 def _may_review(db: Session, submission: Submission, person, *, new: bool) -> bool:
     """`person` reviews the form and, if they are `new` to this response,
-    could open it: it counts under their units (in_reviewer_units, M5). One
-    who already has it keeps it: the panel sends them along with a new date."""
+    could open it to review it: it counts under their units (M5). One who
+    already has it keeps it: the panel sends them along with a new date. That
+    somebody sent it themselves doesn't count: accepted for that alone, it
+    would tell who sent an anonymous one."""
     from modules.auth import repository as auth_repository
 
     claims = auth_repository.get_role_claims(db, person.role_id) if person.role_id is not None else None
@@ -1552,7 +1627,7 @@ def _may_review(db: Session, submission: Submission, person, *, new: bool) -> bo
         return True
     # their units as their own token would carry them
     units = units_repository.get_descendant_unit_ids(db, person.unit_id) if person.unit_id is not None else []
-    return in_reviewer_units(db, submission, EmployeePrincipal(
+    return _reviews_its_unit(db, submission, EmployeePrincipal(
         id=person.id, jti="", organisation_id=person.organisation_id, is_admin=is_admin, permissions=permissions,
         unit_id=person.unit_id, assigned_unit_ids=units,  # no session: only asked about, never signed in
     ))
@@ -1610,13 +1685,21 @@ def apply_review_status(
     return changes
 
 
+def _held_by_workflow(db: Session, submission: Submission) -> bool:
+    """A workflow with an approval is under way on it. The caller holds the
+    response's lock, without which no workflow starts or moves."""
+    run = workflow_decisions(db, [submission]).get(submission.id)
+    return run is not None and run.by_workflow_pending
+
+
 def change_review(
     db: Session, *, submission_id: int, payload: ReviewUpdate, principal: Principal,
 ) -> Submission:
     """Moves a finished response's review on (T2.10.13): in review, then
     approved or rejected (with a reason), and back to review to reopen it;
-    who reviews it and by when. The form's reviewers only, like grading.
-    The change goes to the audit log and out as submission.status_changed,
+    who reviews it and by when. The form's reviewers only, like grading, and
+    never on their own response. While a workflow has it approved, its status
+    is the workflow's to change. The change goes to the audit log and out as submission.status_changed,
     in the same transaction; a new assignee is told in the app. Workflows
     change the status with apply_review_status."""
     if not isinstance(principal, EmployeePrincipal):
@@ -1625,6 +1708,10 @@ def change_review(
     form = submission.form
     if not form_access.can_review(principal, form):
         raise AppError(403, "submissions.review_denied")
+    if is_owner(submission, principal):
+        # by the caller's own token, so on an anonymous response it tells
+        # nobody but its sender
+        raise AppError(403, "submissions.review_own")
     ensure_in_reviewer_units(db, submission, principal)
     if submission.status not in FINALIZED:
         raise AppError(409, "submissions.not_finalized")
@@ -1639,10 +1726,13 @@ def change_review(
         # someone who could open the response: they are told, with a link to it
         if not _may_review(db, submission, person, new=person.id != submission.review_assignee_id):
             raise AppError(422, "submissions.review_assignee_invalid")
-        # someone to review a response nobody reviews yet puts it in review
-        if status is None and payload.status is None:
+        # someone to review a response nobody reviews yet puts it in review,
+        # unless a workflow has it: that doesn't move the review on when it ends
+        if status is None and payload.status is None and not _held_by_workflow(db, submission):
             status = "in_review"
     if payload.status is not None and payload.status != submission.review_status:
+        if _held_by_workflow(db, submission):
+            raise AppError(409, "submissions.review_by_workflow")
         if payload.status not in REVIEW_MOVES[submission.review_status]:
             raise AppError(
                 409, "submissions.review_move", from_status=submission.review_status or "none", to=payload.status,
@@ -1696,10 +1786,10 @@ def reveal_submission(
 
 
 def serialize_detail(
-    submission: Submission, *, principal: Principal
+    submission: Submission, *, principal: Principal, runs: Optional[dict[int, "SenderDecision"]] = None,
 ) -> SubmissionDetail:
     """Serialize a submission for the detail endpoint, reveal-gating sensitive bits.
-    Questions come from the version answered, not the form as it is now."""
+    `runs` as for serialize_read. Questions come from the version answered, not the form as it is now."""
     form = as_answered(submission) if submission.form is not None else None
 
     owner = is_owner(submission, principal)
@@ -1763,6 +1853,7 @@ def serialize_detail(
         base.score = None
     if owner and form is not None:
         base.editable_until = behaviour.editable_until(form, submission)
+        base.decision = _decision(submission, (runs or {}).get(submission.id))
     return SubmissionDetail(
         **base.model_dump(),
         can_review=is_reviewer,

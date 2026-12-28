@@ -19,6 +19,8 @@ can never be sent.
 """
 
 import importlib
+import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional, Sequence
 
@@ -45,6 +47,9 @@ SLACK_ADDRESS = "organisation-slack"  # what a Slack delivery stores instead of 
 TEAMS_ADDRESS = "organisation-teams"  # the same for Teams
 # channels that post once to the organisation's own channel, not per person
 _SHARED = {"slack": SLACK_ADDRESS, "teams": TEAMS_ADDRESS}
+# the template that names who sent a response, and the one that doesn't
+NAMES_SENDER, NAMES_NOBODY = "submission.received", "submission.received_anonymous"
+_RESPONSE_LINK = re.compile(r"/submissions/([0-9]{1,18})")
 
 
 def _now() -> datetime:
@@ -138,6 +143,12 @@ def channel_enabled(channel: str) -> bool:
     return messaging.is_enabled(channel)
 
 
+def channel_sends(channel: str) -> bool:
+    """Whether messages on this channel leave the server: "log" only writes
+    them to its log."""
+    return any(name != "log" for name in messaging.configured(channel))
+
+
 def slack_destination(db: Session, organisation_id: int) -> Optional[str]:
     """Where the organisation's Slack alerts go: its own webhook URL, read from
     its own row. None means it has none (or it can't be read), and then
@@ -222,6 +233,31 @@ def _tell(db: Session, row: NotificationDelivery) -> None:
         logger.exception("delivery {}: the {} listener failed", row.id, row.template)
 
 
+# --- who sent a response ------------------------------------------------------------
+
+
+def _response_id(row: Notification | NotificationDelivery) -> Optional[int]:
+    """The response it is about. From its link, when it was made before the id was kept."""
+    found = (row.params or {}).get("submission_id")
+    if found is None and row.link:
+        match = _RESPONSE_LINK.fullmatch(row.link)
+        found = match.group(1) if match else None
+    return int(found) if found is not None else None
+
+
+def _templates(db: Session, rows: Sequence[Notification | NotificationDelivery], organisation_id: int) -> list[str]:
+    """Each row's template as it may be read now. The name of who sent a
+    response was put in the message when it came in: it is left out once the
+    form is anonymous, or the response anonymised or gone. One query at most."""
+    ids = {i for i in (_response_id(r) for r in rows if r.template == NAMES_SENDER) if i is not None}
+    named = repository.responses_that_name_their_sender(
+        db, organisation_id=organisation_id, submission_ids=sorted(ids),
+    ) if ids else set()
+    return [
+        NAMES_NOBODY if r.template == NAMES_SENDER and _response_id(r) not in named else r.template for r in rows
+    ]
+
+
 # --- sending ------------------------------------------------------------------------
 
 
@@ -232,7 +268,9 @@ def _absolute(link: Optional[str]) -> Optional[str]:
 
 
 def message_for(row: NotificationDelivery) -> messaging.Message:
-    text = templates.render(row.template, row.params, row.locale)
+    session = object_session(row)
+    [template] = _templates(session, [row], row.organisation_id) if session is not None else [row.template]
+    text = templates.render(template, row.params, row.locale)
     # one line: a line break isn't allowed in an email's subject
     subject = " ".join(text.title.split())
     link = _absolute(row.link)
@@ -240,7 +278,6 @@ def message_for(row: NotificationDelivery) -> messaging.Message:
     if row.channel in _SHARED:
         # looked up now, from the delivery's own organisation: a webhook
         # cleared since is not used, and one is never read from another row
-        session = object_session(row)
         address = (
             _shared_destination(session, row.channel, row.organisation_id) if session is not None else None
         ) or ""
@@ -291,18 +328,23 @@ def send_one(row: NotificationDelivery) -> None:
 
 def deliver_due(db: Session, *, limit: Optional[int] = None) -> dict[str, int]:
     """One worker run: claims due deliveries (committed, so another worker
-    skips them), sends each, and commits each result."""
+    skips them), sends each, and commits each result. When its time is up it
+    gives back those it hasn't begun, for the next run."""
+    started = time.monotonic()
     counts = {"sent": 0, "failed": 0, "retrying": 0}
     # an ended subscription sends nothing: its pending deliveries are skipped
     # first (in-app notifications still appear in the bell)
     if repository.skip_due_of_ended_subscriptions(db, today=subscription_policy.today()):
         db.commit()
-    rows = repository.claim_due(
-        db, now=_now(), limit=limit or Env.NOTIFICATIONS_DELIVER_BATCH_SIZE,
-        hold=timedelta(seconds=Env.NOTIFICATIONS_SENDING_TIMEOUT_SECONDS),
-    )
+    now, hold = _now(), timedelta(seconds=Env.NOTIFICATIONS_SENDING_TIMEOUT_SECONDS)
+    rows = repository.claim_due(db, now=now, limit=limit or Env.NOTIFICATIONS_DELIVER_BATCH_SIZE, hold=hold)
+    claimed = [(row.id, getattr(row, "was_due_at", None) or now) for row in rows]
     db.commit()
-    for row in rows:
+    for done, row in enumerate(rows):
+        if time.monotonic() - started > Env.NOTIFICATIONS_DELIVER_MAX_SECONDS:
+            repository.release(db, claimed[done:], held_until=now + hold)
+            db.commit()
+            break
         with organisation_scope(db, row.organisation_id):
             send_one(row)
             _tell(db, row)
@@ -314,10 +356,10 @@ def deliver_due(db: Session, *, limit: Optional[int] = None) -> dict[str, int]:
 # --- the bell -----------------------------------------------------------------------
 
 
-def _read(row: Notification, locale: str) -> NotificationRead:
-    text = templates.render(row.template, row.params, locale)
+def _read(row: Notification, template: str, locale: str) -> NotificationRead:
+    text = templates.render(template, row.params, locale)
     return NotificationRead(
-        id=row.id, template=row.template, title=text.title, body=text.body, link=row.link,
+        id=row.id, template=template, title=text.title, body=text.body, link=row.link,
         created_at=row.created_at, read_at=row.read_at,
     )
 
@@ -332,7 +374,7 @@ def list_mine(
     more = len(rows) > limit
     rows = rows[:limit]
     return NotificationPage(
-        items=[_read(r, locale) for r in rows],
+        items=[_read(r, t, locale) for r, t in zip(rows, _templates(db, rows, employee.organisation_id))],
         next_before_id=rows[-1].id if more and rows else None,
         unread=repository.unread_count(db, recipient_id=employee.id),
     )

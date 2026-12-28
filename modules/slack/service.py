@@ -21,6 +21,7 @@ from common.services.messaging.base import MessagingError
 from common.services.messaging.chat import is_slack_webhook, post_webhook
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
+from modules.notifications.service import channel_sends
 from modules.organisations.model import Organisation
 
 from . import repository
@@ -44,9 +45,10 @@ def _own(db: Session, viewer: EmployeePrincipal) -> Organisation:
 
 
 def _read(org: Organisation) -> SlackSettings:
+    on = channel_sends("slack")
     if not org.slack_webhook_encrypted:
-        return SlackSettings(configured=False)
-    return SlackSettings(configured=True, webhook_masked=secrets.mask(org.slack_webhook_hint))
+        return SlackSettings(configured=False, channel_on=on)
+    return SlackSettings(configured=True, webhook_masked=secrets.mask(org.slack_webhook_hint), channel_on=on)
 
 
 def get_settings(db: Session, *, viewer: EmployeePrincipal) -> SlackSettings:

@@ -28,6 +28,7 @@ import db as database
 from config import WorkflowsEnv as Env
 from modules.events import service as events
 from modules.submissions import repository as submissions_repository
+from modules.units import repository as units_repository
 from modules.workflow_tasks import repository as tasks_repository
 from modules.workflow_tasks.model import WorkflowTask
 
@@ -46,31 +47,47 @@ def _now() -> datetime:
 # --- the deadline has passed -----------------------------------------------------
 
 
+def _why_not(step: Step, tasks: list[WorkflowTask], head: int) -> Optional[str]:
+    """Why this head can't take the task over; None when they can."""
+    if step.data["subject"]["id"] == head:
+        # a task shows the answers: nobody is given those about themselves
+        return "about_them"
+    if any(t.assignee_id == head and t.status != "cancelled" for t in tasks):
+        return "already_asked"
+    if step.data["requester"]["id"] == head:  # not known on an anonymous response, so nothing tells
+        return "own_request"
+    return None
+
+
 def _head(step: Step, tasks: list[WorkflowTask]) -> tuple[Optional[int], Optional[str]]:
-    """The head who takes the task over, or why they can't: the same limits
-    as when an admin gives it to someone (workflow_tasks.service.reassign)."""
+    """The head who takes the task over, or why nobody can: the same limits
+    as when an admin gives it to someone (workflow_tasks.service.reassign).
+    When the head of the unit can't, the head of the unit above it is meant,
+    and so on up; the reason is the first one's."""
     approval = tasks[0].kind == "approval"
     if approval and context.is_anonymous(step.submission):
         # Nobody approves what they sent. Passing over a head who did would say
         # it was them, so here no head takes it over, whoever sent it
         return None, "anonymous_response"
-    found = people.find(
-        step.db, step.node.config.deadline.escalation.to, step.data, organisation_id=step.instance.organisation_id
-    )
-    if not found.employees:
-        return None, found.reason
-    [head] = found.employees
-    if step.data["subject"]["id"] == head:
-        # a task shows the answers: nobody is given those about themselves
-        return None, "about_them"
-    # retention takes out who has voted, so nobody can say whether they did
+    # retention takes out who has voted, so nobody can say whether a head did
     if any(t.status == "done" and not t.trace for t in tasks):
         return None, "votes_unknown"
-    if any(t.assignee_id == head and t.status != "cancelled" for t in tasks):
-        return None, "already_asked"
-    if approval and step.instance.requester_id == head:
-        return None, "own_request"
-    return head, None
+    rule, organisation_id = step.node.config.deadline.escalation.to, step.instance.organisation_id
+    first: Optional[str] = None
+    passed: set[int] = set()  # units can be in a loop
+    while True:
+        found = people.find(step.db, rule, step.data, organisation_id=organisation_id)
+        head = found.employees[0] if found.employees else None
+        reason = found.reason if head is None else _why_not(step, tasks, head)
+        if reason is None:
+            return head, None
+        first = first or reason
+        passed.add(found.unit_id)
+        unit = units_repository.get_unit(step.db, found.unit_id) if found.unit_id is not None else None
+        above = unit.parent_unit_id if unit is not None and unit.organisation_id == organisation_id else None
+        if above is None or above in passed:
+            return None, first
+        rule = rule.model_copy(update={"unit_id": above})
 
 
 def _reassign(step: Step, tasks: list[WorkflowTask], due: list[WorkflowTask], head: int) -> dict[str, Any]:

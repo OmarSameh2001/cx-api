@@ -551,11 +551,30 @@ _SIGNATURES: dict[str, tuple[bytes, ...]] = {
     "image/png": (b"\x89PNG\r\n\x1a\n",),
     "image/gif": (b"GIF87a", b"GIF89a"),
 }
+_HEIF_TYPES = ("image/heic", "image/heif")
+# HEVC pictures and bursts (heic, heix and hevc are iPhone's and Samsung's), and
+# the general brands some phones put first
+_HEIF_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs", b"mif1", b"msf1"}
+
+
+def _starts_like_heif(head: bytes) -> bool:
+    """A HEIC or HEIF file opens with an `ftyp` box: its size, "ftyp", the main
+    brand, a version, then every brand the file is compatible with. Phones differ
+    in which one they put first. AVIF has the same box and names a general brand
+    too, but is another type."""
+    size = int.from_bytes(head[:4], "big")
+    if head[4:8] != b"ftyp" or not 16 <= size <= 1024:
+        return False
+    names = head[8:12] + head[16:size]
+    brands = {names[i:i + 4] for i in range(0, len(names) - 3, 4)}
+    return bool(brands & _HEIF_BRANDS) and not brands & {b"avif", b"avis"}
 
 
 def content_matches_type(content_type: str, head: bytes) -> bool:
     """False when the bytes are plainly not what `content_type` says: a
-    JPEG, PNG, GIF, WebP or PDF that doesn't start like one."""
+    JPEG, PNG, GIF, WebP, HEIC or PDF that doesn't start like one."""
+    if content_type in _HEIF_TYPES:
+        return _starts_like_heif(head)
     if content_type == "image/webp":
         return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
     if content_type == "application/pdf":
@@ -565,7 +584,7 @@ def content_matches_type(content_type: str, head: bytes) -> bool:
 
 
 def sniffed_type(content_type: str) -> bool:
-    return content_type == "application/pdf" or content_type == "image/webp" or content_type in _SIGNATURES
+    return content_type in ("application/pdf", "image/webp", *_HEIF_TYPES) or content_type in _SIGNATURES
 
 
 def complete(db: Session, *, file_id: int, actor: Actor) -> StoredFile:

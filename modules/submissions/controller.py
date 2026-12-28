@@ -29,6 +29,12 @@ from .dto import (
 )
 
 
+def _read(db: Session, submission, principal: Principal) -> SubmissionRead:
+    return service.serialize_read(
+        submission, principal=principal, runs=service.workflow_decisions(db, [submission]),
+    )
+
+
 def list_submissions(
     db: Session,
     *,
@@ -58,8 +64,9 @@ def list_submissions(
         filters=filters,
         review_in=review_in,
     )
+    runs = service.workflow_decisions(db, items)
     return Page(
-        items=[service.serialize_read(i, principal=principal) for i in items],
+        items=[service.serialize_read(i, principal=principal, runs=runs) for i in items],
         total=total,
         limit=limit,
         offset=offset,
@@ -72,7 +79,7 @@ def get_submission(
     submission = service.get_submission(
         db, submission_id=submission_id, principal=principal
     )
-    return service.serialize_read(submission, principal=principal)
+    return _read(db, submission, principal)
 
 
 def get_submission_detail(
@@ -81,7 +88,9 @@ def get_submission_detail(
     submission = service.get_submission(
         db, submission_id=submission_id, principal=principal
     )
-    detail = service.serialize_detail(submission, principal=principal)
+    # only its sender is told what came of it here
+    runs = service.workflow_decisions(db, [submission]) if service.is_owner(submission, principal) else None
+    detail = service.serialize_detail(submission, principal=principal, runs=runs)
     if detail.fields and detail.fields[0].question is not None and submission.form is not None:
         # questions are shown (revealed): so are their pictures
         detail.media = forms_service.media_for(db, as_answered(submission), with_theme=False)
@@ -185,7 +194,7 @@ def edit_submission(
     submission = service.edit_submission(
         db, submission_id=submission_id, answers=payload.answers, principal=principal
     )
-    return service.serialize_read(submission, principal=principal)
+    return _read(db, submission, principal)
 
 
 def grade_submission(
@@ -206,7 +215,7 @@ def change_review(
     db: Session, submission_id: int, payload: ReviewUpdate, principal: Principal
 ) -> SubmissionRead:
     submission = service.change_review(db, submission_id=submission_id, payload=payload, principal=principal)
-    return service.serialize_read(submission, principal=principal)
+    return _read(db, submission, principal)
 
 
 def reveal_submission(
@@ -215,7 +224,7 @@ def reveal_submission(
     submission = service.reveal_submission(
         db, submission_id=submission_id, principal=principal
     )
-    return service.serialize_read(submission, principal=principal)
+    return _read(db, submission, principal)
 
 
 def delete_submission(

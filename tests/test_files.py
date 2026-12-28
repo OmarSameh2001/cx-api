@@ -124,6 +124,12 @@ def jpeg_bytes(w=4000, h=3000, gps=True) -> bytes:
     return out.getvalue()
 
 
+def heic_bytes(w=800, h=600) -> bytes:
+    out = BytesIO()
+    Image.new("RGB", (w, h), (120, 160, 200)).save(out, "HEIF", quality=60)
+    return out.getvalue()
+
+
 # --- limits ----------------------------------------------------------------------
 
 def test_type_matching_and_blocked_types():
@@ -352,3 +358,83 @@ def test_upload_endpoint_and_limits_endpoint(client, store, storage, file_form):
 
     res = client.get("/files/limits/form_answer", headers=employee_token(id=1, organisation_id=1))
     assert res.status_code == 200 and res.json()["max_mb"] == 10
+
+
+# --- pictures: only the kinds the app reads (M3 check, A5) ------------------------------
+
+def ftyp(*brands: bytes, size=None) -> bytes:
+    """The first box of a HEIC file: main brand, version, compatible brands."""
+    names = brands[0] + b"\0\0\0\0" + b"".join(brands[1:])
+    return (size or 8 + len(names)).to_bytes(4, "big") + b"ftyp" + names + b"\0\0\0\x0cmeta"
+
+
+@pytest.mark.parametrize("content_type", ["image/heic", "image/heif"])
+@pytest.mark.parametrize("brands", [
+    (b"heic", b"mif1", b"heic"),  # iPhone
+    (b"heic", b"mif1", b"MiHB", b"MiHA", b"heix", b"MiHE", b"MiPr", b"miaf", b"heic", b"tmap"),  # iPhone, HDR
+    (b"heix", b"mif1", b"heix"),  # 10 bits
+    (b"mif1", b"mif1", b"heic"),  # Samsung puts the general one first
+    (b"mif1", b"heic"), (b"heic",),
+    (b"msf1", b"hevc", b"heic"), (b"hevc", b"msf1", b"hevc"),  # bursts
+])
+def test_the_heic_files_phones_make_are_taken(content_type, brands):
+    assert files.content_matches_type(content_type, ftyp(*brands))
+
+
+@pytest.mark.parametrize("head", [
+    b"", b"\xff\xd8\xff\xe0" + b"\0" * 40, b"%PDF-1.7 ftypheic", b"MZ\x90\0ftypheic",
+    ftyp(b"isom", b"iso2", b"avc1", b"mp41"),  # a video
+    ftyp(b"avif", b"avif", b"mif1", b"miaf"), ftyp(b"mif1", b"avif"),  # AVIF names a general brand too
+    ftyp(b"heic", size=8), b"\0\0\0\x18ftyp",  # cut short
+])
+@pytest.mark.parametrize("content_type", ["image/heic", "image/heif"])
+def test_other_files_named_heic_are_not(content_type, head):
+    assert files.sniffed_type(content_type) and not files.content_matches_type(content_type, head)
+
+
+def test_a_heic_photo_is_uploaded_and_becomes_a_web_picture(db, store, storage, file_form):
+    data = heic_bytes()
+    assert files.content_matches_type("image/heic", data[:1100])
+    start = files.add(db, actor=employee(), purpose="form_answer", name="IMG_1.HEIC", content_type="image/heic",
+                      size=len(data), form_id=7, field_id=101)
+    storage.objects[start.file.key] = (data, "image/heic")
+    file = files.complete(db, file_id=start.file.id, actor=employee())
+    assert (file.status, file.processing) == ("ready", "pending")
+    out = images.compress(data, ImagePolicy())
+    assert (out.content_type, out.width, out.height) == ("image/webp", 800, 600)
+
+
+def test_a_page_called_heic_is_refused(db, store, storage, file_form):
+    data = b"<html>" + b" " * 100
+    start = files.add(db, actor=employee(), purpose="form_answer", name="a.heic", content_type="image/heic",
+                      size=len(data), form_id=7, field_id=101)
+    storage.objects[start.file.key] = (data, "image/heic")
+    with pytest.raises(HTTPException) as exc:
+        files.complete(db, file_id=start.file.id, actor=employee())
+    assert (exc.value.status_code, exc.value.code) == (415, "files.content_mismatch")
+    assert start.file.status == "deleted"
+
+
+@pytest.mark.parametrize("fmt", ["TGA", "ICO", "PCX", "PPM", "SGI", "JPEG2000", "AVIF"])
+def test_a_picture_of_another_kind_reaches_no_decoder(fmt):
+    """Whatever it was called: Pillow could read each of these."""
+    out = BytesIO()
+    Image.new("RGB", (32, 32)).save(out, fmt)
+    with pytest.raises(images.ImageError):
+        images.dimensions(out.getvalue())
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF", "HEIF"])
+def test_the_kinds_the_app_takes_are_read(fmt):
+    out = BytesIO()
+    Image.new("RGB", (32, 16)).save(out, fmt)
+    assert images.dimensions(out.getvalue()) == (32, 16)
+    assert images.thumbnail(out.getvalue(), 8).content_type == "image/webp"
+
+
+def test_a_phone_photo_with_a_second_picture_inside_is_read():
+    """MPO: Samsung's and older iPhones' depth photos, named .jpg."""
+    out = BytesIO()
+    Image.new("RGB", (40, 30)).save(out, "MPO", save_all=True, append_images=[Image.new("RGB", (40, 30))])
+    assert files.content_matches_type("image/jpeg", out.getvalue()[:1100])
+    assert images.dimensions(out.getvalue()) == (40, 30)

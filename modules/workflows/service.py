@@ -25,6 +25,7 @@ from common.errors import AppError, CodedHTTPException
 from common.fingerprint import fingerprint, wanted_by
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
+from modules.dashboards import service as dashboards_service
 from modules.employees import repository as employees_repository
 from modules.forms import access as form_access
 from modules.forms import behaviour, logic
@@ -38,7 +39,7 @@ from modules.units import repository as units_repository
 from . import checks, repository
 from .document import WorkflowDocument
 from .dto import (
-    FormFieldsRead, HiddenFieldRead, IssueRead, QuestionRead, ReferencesRead, VersionRead, VersionSummary,
+    AffectedDashboard, AffectedRead, AffectedWorkflow, FormFieldsRead, HiddenFieldRead, IssueRead, QuestionRead, ReferencesRead, VersionRead, VersionSummary,
     WorkflowCreate, WorkflowRead, WorkflowSummary, WorkflowUpdate,
 )
 from .model import Workflow, WorkflowVersion
@@ -349,10 +350,13 @@ def update_workflow(
 # --- publishing ------------------------------------------------------------------
 
 
-def _issues(db: Session, row: Workflow, locale: str) -> list[IssueRead]:
-    found = checks.check(
-        db, WorkflowDocument.model_validate(row.draft), organisation_id=row.organisation_id, workflow_id=row.id
-    )
+def _issues(
+    db: Session, row: Workflow, locale: str, document: Optional[WorkflowDocument] = None
+) -> list[IssueRead]:
+    """Of the draft, or of another `document` of the workflow's."""
+    if document is None:
+        document = WorkflowDocument.model_validate(row.draft)
+    found = checks.check(db, document, organisation_id=row.organisation_id, workflow_id=row.id)
     return [
         IssueRead(
             code=i.code, node_id=i.node_id, edge_id=i.edge_id, field=i.field, message=i18n.t(i.code, locale, **i.params)
@@ -364,6 +368,25 @@ def _issues(db: Session, row: Workflow, locale: str) -> list[IssueRead]:
 def check_workflow(db: Session, workflow_id: int, employee: EmployeePrincipal, locale: str) -> list[IssueRead]:
     """What the saved draft still needs before it can be published."""
     return _issues(db, _get(db, workflow_id, employee), locale)
+
+
+def affected_by_form(db: Session, form_id: int, employee: EmployeePrincipal, locale: str) -> AffectedRead:
+    """After a form is published: the live workflows that use it and whose
+    running version now has something to fix, and the dashboards with a chart
+    that can't be drawn any more."""
+    organisation_id = employee.organisation_id
+    if not forms_repository.names_in_organisation(db, [form_id], organisation_id):
+        raise AppError(404, "forms.not_found")
+    workflows = []
+    for row, version in repository.live_versions(db, organisation_id):
+        document = WorkflowDocument.model_validate(version.document)
+        if form_id not in checks.ids_used(document).get("form", ()):
+            continue
+        issues = _issues(db, row, locale, document)
+        if issues:
+            workflows.append(AffectedWorkflow(id=row.id, name=row.name, issues=issues))
+    dashboards = dashboards_service.broken_by_form(db, form_id, employee)
+    return AffectedRead(workflows=workflows, dashboards=[AffectedDashboard(id=i, name=name) for i, name in dashboards])
 
 
 def publish_workflow(

@@ -63,7 +63,8 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         return None
 
     async def dispatch(self, request: Request, call_next):
-        if request.method == "OPTIONS" or self._is_public(request.url.path):
+        # the path that is routed: request.url is built with the Host header, which the caller writes
+        if request.method == "OPTIONS" or self._is_public(request.scope["path"]):
             return await call_next(request)
 
         token = self._extract_token(request)

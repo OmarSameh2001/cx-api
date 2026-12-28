@@ -60,8 +60,9 @@ def run_scheduled_jobs() -> dict:
     if RedisEnv.JOBS_RUNNER == "celery":
         health.watch()
         return {"runner": "celery"}
-    from common.worker import inline
+    from common.worker import heartbeat, inline
 
+    heartbeat.scheduler_came()
     tick = inline.run_due_jobs()
     health.watch()
     return {

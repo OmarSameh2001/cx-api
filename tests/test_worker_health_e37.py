@@ -37,6 +37,7 @@ SECRET = "test-cron-secret"
 CRON = {"Authorization": f"Bearer {SECRET}"}
 PLATFORM = employee_token(id=6, organisation_id=10, is_platform_admin=True)
 START = datetime(2026, 12, 26, 9, 0, tzinfo=timezone.utc)
+RUNS = f"{RedisEnv.REDIS_KEY_PREFIX}jobs:runs"
 DONE, SINCE, ALERTED = (f"{RedisEnv.REDIS_KEY_PREFIX}jobs:{k}:workflows.deadlines" for k in ("done", "since", "alerted"))
 
 
@@ -45,6 +46,7 @@ class FakeRedis:
 
     def __init__(self, clock):
         self.clock, self.data, self.ends, self.down = clock, {}, {}, False
+        self.runs = {}  # the hash of every job's last run (M3 check)
 
     def _live(self, key):
         if self.down:
@@ -64,6 +66,23 @@ class FakeRedis:
         if ex is not None:
             self.expire(key, ex)
         return True
+
+    def hset(self, key, field, value):
+        self._live(key)
+        assert key == RUNS
+        self.runs[field.encode()] = value.encode()
+
+    def hsetnx(self, key, field, value):
+        self._live(key)
+        self.runs.setdefault(field.encode(), value.encode())
+
+    def hget(self, key, field):
+        self._live(key)
+        return self.runs.get(field.encode())
+
+    def hgetall(self, key):
+        self._live(key)
+        return dict(self.runs)
 
     def expire(self, key, seconds):
         if self._live(key):
@@ -162,9 +181,11 @@ def test_the_inline_runner_writes_down_a_run_that_went_well(store, clock, monkey
         raise ValueError
 
     assert not inline.run(Job(heartbeat.DEADLINES, broken)).ok and store.data == {}
+    assert list(store.runs) == [b"failed:workflows.deadlines"]
     assert inline.run(Job("events.relay", lambda: 1)).ok and store.data == {}  # Redis is kept small
     assert inline.run(Job(heartbeat.DEADLINES, lambda: 1)).result == 1
     assert list(store.data) == [DONE] and heartbeat.pulse(heartbeat.DEADLINES).last == clock.now
+    assert set(heartbeat.runs().done) == {"events.relay", heartbeat.DEADLINES}
 
 
 def test_so_does_the_worker(store, clock):
@@ -181,6 +202,7 @@ def test_so_does_the_worker(store, clock):
     other.apply()
     assert store.data == {}
     assert job.apply().result == 1 and heartbeat.pulse(heartbeat.DEADLINES).last == clock.now
+    assert set(heartbeat.runs().done) == {"events.relay", heartbeat.DEADLINES}
 
 
 def test_the_job_that_is_watched_exists():
@@ -208,6 +230,63 @@ def pulse(client):
     assert res.status_code == (200 if res.json()["ok"] else 503)
     last = res.json()["deadlines_last_run_at"]
     return res.json()["ok"], datetime.fromisoformat(last) if last else None
+
+
+def the_rest_runs(*but):
+    """What else the monitor asks about, just now."""
+    heartbeat.scheduler_came()
+    for job in {"events.relay", "notifications.deliver", heartbeat.DEADLINES} - {heartbeat.DEADLINES, *but}:
+        heartbeat.finished(job)
+
+
+@pytest.mark.parametrize("stopped", ["scheduler", "events.relay", "notifications.deliver"])
+def test_the_monitor_also_hears_of_the_others(client, store, clock, queues, stopped):
+    """The deadline job runs all along."""
+    the_rest_runs()
+    heartbeat.finished(heartbeat.DEADLINES)
+    assert pulse(client)[0] is True
+    clock.later(seconds=301)
+    heartbeat.finished(heartbeat.DEADLINES)
+    kept = dict(store.runs)
+    the_rest_runs(stopped)
+    if stopped == "scheduler":
+        store.runs[b"scheduler"] = kept[b"scheduler"]
+    assert pulse(client)[0] is False
+    # the page inside the app says about the deadline job what it always did
+    assert client.get("/jobs/health", headers=PLATFORM).json()["ok"] is True
+    the_rest_runs()
+    assert pulse(client)[0] is True
+
+
+def test_one_that_keeps_failing_is_as_late_as_one_that_stopped(client, store, clock):
+    the_rest_runs()
+    heartbeat.finished(heartbeat.DEADLINES)
+    for _ in range(6):
+        clock.later(minutes=1)
+        the_rest_runs("events.relay")
+        heartbeat.finished(heartbeat.DEADLINES)
+        heartbeat.failed("events.relay")
+    assert pulse(client)[0] is False
+
+
+def test_a_job_switched_off_is_not_missed(client, store, clock, monkeypatch):
+    from config import EventsEnv
+
+    the_rest_runs()
+    clock.later(days=1)
+    heartbeat.finished(heartbeat.DEADLINES)
+    the_rest_runs("events.relay")
+    assert pulse(client)[0] is False
+    monkeypatch.setattr(EventsEnv, "EVENTS_RELAY_SECONDS", 0)
+    assert pulse(client)[0] is True
+
+
+@pytest.mark.parametrize("production", [True, False])
+def test_no_redis_at_all_is_a_problem_in_production(client, monkeypatch, production):
+    from config import AuthEnv
+
+    monkeypatch.setattr(AuthEnv, "IS_PRODUCTION", production)
+    assert pulse(client) == (not production, None)
 
 
 def test_on_time_then_late_then_on_time(client, store, clock):
@@ -240,7 +319,8 @@ def test_without_redis_it_is_unknown(client, store, clock, queues, monkeypatch, 
     store.down = down
     if not down:
         monkeypatch.setattr(heartbeat, "get_redis", lambda: None)
-    assert pulse(client) == (ok, None)
+    # a monitor isn't told that all is well when nobody can know
+    assert pulse(client) == (not down, None)
     body = client.get("/jobs/health", headers=PLATFORM).json()
     assert (body["ok"], body["deadlines_last_run_at"], body["runner"]) == (ok, None, runner)
     assert "secret" not in str(log)
@@ -263,7 +343,7 @@ def test_a_job_that_is_switched_off_is_never_late(client, store, clock, mail, mo
     heartbeat.finished(heartbeat.DEADLINES)
     clock.later(days=30)
     store.down = down
-    assert pulse(client)[0] is True
+    assert pulse(client)[0] is not down  # the other jobs are unknown then
     tick(clock, 3)
     assert mail.messages == [] and errors(log) == []
 
@@ -274,8 +354,10 @@ def test_a_last_run_that_redis_dropped_counts_from_then(client, store, clock):
     assert SINCE not in store.data
     clock.later(days=90)
     store.data.pop(DONE)
+    the_rest_runs()
     assert pulse(client) == (True, None)
     clock.later(seconds=301)
+    the_rest_runs()
     assert pulse(client) == (False, None)
 
 
@@ -378,8 +460,9 @@ def test_each_count_is_of_what_its_job_takes(depth, job, index):
     db = Asked()
     assert depth(db, now=START) == (0, None)
     job(db)
-    counted, taken = db.sql
-    assert where(counted) == where(taken) and index in where(counted)
+    # taken by turns of the organisations, which puts the condition in subqueries
+    counted, *taken = db.sql
+    assert taken and all(where(counted) in sql for sql in taken) and index in where(counted)
     # a count and a time, and no other column
     assert re.match(r"SELECT count\((?:\*|DISTINCT workflow_tasks\.instance_id)\) AS \w+, min\([\w.]+\) AS \w+ FROM ", counted), counted
 
@@ -464,6 +547,7 @@ def test_the_email_is_in_their_language_and_says_only_how_long(store, clock, mai
     clock.later(minutes=7)
     tick(clock)
     english, arabic = mail.messages
+    assert all("/health" in part for m in mail.messages for part in (m.text, m.html))  # the page with the numbers
     assert (english.channel, english.locale, arabic.locale) == ("email", "en", "ar")
     assert "background jobs are not running" in english.subject and "for 7 minutes" in english.text
     assert "المهام الخلفية متوقفة" in arabic.subject and 'dir="rtl"' in arabic.html

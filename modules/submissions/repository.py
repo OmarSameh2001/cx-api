@@ -55,6 +55,24 @@ def sender_may_be_told() -> Any:
     return Submission.form_id.not_in(select(Form.id).where(Form.type == "questionnaire", flag.in_(("true", "1"))))
 
 
+def kept_from_subject(
+    employee_id: int, organisation_id: int, *, every_form: bool, conditions: Sequence[Any],
+) -> Any:
+    """The ids of the responses about this employee that they must not find
+    out about, as a query (submissions.service.is_kept_from_subject): not sent by them,
+    and not theirs to review. `every_form`: they review any form's, within
+    `conditions` (service.reviewer_conditions); else only their own forms'."""
+    about = (Submission.organisation_id == organisation_id, Submission.subject_employee_id == employee_id)
+    reviews = conditions if every_form else (Form.created_by == employee_id,)
+    # correlate(None): it stands inside queries that read submissions themselves
+    reviewed = select(Submission.id).join(Form, Form.id == Submission.form_id).where(*about, *reviews).correlate(None)
+    return (
+        select(Submission.id)
+        .where(*about, Submission.user_id.is_distinct_from(employee_id), Submission.id.not_in(reviewed))
+        .correlate(None)
+    )
+
+
 def _apply_filters(
     stmt,
     *,

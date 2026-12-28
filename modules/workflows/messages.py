@@ -3,7 +3,8 @@ theirs to do, reminders, escalations, and how their request ended.
 
 Each goes out on the channels of its node, in the step's transaction. They
 name the step, the form and the deadline: never an answer, a comment or who
-sent the response. Nobody to tell is not an error.
+sent the response. The one exception is the sender, who is told why it was
+rejected. Nobody to tell is not an error.
 
 Slack and Teams are the organisation's own channel, which many people read:
 one post there each time, however many people are asked.
@@ -52,11 +53,12 @@ def _params(step: Step, due_at: Optional[datetime]) -> dict[str, Any]:
 def _tell(
     step: Step, template: str, groups: list[Group], *, due_at: Optional[datetime] = None,
     post: Optional[str] = None, post_link: Optional[str] = task_link(), only_direct: bool = False,
-    alert: bool = False,
+    alert: bool = False, personal: Optional[dict[str, Any]] = None,
 ) -> Sent:
     """Tells each person once, with the link of the first group they are in,
     and the organisation's channel once, with `post` when that needs another
-    template. `alert`: the channel hears of it even with nobody to tell."""
+    template. `alert`: the channel hears of it even with nobody to tell.
+    `personal`: what only the people are told, never the channel."""
     channels = step.node.config.channels
     direct = [c for c in channels if c not in SHARED_CHANNELS]
     shared = [] if only_direct else [c for c in channels if c in SHARED_CHANNELS]
@@ -64,9 +66,11 @@ def _tell(
     sent = {"recipients": 0, "in_app": 0, "deliveries": 0}
     if not (direct or shared) or not (any(ids for ids, _ in groups) or (alert and shared)):
         return sent
-    params, organisation_id = _params(step, due_at), step.instance.organisation_id
+    shown, organisation_id = _params(step, due_at), step.instance.organisation_id
 
-    def notify(ids: list[int], template: str, link: Optional[str], channels: list[str], **more: Any) -> None:
+    def notify(
+        ids: list[int], template: str, link: Optional[str], channels: list[str], params: dict[str, Any], **more: Any
+    ) -> None:
         in_app, deliveries = notifications.notify(
             step.db, organisation_id=organisation_id, recipient_ids=ids, template=template, params=params,
             link=link, channels=channels, **more,
@@ -78,18 +82,20 @@ def _tell(
         new = [i for i in dict.fromkeys(ids) if i not in told]
         told.update(dict.fromkeys(new))
         if new and direct:
-            notify(new, template, link, direct)
+            notify(new, template, link, direct, {**(personal or {}), **shown})
     if shared:
-        notify(list(told), post or template, post_link, shared, without_people=alert)
+        notify(list(told), post or template, post_link, shared, shown, without_people=alert)
     return {**sent, "recipients": len(told)}
 
 
 def _whose(step: Step, tasks: list[WorkflowTask]) -> list[Group]:
     """Who each task waits for: its assignee, or whoever holds its role in the
-    unit, but not to approve what they sent."""
+    unit, but not to approve what they sent. Nor who the response is about,
+    unless it is theirs as its sender."""
     organisation_id = step.instance.organisation_id
     assigned = [t.assignee_id for t in tasks if t.assignee_id is not None]
     active = employees_repository.active_ids_in_organisation(step.db, assigned, organisation_id) if assigned else set()
+    subject = step.submission.subject_employee_id if step.instance.submission_id is not None else None
     groups: list[Group] = []
     for task in tasks:
         ids: list[int] = []
@@ -103,6 +109,8 @@ def _whose(step: Step, tasks: list[WorkflowTask]) -> list[Group]:
                 # None on an anonymous response: leaving its sender out would tell the others who it was
                 requester = step.data["requester"]["id"]
                 ids = [i for i in ids if i != requester]
+        if not tasks_repository.is_senders(task):
+            ids = [i for i in ids if i != subject]
         groups.append((ids, task_link(task)))
     return groups
 
@@ -154,11 +162,18 @@ def escalated_to(step: Step, task: WorkflowTask) -> Sent:
 
 
 def outcome(step: Step) -> None:
-    """To whoever sent the response, at an end node. "completed" tells nobody,
-    and neither does the end of an anonymous response."""
+    """To whoever sent the response, at an end node, with what the approver who
+    rejected it wrote. "completed" tells nobody, and neither does the end of an
+    anonymous response."""
     result = step.node.config.outcome
     if result == "completed" or not step.node.config.channels:
         return
     requester = step.data["requester"]["id"]
-    if requester is not None:
-        _tell(step, f"workflow.{result}", [([requester], OWN_RESPONSES)], post_link=None)
+    if requester is None:
+        return
+    reason = tasks_repository.rejection_reason(step.instance.decisions) if result == "rejected" else None
+    template = f"workflow.{result}"
+    _tell(
+        step, f"{template}_because" if reason else template, [([requester], OWN_RESPONSES)], post=template,
+        post_link=None, personal={"reason": reason} if reason else None,
+    )

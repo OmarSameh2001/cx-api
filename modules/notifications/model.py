@@ -74,11 +74,17 @@ class NotificationDelivery(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
+    # not a column: when it was due before a worker claimed it (repository.claim_due)
+    was_due_at = None
+
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'sending', 'sent', 'failed', 'skipped')",
                         name="ck_notification_deliveries_status"),
         # the worker's queue: only rows still to send
         Index("ix_notification_deliveries_due", "next_attempt_at",
+              postgresql_where=text("status IN ('pending', 'sending')")),
+        # and each organisation's part of it, as they take turns (common/turns.py)
+        Index("ix_notification_deliveries_turns", "organisation_id", "next_attempt_at", "id",
               postgresql_where=text("status IN ('pending', 'sending')")),
         Index("ix_notification_deliveries_notification", "notification_id",
               postgresql_where=text("notification_id IS NOT NULL")),

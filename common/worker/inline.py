@@ -62,6 +62,7 @@ def run(job: Job, **kwargs: Any) -> JobRun:
         except Exception as exc:
             if attempt == attempts:
                 logger.error("job {} [{}] failed for good: {!r}", job.name, run_id, exc)
+                heartbeat.failed(job.name)
                 _record_failure(job, run_id, kwargs, attempt - 1, exc)
                 return JobRun(job.name, False, attempt, error=f"{type(exc).__name__}: {exc}")
             delay = min(2 ** (attempt - 1), RedisEnv.INLINE_RETRY_BACKOFF_MAX_SECONDS)

@@ -58,10 +58,8 @@ def set_review_status(step: Step, config: SetReviewStatus) -> dict[str, Any]:
     now = submission.review_status
     if now == wanted:
         return {"status": wanted, "changed": False}
-    # one nobody reviews may go straight to any status: the workflow is its
-    # review. Otherwise the moves a person may make
-    if now is not None and wanted not in submissions_service.REVIEW_MOVES[now]:
-        raise StepFailed("review_move")
+    # Any status may follow any other, unlike when a person changes it: the
+    # workflow is the review, and what somebody decided by hand doesn't stop it
     submissions_service.apply_review_status(
         step.db, submission, status=wanted, workflow_instance_id=step.instance.id,
     )

@@ -431,7 +431,7 @@ def submit_public(
         # a copy of the answers to the address they gave (T2.11.11); none on an anonymous form
         receipt.queue(
             db, live=live, answered=form, answers=answers, email=submission.contact.get("email"),
-            name=submission.contact.get("first_name"), locale=payload.locale,
+            name=submission.contact.get("first_name"), locale=payload.locale, submission_id=submission.id,
         )
     db.commit()
     db.refresh(submission)

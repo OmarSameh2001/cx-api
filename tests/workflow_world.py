@@ -22,6 +22,7 @@ from sqlalchemy.pool import QueuePool
 
 import db as database
 from common.db_scope import SYSTEM, organisation_of
+from config import FormsEnv
 from modules.audit.model import AuditEvent
 from modules.employees import repository as employees_repo
 from modules.employees.model import Employee
@@ -37,12 +38,14 @@ from modules.workflow_tasks.model import WorkflowTask
 from modules.workflows import deadlines, engine, handlers
 from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
 from tests.conftest import make_form, make_submission, republish
+from tests.rows import jsonb_extract_path_text
 
 ORG, OTHER = 10, 20
 # an answer that must never leave the response, but for the message it is put in
 SECRET = "Zanzibar"
 
 _TABLES = """
+CREATE TABLE organisations (id INTEGER PRIMARY KEY, subscription_end DATE);
 CREATE TABLE workflows (
     id INTEGER PRIMARY KEY, organisation_id INTEGER, name TEXT, description TEXT, status TEXT, draft TEXT,
     current_version_id INTEGER, created_by INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -299,6 +302,7 @@ def world(monkeypatch):
         def connected(raw, record):
             raw.isolation_level = None  # BEGIN is sent below, so savepoints work
             raw.create_function("set_config", 3, set_config)
+            raw.create_function("jsonb_extract_path_text", -1, jsonb_extract_path_text)
 
         @event.listens_for(sql_engine, "begin")
         def begun(connection):
@@ -318,6 +322,8 @@ def world(monkeypatch):
                 yield db
 
         monkeypatch.setattr(database, "organisation_session", opened)
+        # its clock stands before the moment senders are told why
+        monkeypatch.setattr(FormsEnv, "SENDER_READS_REASONS_FROM", datetime(2026, 12, 1, tzinfo=timezone.utc))
         monkeypatch.setattr(engine, "_now", lambda: world.now)
         monkeypatch.setattr(deadlines, "_now", lambda: world.now)
 

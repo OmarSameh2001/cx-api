@@ -5,14 +5,16 @@ token (or, in the job, from the organisation being processed)."""
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import String, cast, delete, func, null, select, update
+from sqlalchemy import String, and_, cast, delete, exists, func, null, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modules.customer_assignments.model import FormCustomerAssignment
 from modules.customers.model import Customer
+from modules.events.model import OutboxEvent
 from modules.files.model import StoredFile
 from modules.forms.model import Form
 from modules.notifications.model import Notification, NotificationDelivery
+from modules.notifications.service import NAMES_SENDER
 from modules.organisations.model import Organisation
 from modules.results.model import SubmissionValue
 from modules.submissions.model import Submission
@@ -157,21 +159,41 @@ def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: li
 
 
 def delete_workflow_messages(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
-    """The messages, sent or not, of the workflows these responses started:
-    they can quote the answers (submission_id: workflows/actions.py)."""
+    """The messages, sent or not, about these responses. They can quote the
+    answers (their workflows', the copy to whoever sent it) or name who sent
+    it ("Sara answered X"). Each has the response's id in its parameters."""
     if not submission_ids:
         return
     wanted = [str(i) for i in submission_ids]
+    links = [f"/submissions/{i}" for i in submission_ids]
     for model in (NotificationDelivery, Notification):  # a delivery points at its notification
         db.execute(
             delete(model)
             .where(
                 model.organisation_id == organisation_id,
-                # compared as text: a value that isn't a number would fail a cast to one
-                cast(model.params["submission_id"].as_string(), String).in_(wanted),
+                or_(
+                    # compared as text: a value that isn't a number would fail a cast to one
+                    cast(model.params["submission_id"].as_string(), String).in_(wanted),
+                    # made before the name's message had the id
+                    and_(model.template == NAMES_SENDER, model.link.in_(links)),
+                ),
             )
             .execution_options(synchronize_session=False)
         )
+
+
+def delete_events_of_removed_responses(db: Session) -> int:
+    """The finished events, failed ones too, of responses that were deleted or
+    anonymised: they say who sent it, and an error can quote an answer. Over
+    every organisation, from the job. A pending one is left to run, and goes
+    the next time: its handlers find the response gone, or without its data."""
+    kept = exists().where(Submission.id == OutboxEvent.aggregate_id, Submission.anonymised_at.is_(None))
+    result = db.execute(
+        delete(OutboxEvent)
+        .where(OutboxEvent.aggregate_type == "submission", OutboxEvent.status.in_(("done", "failed")), ~kept)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount or 0
 
 
 def set_choice_value(db: Session, *, organisation_id: int, submission_id: int, field_id: int, kept: Any) -> None:

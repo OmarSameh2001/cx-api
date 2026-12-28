@@ -454,9 +454,11 @@ def test_retention_works_for_one_organisation_at_a_time(system, monkeypatch):
 
     monkeypatch.setattr(retention.repository, "organisation_ids_with_retention", lambda db: [10, 20])
     monkeypatch.setattr(retention, "apply_for_organisation", apply)
+    monkeypatch.setattr(retention.repository, "delete_events_of_removed_responses",
+                        lambda db: worked_as.append(("events", seen(db))) or 0)
     with pytest.raises(RuntimeError, match=r"\[10\]"):
         retention.apply_retention(system)
-    assert worked_as == [(10, "10"), (20, "20")]
+    assert worked_as == [(10, "10"), (20, "20"), ("events", "")]  # those of every organisation
     assert seen(system) == ""
 
 
@@ -580,6 +582,8 @@ PLATFORM_ONLY = [
     ("DELETE", "/subscription-plans/{plan_id}", None),
     # how much waits in the queues, over every organisation (T3.7.6)
     ("GET", "/jobs/health", None),
+    # and everything else on the health page (M3 check)
+    ("GET", "/system/health", None),
 ]
 SIGN_IN = [
     ("POST", "/auth/employee/login"),
@@ -688,6 +692,8 @@ def test_these_are_all_the_files_that_open_a_system_session():
         "common/worker/base_task.py", "common/worker/inline.py", "common/worker/registry.py",
         # which platform admins to tell that the worker stopped
         "modules/jobs/health.py",
+        # a platform admin's health page: counted in a thread, which can't use the request's session
+        "modules/system/service.py",
         # sign-in, and the emails it sends after answering
         "modules/auth/route.py", "modules/sso/route.py", "modules/passwords/route.py", "modules/passwords/service.py",
         # whose link, tablet or domain this is

@@ -13,6 +13,7 @@ from modules.auth.route import current_employee
 from . import controller
 from .catalogue import NodeTypeRead
 from .dto import (
+    AffectedRead,
     CheckRead,
     FormFieldsRead,
     ReferencesRead,
@@ -77,6 +78,18 @@ def get_form_fields(
     """The questions and hidden fields of a form's published version, for the
     rule editor. Never the right answers, the points or the form's own rules."""
     return controller.get_form_fields(db, form_id, employee)
+
+
+@router.get("/affected-by-form/{form_id}", response_model=AffectedRead)
+@require_permission("workflows:read")
+def affected_by_form(
+    form_id: int, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """What the form's published version breaks: live workflows that use it and
+    now have issues, and dashboards (with dashboards:read) with a chart on a
+    question that is gone. Ask after publishing a form."""
+    return controller.affected_by_form(db, form_id, employee, i18n.request_locale(request))
 
 
 @router.get("/{workflow_id}", response_model=WorkflowRead)

@@ -28,6 +28,9 @@ from .document import Edge, WorkflowDocument, output_ports
 # ones: sent on purpose, those would pass for the app's own. The "workflow."
 # ones neither: the engine sends them by itself (messages.py).
 WORKFLOW_TEMPLATES = frozenset({"system.message"})
+# what a document may hold but nothing runs yet (M4; engine.EXECUTORS): an
+# instance would fail there
+UNSUPPORTED = frozenset({"form", "wait", "sub_workflow"})
 
 
 @dataclass(frozen=True)
@@ -208,6 +211,8 @@ def _escalation(node: Any) -> Any:
 
 def _settings(node: Any) -> Iterator[Issue]:
     config = node.config
+    if node.type in UNSUPPORTED:
+        yield _issue("step_not_supported", node)
 
     def required(value: Any, code: str, field: str) -> Iterator[Issue]:
         if value is None or value == [] or value == "":

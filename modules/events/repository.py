@@ -4,6 +4,8 @@ from typing import Any, Optional, Sequence
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from common import turns
+
 from .model import OutboxEvent, ProcessedEvent
 
 
@@ -18,13 +20,8 @@ def _due(now: datetime) -> tuple[Any, ...]:
 
 
 def pending_event_ids(db: Session, *, now: datetime, limit: int) -> list[int]:
-    stmt = (
-        select(OutboxEvent.id)
-        .where(*_due(now))
-        .order_by(OutboxEvent.available_at, OutboxEvent.id)
-        .limit(limit)
-    )
-    return list(db.execute(stmt).scalars().all())
+    """The organisations take turns, each with its oldest event first."""
+    return turns.due_ids(db, OutboxEvent, OutboxEvent.available_at, _due(now), limit=limit)
 
 
 def pending_depth(db: Session, *, now: datetime) -> tuple[int, Optional[datetime]]:

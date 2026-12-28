@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Iterable, Optional, Sequence
 
-from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, or_, select, text, tuple_
+from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, not_, or_, select, text, tuple_
 from sqlalchemy.orm import Session
 
 from modules.employees.model import Employee
@@ -12,12 +12,13 @@ from modules.roles.model import Role
 from modules.submissions.model import Submission
 from modules.units.model import Unit
 from modules.workflow_tasks.model import WorkflowTask
+from modules.workflows.model import WorkflowInstance
 
 from .model import AuditEvent as AE
 
 # made by who sent a response: on an anonymous one, the actor is that person
 RESPONDENT_ACTIONS = ("submission.edited", "workflow.task_resubmitted")
-# made by whoever had the task, which can be the sender's own (_somebody_elses)
+# made by whoever had the task, whose name can say who the sender is (_somebody_elses)
 TASK_ACTIONS = ("workflow.task_claimed", "workflow.task_decided")
 
 
@@ -40,18 +41,33 @@ def _escaped(prefix: str) -> str:
 
 
 def _somebody_elses() -> Any:
-    """Not a task the workflow gave to whoever sent the response, as in
-    workflow_tasks.service._is_senders. After retention nobody can tell, so
-    then it is taken for one."""
-    rule = WorkflowTask.trace["kind"].as_string()
+    """Not a task whose name says who sent the response: the workflow gave it
+    to the sender, or to somebody it found by them (their manager, the head of
+    their unit), as in workflow_tasks.service._names_sender. After retention
+    nobody can tell, so then it is taken for one."""
+    trace = WorkflowTask.trace
+    rule, moved = trace["kind"].as_string(), trace["reassigned"].as_string().is_not(None)
+    # who moved it last: nobody, when a deadline did ("escalated" says so too, since M3)
+    moved_by = func.jsonb_extract_path_text(trace, "reassigned", "-1", "by")
+    unknown = (
+        select(WorkflowInstance.id)
+        .where(WorkflowInstance.id == WorkflowTask.instance_id, WorkflowInstance.requester_id.is_(None))
+        .exists()
+    )
     return and_(
-        WorkflowTask.kind != "revision", rule.is_not(None),
-        or_(rule != "requester", WorkflowTask.trace["reassigned"].as_string().is_not(None)),
+        WorkflowTask.kind != "revision", rule.is_not(None), or_(rule != "requester", moved),
+        or_(
+            unknown,  # the workflow didn't know the sender, so nobody was found by them
+            and_(
+                trace["escalated"].as_string().is_(None), or_(not_(moved), moved_by.is_not(None)),
+                or_(trace["of"].as_string().is_distinct_from("requester"), moved),
+            ),
+        ),
     )
 
 
 def tasks_of_others(db: Session, ids: Iterable[int], *, organisation_id: Optional[int]) -> set[int]:
-    """Which of these workflow tasks weren't the sender's own."""
+    """Which of these workflow tasks have a name that doesn't tell the sender."""
     wanted = sorted(ids)
     if not wanted:
         return set()
@@ -61,19 +77,21 @@ def tasks_of_others(db: Session, ids: Iterable[int], *, organisation_id: Optiona
     return set(db.execute(stmt).scalars().all())
 
 
+def _response() -> Any:
+    """The response an entry is about; null: none."""
+    return case((AE.entity_type == "submission", AE.entity_id), else_=AE.data["submission_id"].as_integer())
+
+
 def _sender_may_be_named() -> Any:
-    """The entry isn't the sender's own, or its response is a named one: the
+    """The entry's name doesn't tell the sender, or its response is a named one: the
     rule of access.anonymous_rows and access.sender_rows, for a filter. One it
     can't tell stays out."""
-    response = case(
-        (AE.entity_type == "submission", AE.entity_id), else_=AE.data["submission_id"].as_integer()
-    )
     anonymous = func.coalesce(func.lower(cast(Form.settings["anonymous"].as_string(), String)), "false")
     named = (
         select(Submission.id)
         .join(Form, Form.id == Submission.form_id)
         .where(
-            Submission.id == response,
+            Submission.id == _response(),
             or_(
                 Submission.user_id.is_not(None), Submission.customer_id.is_not(None),
                 func.coalesce(Submission.respondent_key, "") == "",
@@ -110,12 +128,16 @@ def list_events(
     correlation_id: Optional[uuid.UUID] = None,
     occurred_from: Optional[datetime] = None,
     occurred_to: Optional[datetime] = None,
+    kept: Optional[Any] = None,
     cursor: Optional[str] = None,
     limit: int = 50,
 ) -> tuple[list[AE], Optional[str]]:
     """Newest first, keyset-paged on (occurred_at, id), so a page deep in the
     log costs the same as the first. `organisation_id` None means
-    platform-level entries (no organisation), never "every organisation"."""
+    platform-level entries (no organisation), never "every organisation".
+    `kept`: the responses the reader mustn't find out about
+    (submissions.service.kept_from_subject), whose entries are left out here,
+    as a page that came back shorter would tell of them."""
     stmt = select(AE)
     if organisation_id is None:
         stmt = stmt.where(AE.organisation_id.is_(None))
@@ -139,6 +161,8 @@ def list_events(
         stmt = stmt.where(AE.actor_id == actor_id)
     if correlation_id is not None:
         stmt = stmt.where(AE.correlation_id == correlation_id)
+    if kept is not None:
+        stmt = stmt.where(or_(_response().is_(None), _response().not_in(kept)))
     if actor_id is not None or correlation_id is not None:
         # both would find what the entry itself doesn't say
         stmt = stmt.where(_sender_may_be_named())
@@ -174,6 +198,29 @@ def responses(db: Session, ids: Iterable[int], *, organisation_id: Optional[int]
     if organisation_id is not None:
         stmt = stmt.where(Submission.organisation_id == organisation_id, Form.organisation_id == organisation_id)
     return list(db.execute(stmt).all())
+
+
+def readable_responses(
+    db: Session, ids: Iterable[int], *, organisation_id: int, every_form: bool, reader_id: int,
+    conditions: Sequence[Any],
+) -> set[int]:
+    """Which of these responses the reader may review: of any form, or only of
+    those they made, within `conditions` (submissions.service.reviewer_conditions).
+    Never what they sent themselves."""
+    wanted = sorted(ids)
+    if not wanted:
+        return set()
+    stmt = (
+        select(Submission.id)
+        .join(Form, Form.id == Submission.form_id)
+        .where(
+            Submission.id.in_(wanted), Submission.organisation_id == organisation_id,
+            Form.organisation_id == organisation_id, Submission.user_id.is_distinct_from(reader_id), *conditions,
+        )
+    )
+    if not every_form:
+        stmt = stmt.where(Form.created_by == reader_id)
+    return set(db.scalars(stmt))
 
 
 def names(

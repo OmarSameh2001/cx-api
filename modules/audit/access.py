@@ -29,6 +29,13 @@ ANONYMOUS_RUN_DATA = frozenset({
 })
 
 
+# which way a condition went, which tells of the answers it read
+CONDITION_DATA = frozenset({"port", "branch_index"})
+# why somebody wasn't asked: that the response is about them, or that they sent
+# it. Left out whatever it says, or its absence would say that
+REASON_DATA = frozenset({"missing", "reason"})
+
+
 @dataclass(frozen=True)
 class RecordAccess:
     organisation_id: int
@@ -112,11 +119,14 @@ def _workflow_instance(db: Session, employee: EmployeePrincipal, record_id: int)
         raise AppError(404, "workflows.instance_not_found")
     # an entry from before the form was made anonymous names who sent it
     from modules.submissions import repository as submissions_repository
+    from modules.submissions import service as submissions_service
     from modules.workflows import context
 
     submission = None
     if instance.submission_id is not None:
         submission = submissions_repository.get_submission(db, instance.submission_id)
+    if submission is not None and submissions_service.is_kept_from_subject(db, submission, employee):
+        raise AppError(404, "workflows.instance_not_found")
     anonymous = submission is not None and context.is_anonymous(submission)
     return RecordAccess(instance.organisation_id, anonymous=anonymous)
 
@@ -166,9 +176,9 @@ def anonymous_rows(db: Session, rows: Sequence[AuditEvent], organisation_id: Opt
 def sender_rows(
     db: Session, rows: Sequence[AuditEvent], anonymous: frozenset[int], organisation_id: Optional[int]
 ) -> frozenset[int]:
-    """Those of the `anonymous` entries that whoever sent the response made:
-    what only they can do, and what was done in a task that was theirs. At most
-    one query for the page."""
+    """Those of the `anonymous` entries whose actor says who sent the response:
+    what only the sender can do, and what was done in a task that was theirs or
+    went to somebody found by them. At most one query for the page."""
     about = [row for row in rows if row.id in anonymous]
     of_task = {row.id: (row.data or {}).get("task_id") for row in about if row.action in audit_repository.TASK_ACTIONS}
     others = audit_repository.tasks_of_others(
@@ -178,3 +188,36 @@ def sender_rows(
         row.id for row in about
         if row.action in audit_repository.RESPONDENT_ACTIONS or (row.id in of_task and of_task[row.id] not in others)
     )
+
+def passed_condition(row: AuditEvent) -> bool:
+    """The entry of a step that chose a branch. A step of an unknown type counts."""
+    return row.entity_type == "workflow_instance" and row.action == "workflow.step" and (
+        (row.data or {}).get("node_type", "condition") == "condition"
+    )
+
+
+def _tells_reviewers(row: AuditEvent) -> bool:
+    """Something in the entry is only for who may review the response."""
+    return passed_condition(row) or (
+        row.entity_type == "workflow_instance" and not REASON_DATA.isdisjoint(row.data or {})
+    )
+
+
+def unreviewed_rows(
+    db: Session, rows: Sequence[AuditEvent], reader: Optional[EmployeePrincipal]
+) -> frozenset[int]:
+    """The entries on a page that must not say which way a condition went, nor
+    why somebody wasn't asked: the reader may not review that response, or sent
+    it themselves (as on a task: workflow_tasks.service). One query for the
+    page, and none without such entries."""
+    from modules.forms import access as form_access
+    from modules.submissions import service
+
+    about = {row.id: _response_of(row) for row in rows if _tells_reviewers(row)}
+    if not about or reader is None:
+        return frozenset(about)
+    readable = audit_repository.readable_responses(
+        db, {i for i in about.values() if isinstance(i, int)}, organisation_id=reader.organisation_id,
+        every_form=form_access.can_review_all(reader), reader_id=reader.id, conditions=service.reviewer_conditions(reader),
+    )
+    return frozenset(row_id for row_id, response in about.items() if response not in readable)

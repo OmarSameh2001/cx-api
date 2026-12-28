@@ -71,6 +71,7 @@ def world(monkeypatch):
     tracked("delete_values", lambda **kw: 0)
     tracked("clear_workflow_data", lambda **kw: None)
     tracked("delete_workflow_messages", lambda **kw: None)
+    tracked("delete_events_of_removed_responses", lambda: 3)
     tracked("customers_without_responses", lambda organisation_id, customer_ids: [
         w.customers[c] for c in sorted(customer_ids)
         if w.customers[c].organisation_id == organisation_id and c not in w.remaining
@@ -230,6 +231,15 @@ def test_job_continues_after_one_organisation_fails(db, world, monkeypatch):
     with pytest.raises(RuntimeError, match=r"\[10\]"):
         service.apply_retention(db)
     assert ran == [10, 99] and db.rollbacks == 1
+    assert ("delete_events_of_removed_responses", {}) in world.calls  # all the same
+
+
+def test_the_job_removes_the_events_also_without_a_period(db, world):
+    """A customer erased on request may be of an organisation that set none."""
+    for org in world.orgs.values():
+        org.retention_days = None
+    assert service.apply_retention(db) == {"events_deleted": 3}
+    assert db.commits == 1
 
 
 def test_audit_entries_are_never_touched():

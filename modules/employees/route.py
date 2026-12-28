@@ -8,7 +8,7 @@ from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
 from . import controller
-from .dto import EmployeeBrief, EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate
+from .dto import EmployeeBrief, EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate, OpenTasks
 
 router = APIRouter(prefix="/employees", tags=["employees"])
 
@@ -73,6 +73,18 @@ def management_chain(
 ):
     """The employee's manager, theirs and so on up, nearest first (T2.5.3)."""
     return controller.management_chain(db, employee_id, employee)
+
+
+@router.get("/{employee_id}/open-tasks", response_model=OpenTasks)
+@require_permission("employees:update")
+def open_tasks(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """How many unfinished workflow tasks only this employee can do: asked
+    before deactivating them or changing their role or unit. A number only."""
+    return controller.open_tasks(db, employee_id, employee)
 
 
 @router.patch("/{employee_id}", response_model=EmployeeRead)

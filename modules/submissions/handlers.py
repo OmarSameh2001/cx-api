@@ -19,7 +19,8 @@ def notify_on_response(db, event) -> None:
     if notify is None or not notify.employee_ids:
         return
     anonymous = service.is_anonymous_now(submission)
-    params = {"form": form.name}
+    # retention finds the messages of a response by its id (modules/retention)
+    params = {"form": form.name, "submission_id": submission.id}
     if not anonymous:
         params["respondent"] = service.submitter_name(submission) or "-"
     # in the form's own organisation only: recipients() drops anyone else

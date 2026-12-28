@@ -1,9 +1,10 @@
 from datetime import date, datetime, timedelta
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from common import turns
 from modules.employees.model import Employee
 from modules.organisations.model import Organisation
 
@@ -70,6 +71,24 @@ def mark_unread(db: Session, *, recipient_id: int, notification_id: int) -> int:
     return db.execute(stmt).rowcount or 0
 
 
+def responses_that_name_their_sender(
+    db: Session, *, organisation_id: int, submission_ids: Sequence[int]
+) -> set[int]:
+    """Which of these responses of the organisation may still be said to be
+    somebody's: not one whose form is anonymous now, that was anonymised or
+    that is gone."""
+    from modules.submissions.model import Submission
+    from modules.submissions.repository import sender_may_be_told
+
+    if not submission_ids:
+        return set()
+    stmt = select(Submission.id).where(
+        Submission.id.in_(list(submission_ids)), Submission.organisation_id == organisation_id,
+        Submission.anonymised_at.is_(None), sender_may_be_told(),
+    )
+    return set(db.execute(stmt).scalars().all())
+
+
 # --- deliveries -------------------------------------------------------------------
 
 
@@ -105,21 +124,47 @@ def due_depth(db: Session, *, now: datetime) -> tuple[int, Optional[datetime]]:
 
 def claim_due(db: Session, *, now: datetime, limit: int, hold: timedelta) -> list[NotificationDelivery]:
     """Takes up to `limit` deliveries that are due: pending ones, and ones
-    left "sending" by a worker that died (their hold ran out). They become
+    left "sending" by a worker that died (their hold ran out). The
+    organisations take turns, each with its longest due first. They become
     "sending" until `now + hold`; SKIP LOCKED keeps two workers apart."""
+    ids = turns.due_ids(db, NotificationDelivery, NotificationDelivery.next_attempt_at, _due(now), limit=limit)
+    if not ids:
+        return []
+    # still due, now that they are locked: another worker may have had them since
     stmt = (
         select(NotificationDelivery)
-        .where(*_due(now))
-        .order_by(NotificationDelivery.next_attempt_at)
-        .limit(limit)
+        .where(NotificationDelivery.id.in_(ids), *_due(now))
         .with_for_update(skip_locked=True)
     )
-    rows = list(db.execute(stmt).scalars().all())
+    found = {row.id: row for row in db.execute(stmt).scalars()}
+    rows = [found[i] for i in ids if i in found]
     for row in rows:
+        row.was_due_at = row.next_attempt_at
         row.status = "sending"
         row.attempts = (row.attempts or 0) + 1
         row.next_attempt_at = now + hold
     return rows
+
+
+def release(db: Session, claimed: Sequence[tuple[int, datetime]], *, held_until: datetime) -> int:
+    """Gives back deliveries claimed until `held_until` that nobody began to
+    send, as (id, when it was due): as if they had never been claimed, so they
+    keep their place. One that another worker has claimed since is its own."""
+    if not claimed:
+        return 0
+    result = db.execute(
+        update(NotificationDelivery)
+        .where(
+            NotificationDelivery.id.in_([i for i, _ in claimed]), NotificationDelivery.status == "sending",
+            NotificationDelivery.next_attempt_at == held_until,
+        )
+        .values(
+            status="pending", attempts=NotificationDelivery.attempts - 1,
+            next_attempt_at=case(dict(claimed), value=NotificationDelivery.id),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount or 0
 
 
 def skip_pending(db: Session, delivery_id: int) -> bool:

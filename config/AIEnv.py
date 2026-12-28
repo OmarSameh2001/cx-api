@@ -17,6 +17,11 @@ AI_PROVIDER_COOLDOWN_SECONDS = float(os.getenv("AI_PROVIDER_COOLDOWN_SECONDS", "
 # SDK-level retries on the same provider before falling over to the next
 AI_PROVIDER_MAX_RETRIES = int(os.getenv("AI_PROVIDER_MAX_RETRIES", "1"))
 
+# --- asking the AI for a form, or to review one (modules/ai/chatbot/form) --------
+# per person per minute: each one costs model usage, up to AI_MAX_ATTEMPTS calls
+AI_FORM_GENERATIONS_PER_MINUTE = int(os.getenv("AI_FORM_GENERATIONS_PER_MINUTE", "5"))
+AI_FORM_REVIEWS_PER_MINUTE = int(os.getenv("AI_FORM_REVIEWS_PER_MINUTE", "10"))
+
 # Per-feature settings. Each reads AI_<FEATURE>_<NAME> first (AI_FORM_PROVIDERS,
 # AI_FORM_MAX_TOKENS...), then AI_<NAME> for all features, then this default.
 FEATURE_DEFAULTS: dict[str, Optional[str]] = {

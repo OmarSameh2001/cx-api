@@ -244,7 +244,7 @@ def test_one_organisations_policy_never_reaches_another(monkeypatch, found):
 
 @pytest.fixture
 def no_model(monkeypatch):
-    for name, value in {"_model": None, "_loader": None, "_failed_at": None, "_started_at": 0.0}.items():
+    for name, value in {"_model": None, "_loader": None, "_failed_at": None, "_started_at": 0.0, "_asked_at": None}.items():
         monkeypatch.setattr(embeddings, name, value)
     embeddings._reference_vector.cache_clear()
 

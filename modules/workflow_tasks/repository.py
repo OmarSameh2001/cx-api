@@ -1,13 +1,16 @@
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Literal, Optional
 
 from sqlalchemy import Row, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from config import FormsEnv
 from modules.auth.dto import EmployeePrincipal
 from modules.forms.model import Form
 from modules.submissions.model import Submission
-from modules.workflows.model import Workflow, WorkflowInstance
+from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
+from modules.workflows.repository import subscribed
 
 from .model import WorkflowTask
 
@@ -53,19 +56,32 @@ def _timer_due(now: datetime) -> tuple[Any, ...]:
     return (
         WorkflowTask.status == "open", WorkflowTask.timer_at <= now,
         WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
+        subscribed(WorkflowTask.organisation_id, now),
     )
 
 
 def due_timers(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
     """The deadline job's queue: the instances with a reminder or a deadline
-    that has come, as (instance id, organisation id), longest due first. Over
-    every organisation: the caller passes a system session."""
-    stmt = (
-        select(WorkflowTask.instance_id, WorkflowTask.organisation_id)
+    that has come, as (instance id, organisation id). The organisations take
+    turns, each with its longest due first (as workflows.repository.due_instances).
+    Over every organisation: the caller passes a system session."""
+    since = func.min(WorkflowTask.timer_at)
+    due = (
+        select(
+            WorkflowTask.instance_id, WorkflowTask.organisation_id, since.label("since"),
+            func.row_number().over(
+                partition_by=WorkflowTask.organisation_id, order_by=(since, WorkflowTask.instance_id),
+            ).label("turn"),
+        )
         .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
         .where(*_timer_due(now))
         .group_by(WorkflowTask.instance_id, WorkflowTask.organisation_id)
-        .order_by(func.min(WorkflowTask.timer_at), WorkflowTask.instance_id)
+        .subquery("due")
+    )
+    stmt = (
+        select(due.c.instance_id, due.c.organisation_id)
+        .where(due.c.turn <= limit)
+        .order_by(due.c.turn, due.c.since, due.c.instance_id)
         .limit(limit)
     )
     return [(row.instance_id, row.organisation_id) for row in db.execute(stmt)]
@@ -96,6 +112,23 @@ def postpone_timers(db: Session, instance_id: int, organisation_id: int, *, now:
     )
 
 
+def is_senders(task: WorkflowTask) -> bool:
+    """The workflow gave it to whoever sent the response, and nobody has moved
+    it since. (Anyone else's task can be the sender's too, by their role or by
+    an admin's choice.)"""
+    trace = task.trace or {}
+    return task.kind == "revision" or (trace.get("kind") == "requester" and not trace.get("reassigned"))
+
+
+def _is_senders() -> Any:
+    """is_senders, for a filter."""
+    trace = WorkflowTask.trace
+    return or_(
+        WorkflowTask.kind == "revision",
+        and_(trace["kind"].as_string() == "requester", trace["reassigned"].as_string().is_(None)),
+    )
+
+
 def has_approval(db: Session, submission_id: int, organisation_id: int) -> bool:
     """Somebody is asked to approve this response, or has decided on it. The
     caller holds the response's lock, without which nobody is asked."""
@@ -109,6 +142,85 @@ def has_approval(db: Session, submission_id: int, organisation_id: int) -> bool:
         .limit(1)
     )
     return db.scalar(stmt) is not None
+
+
+# --- for whoever sent the response -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SenderDecision:
+    """What the workflows made of a response, as its sender may know it."""
+    status: Literal["pending", "approved", "rejected"]
+    # rejected: what the approval that rejected it wrote
+    reason: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    # an unfinished run of a workflow with an approval holds it
+    by_workflow_pending: bool = False
+
+
+def sender_may_read(decided_at: Optional[datetime]) -> bool:
+    """A reason given then was written knowing that the sender reads it."""
+    return decided_at is not None and decided_at >= FormsEnv.SENDER_READS_REASONS_FROM
+
+
+def rejection_reason(decisions: Optional[dict[str, Any]]) -> Optional[str]:
+    """For the sender: the comment of the approval that rejected it, the last
+    one if several did (WorkflowInstance.decisions). Never that of one that
+    didn't, nor one written before senders could read it."""
+    rejected = [d for d in (decisions or {}).values() if d.get("outcome") == "rejected"]
+    last = max(rejected, key=lambda d: d.get("at") or "", default=None)
+    if last is None or not last.get("at") or not sender_may_read(datetime.fromisoformat(last["at"])):
+        return None
+    return last.get("comment") or None
+
+
+def sender_decisions(db: Session, organisation_id: int, submission_ids: Iterable[int]) -> dict[int, SenderDecision]:
+    """What came of these responses in their workflows, by response id, with
+    one query. A response is missing when no workflow has anything to say.
+
+    A run counts by how it went: unfinished, with an approval in it, it is
+    pending; finished, it is what its end says. One that ended as "completed"
+    or that failed says nothing. With several, pending goes before rejected and
+    rejected before approved, and of the same the last one to finish counts.
+
+    `status`, `reason` and `decided_at` are for the sender alone, and for
+    nobody on an anonymous response: the caller checks both.
+    `by_workflow_pending` may be told to whoever reviews the response."""
+    wanted = sorted(set(submission_ids))
+    if not wanted:
+        return {}
+    stmt = (
+        select(
+            WorkflowInstance.submission_id, WorkflowInstance.status, WorkflowInstance.outcome,
+            WorkflowInstance.finished_at, WorkflowInstance.decisions,
+        )
+        .join(WorkflowVersion, WorkflowVersion.id == WorkflowInstance.version_id)
+        .where(
+            WorkflowInstance.organisation_id == organisation_id, WorkflowInstance.submission_id.in_(wanted),
+            or_(
+                and_(
+                    WorkflowInstance.status.in_(("running", "waiting")),
+                    WorkflowVersion.document.contains({"nodes": [{"type": "approval"}]}),
+                ),
+                and_(
+                    WorkflowInstance.status == "completed", WorkflowInstance.outcome.in_(("approved", "rejected")),
+                ),
+            ),
+        )
+        .order_by(WorkflowInstance.finished_at, WorkflowInstance.id)
+    )
+    weight = {"approved": 0, "rejected": 1, "pending": 2}
+    found: dict[int, SenderDecision] = {}
+    for run in db.execute(stmt).all():
+        if run.status != "completed":
+            decision = SenderDecision("pending", by_workflow_pending=True)
+        else:
+            reason = rejection_reason(run.decisions) if run.outcome == "rejected" else None
+            decision = SenderDecision(run.outcome, reason, run.finished_at)
+        before = found.get(run.submission_id)
+        if before is None or weight[decision.status] >= weight[before.status]:
+            found[run.submission_id] = decision
+    return found
 
 
 # --- for people ------------------------------------------------------------------
@@ -149,7 +261,7 @@ def submission_tasks(
 
 def _open_for(employee: EmployeePrincipal) -> Any:
     """Waiting for this person: theirs, or untaken and for their role in
-    their unit. Never the approval of a response they sent."""
+    their unit, but then never the approval of a response they sent."""
     mine = WorkflowTask.assignee_id == employee.id
     if employee.role_id is not None and employee.unit_id is not None:
         mine = or_(mine, and_(
@@ -162,13 +274,20 @@ def _open_for(employee: EmployeePrincipal) -> Any:
 
 def list_tasks(
     db: Session, employee: EmployeePrincipal, *, everyone: bool, done: bool, limit: int, offset: int,
+    kept: Optional[Any] = None,
 ) -> tuple[list[Row], int]:
     """A page of tasks and how many there are, each as (WorkflowTask,
     WorkflowInstance, workflow_name, form_name, type, settings): the form's
     last two say whether it's anonymous (behaviour.is_anonymous reads the row
     like a form). Open ones, longest waiting first, or (`done`) those decided,
-    the last first. `everyone`: the whole organisation's."""
+    the last first. `everyone`: the whole organisation's. None is about a
+    response in `kept` (submissions.service.kept_from_subject), and their own
+    are never about themselves, but for what the workflow asks a sender."""
     where = [WorkflowTask.organisation_id == employee.organisation_id]
+    if kept is not None:
+        where.append(or_(WorkflowInstance.submission_id.is_(None), WorkflowInstance.submission_id.not_in(kept)))
+    if not everyone:
+        where.append(or_(Submission.subject_employee_id.is_distinct_from(employee.id), _is_senders()))
     if done:
         where.append(WorkflowTask.status == "done")
         if not everyone:
@@ -190,7 +309,9 @@ def list_tasks(
     )
     count = (
         select(func.count()).select_from(WorkflowTask)
-        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id).where(*where)
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .outerjoin(Submission, Submission.id == WorkflowInstance.submission_id)
+        .where(*where)
     )
     rows = db.execute(stmt.order_by(*order).limit(limit).offset(offset)).all()
     return list(rows), db.scalar(count) or 0

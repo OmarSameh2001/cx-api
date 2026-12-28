@@ -169,6 +169,18 @@ class ReviewRead(CleanModel):
     reviewed_at: Optional[datetime] = None
     reviewed_by: Optional[int] = None
     reason: Optional[str] = None
+    # an unfinished workflow with an approval holds the response: its status
+    # can't be changed by hand
+    by_workflow: bool = False
+
+
+class DecisionRead(CleanModel):
+    """What came of a response, for whoever sent it: from its review and its
+    workflows. No name of who decided."""
+    status: Literal["pending", "approved", "rejected"]
+    # why it was rejected, in the words of whoever did
+    reason: Optional[str] = None
+    decided_at: Optional[datetime] = None
 
 
 class ReviewUpdate(CleanModel):
@@ -230,6 +242,8 @@ class SubmissionRead(CleanModel):
     scored: bool = False
     # its review (T2.10.13), for the form's reviewers only
     review: Optional[ReviewRead] = None
+    # what came of it, for its sender only; never on an anonymous response
+    decision: Optional[DecisionRead] = None
 
 
 class SubmissionDetailField(CleanModel):

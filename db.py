@@ -7,6 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from common import db_scope
+from config import LogEnv  # noqa: F401  -- what the log may show, for the API, the worker and the scripts
 
 load_dotenv()
 
@@ -20,7 +21,9 @@ SYSTEM_DATABASE_URL = os.getenv("SYSTEM_DATABASE_URL") or DATABASE_URL
 # Supabase's session pooler allows about 15 clients per user, and until each
 # role has its own URL both engines sign in as the same one: together they stay
 # within it.
-engine = create_engine(DATABASE_URL, future=True, pool_size=5, max_overflow=5)
+# Errors end up in the log, so they leave out the values, which can be what a
+# respondent wrote.
+engine = create_engine(DATABASE_URL, future=True, pool_size=5, max_overflow=5, hide_parameters=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, class_=Session)
 
 # A pool of its own even when both URLs are the same: a request can hold a

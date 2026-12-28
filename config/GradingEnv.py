@@ -14,6 +14,9 @@ GRADING_MODEL_DIR = os.getenv("GRADING_MODEL_DIR") or str(Path(tempfile.gettempd
 # how long a submit waits for the model to load; after that the answer waits
 # for a grader, or for the retry job once the model is there
 GRADING_MODEL_WAIT_SECONDS = float(os.getenv("GRADING_MODEL_WAIT_SECONDS", "20"))
+# how long after the API or a worker process starts the model begins to load, so
+# that the first requests come first; negative: only once an answer needs it
+GRADING_MODEL_PRELOAD_DELAY_SECONDS = float(os.getenv("GRADING_MODEL_PRELOAD_DELAY_SECONDS", "5"))
 # after a failed load, how long before it is tried again
 GRADING_MODEL_RETRY_SECONDS = float(os.getenv("GRADING_MODEL_RETRY_SECONDS", "60"))
 GRADING_MODEL_THREADS = int(os.getenv("GRADING_MODEL_THREADS", "1"))

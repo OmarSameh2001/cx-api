@@ -62,11 +62,12 @@ def wanted(form) -> bool:
 
 def queue(
     db: Session, *, live, answered, answers: Optional[dict[str, Any]], email: Optional[str],
-    name: Optional[str], locale: Optional[str] = None,
+    name: Optional[str], locale: Optional[str] = None, submission_id: Optional[int] = None,
 ) -> bool:
     """Queues the receipt (not committed with a failure raised: a receipt
     never fails a response). `live` is the form as it is now (its settings
-    decide), `answered` the version the respondent answered. True when queued."""
+    decide), `answered` the version the respondent answered. Retention finds
+    the receipt of a response by `submission_id`. True when queued."""
     try:
         email = (email or "").strip()
         if not email or not wanted(live) or not notifications.channel_enabled("email"):
@@ -80,12 +81,14 @@ def queue(
         ) >= MAX_PER_ADDRESS_PER_HOUR:
             return False
         language = behaviour.settings_of(live).language
+        of_response = {"submission_id": submission_id} if submission_id is not None else {}
         organisation = live.organisations.name if live.organisations is not None else ""
         notifications.queue_direct(
             db, organisation_id=live.organisation_id, channel="email", address=email, template=TEMPLATE,
             params={
                 "form": " ".join((live.name or "").split()), "organisation": " ".join(organisation.split()),
                 "name": " ".join((name or "").split()), "answers": "\n".join(body)[:MAX_TOTAL_LENGTH],
+                **of_response,
             },
             locale=language if language != "auto" else locale,
         )

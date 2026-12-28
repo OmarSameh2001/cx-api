@@ -7,7 +7,7 @@ from .dto import AuditCatalogue, AuditPage, AuditQuery
 
 
 def list_events(db: Session, payload: AuditQuery, employee: EmployeePrincipal) -> AuditPage:
-    return service.query(db, organisation_id=employee.organisation_id, payload=payload)
+    return service.query(db, organisation_id=employee.organisation_id, payload=payload, reader=employee)
 
 
 def list_platform_events(db: Session, payload: AuditQuery) -> AuditPage:

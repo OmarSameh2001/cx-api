@@ -22,6 +22,7 @@ from common.services.messaging.base import MessagingError
 from common.services.messaging.chat import is_teams_webhook, post_card
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
+from modules.notifications.service import channel_sends
 from modules.organisations.model import Organisation
 
 from . import repository
@@ -45,9 +46,10 @@ def _own(db: Session, viewer: EmployeePrincipal) -> Organisation:
 
 
 def _read(org: Organisation) -> TeamsSettings:
+    on = channel_sends("teams")
     if not org.teams_webhook_encrypted:
-        return TeamsSettings(configured=False)
-    return TeamsSettings(configured=True, webhook_masked=secrets.mask(org.teams_webhook_hint))
+        return TeamsSettings(configured=False, channel_on=on)
+    return TeamsSettings(configured=True, webhook_masked=secrets.mask(org.teams_webhook_hint), channel_on=on)
 
 
 def get_settings(db: Session, *, viewer: EmployeePrincipal) -> TeamsSettings:

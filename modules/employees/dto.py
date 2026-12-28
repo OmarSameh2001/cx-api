@@ -75,6 +75,11 @@ class EmployeeRead(BaseModel):
     assigned_units: list[int] = []
 
 
+class OpenTasks(BaseModel):
+    """How many workflow tasks would be left waiting without this employee."""
+    count: int
+
+
 class EmployeeBrief(BaseModel):
     """Someone in a reporting line (T2.5.3): enough to show and pick them."""
     model_config = ConfigDict(from_attributes=True)

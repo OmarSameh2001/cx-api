@@ -19,6 +19,7 @@ from common.middleware import (
 import re
 from loguru import logger
 from common.services import captcha
+from common.services.text_scoring import embeddings
 from config import AuthEnv, SSOEnv
 from db import engine
 from modules.assignments.route import router as assignments_router
@@ -51,6 +52,7 @@ from modules.connectors.route import router as connectors_router
 from modules.workflow_tasks.route import router as workflow_tasks_router
 from modules.workflows.route import router as workflows_router
 from modules.data_tables.route import router as data_tables_router
+from modules.system.route import router as system_router
 from modules.dashboards.route import router as dashboards_router
 from modules.kiosks.route import public_router as kiosk_public_router, router as kiosks_router
 from modules.ai.route import router as ai_router
@@ -68,6 +70,7 @@ async def lifespan(app: FastAPI):
             "CAPTCHA is off in production (CAPTCHA_PROVIDER, CAPTCHA_SITE_KEY, CAPTCHA_SECRET_KEY): "
             "public forms set to require it are not protected"
         )
+    embeddings.preload()
     yield
 
 
@@ -146,6 +149,7 @@ app.include_router(public_router)
 app.include_router(ai_router)
 app.include_router(jobs_router)
 app.include_router(worker_health_router)
+app.include_router(system_router)
 app.include_router(files_router)
 app.include_router(audit_router)
 app.include_router(notifications_router)

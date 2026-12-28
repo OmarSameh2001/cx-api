@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from common.services import messaging
 from common.worker import heartbeat
-from config import NotificationsEnv, RedisEnv
+from config import AuthEnv, EventsEnv, NotificationsEnv, RedisEnv
 from config import WorkflowsEnv as Env
 from db import system_session
 from modules.employees import repository as employees_repository
@@ -39,7 +39,7 @@ ALERT_RETRY_SECONDS = 300
 # the tick goes on after this, however slow the email provider is
 SEND_MAX_SECONDS = 5
 TEMPLATE = "system.worker_late"
-PAGE = "/organisation"  # where platform admins see the numbers
+PAGE = "/health"  # where platform admins see the numbers
 
 
 def _now() -> datetime:
@@ -64,10 +64,35 @@ def _on_time(pulse: heartbeat.Pulse, now: datetime) -> bool:
     return pulse.silent_for(now) <= _alert_after()
 
 
-def pulse() -> PulseRead:
-    """For an outside monitor: whether the deadline job is on time. Asks only Redis."""
+def _deadlines() -> PulseRead:
     found = heartbeat.pulse(heartbeat.DEADLINES)
     return PulseRead(ok=_on_time(found, _now()), deadlines_last_run_at=found.last)
+
+
+def _the_rest_on_time(runs: heartbeat.Runs, now: datetime) -> bool:
+    """The scheduler, the event relay and the messages. What can't be known is
+    not on time; without any Redis that is so in production only, as a
+    developer's machine may do without."""
+    if not runs.set_up:
+        return not AuthEnv.IS_PRODUCTION
+    if not runs.reachable:
+        return False
+    return not runs.late(runs.scheduler, heartbeat.SCHEDULER_SECONDS, now) and not any(
+        every > 0 and runs.late(runs.done.get(job), every, now)
+        for job, every in (
+            ("events.relay", EventsEnv.EVENTS_RELAY_SECONDS),
+            ("notifications.deliver", NotificationsEnv.NOTIFICATIONS_DELIVER_SECONDS),
+        )
+    )
+
+
+def pulse() -> PulseRead:
+    """For an outside monitor: whether the jobs that people wait for are on
+    time. Asks only Redis."""
+    found = _deadlines()
+    return PulseRead(
+        ok=found.ok and _the_rest_on_time(heartbeat.runs(), _now()), deadlines_last_run_at=found.deadlines_last_run_at,
+    )
 
 
 def read(db: Session) -> WorkerHealthRead:
@@ -80,7 +105,7 @@ def read(db: Session) -> WorkerHealthRead:
         return QueueHealthRead(name=name, depth=depth, lag_seconds=lag)
 
     return WorkerHealthRead(
-        **pulse().model_dump(),
+        **_deadlines().model_dump(),
         runner=_runner(),
         checked_at=now,
         deadlines_alert_after_seconds=_alert_after(),

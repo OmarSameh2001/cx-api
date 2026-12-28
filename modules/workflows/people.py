@@ -76,8 +76,12 @@ def resolve(db: Session, rule: Any, data: dict[str, Any], *, organisation_id: in
 
 
 def resolve_all(db: Session, rules: Iterable[Any], data: dict[str, Any], *, organisation_id: int) -> list[int]:
-    """Those of every rule, in the order of the rules, each once."""
+    """Those of every rule, in the order of the rules, each once: whom to
+    tell. Not who the response is about, unless the rule names them on purpose:
+    as an employee, or as who sent it."""
     found: dict[int, None] = {}
+    subject = data["subject"]["id"]
     for rule in rules:
-        found.update(dict.fromkeys(resolve(db, rule, data, organisation_id=organisation_id)))
+        meant = resolve(db, rule, data, organisation_id=organisation_id)
+        found.update(dict.fromkeys(i for i in meant if i != subject or rule.kind in ("employee", "requester")))
     return list(found)

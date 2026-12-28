@@ -3,6 +3,8 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
+from common.rate_limit import enforce
+from config import ConnectorsEnv
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -69,4 +71,5 @@ def send_test(
     payload: TestRequest, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee)
 ):
     """Sends the caller a test notification on each channel, straight away."""
+    enforce(f"notification-test:{employee.id}", ConnectorsEnv.CONNECTORS_TESTS_PER_MINUTE, 60)
     return controller.send_test(db, employee, payload)

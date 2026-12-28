@@ -23,6 +23,8 @@ NOTIFICATIONS_DEFAULT_LOCALE = os.getenv("NOTIFICATIONS_DEFAULT_LOCALE", "en").s
 # --- delivery (the worker) ---------------------------------------------------------
 NOTIFICATIONS_DELIVER_SECONDS = _int("NOTIFICATIONS_DELIVER_SECONDS", "60")
 NOTIFICATIONS_DELIVER_BATCH_SIZE = _int("NOTIFICATIONS_DELIVER_BATCH_SIZE", "50")
+# a run starts no send after this many seconds; the rest wait for the next one
+NOTIFICATIONS_DELIVER_MAX_SECONDS = float(os.getenv("NOTIFICATIONS_DELIVER_MAX_SECONDS", "20"))
 # a send that fails is tried again after 1, 2, 4... minutes, up to this many
 # attempts, then marked failed
 NOTIFICATIONS_MAX_ATTEMPTS = _int("NOTIFICATIONS_MAX_ATTEMPTS", "5")

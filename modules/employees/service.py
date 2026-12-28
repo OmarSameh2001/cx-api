@@ -227,6 +227,12 @@ def update_employee(
     return repository.get_employee(db, employee_id)
 
 
+def open_tasks(db: Session, *, employee_id: int, actor: EmployeePrincipal) -> int:
+    """How many unfinished workflow tasks wait for this employee alone, for
+    whoever may edit the account."""
+    return repository.count_open_tasks(db, employee_for_edit(db, employee_id, actor))
+
+
 def delete_employee(db: Session, *, employee_id: int, actor: EmployeePrincipal) -> None:
     employee = _ensure_employee(db, employee_id, actor.organisation_id, actor.assigned_unit_ids)
     _ensure_may_edit(db, employee, actor)

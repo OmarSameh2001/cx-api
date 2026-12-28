@@ -3,7 +3,8 @@ this process on the CPU.
 
 Its files are downloaded once, pinned to a revision so scores can't change
 by themselves, to GRADING_MODEL_DIR (`scripts.py grading:download` does it
-ahead of time). Loading happens in a thread and callers wait only so long:
+ahead of time). Loading happens in a thread, begun when the API or the worker
+starts (`preload`) or by the first caller, and callers wait only so long:
 grading falls back to a person rather than hold up a respondent.
 """
 
@@ -34,6 +35,7 @@ _lock = threading.Lock()
 _model = None
 _loader: Optional[threading.Thread] = None
 _started_at = 0.0
+_asked_at: Optional[float] = None  # when an answer first needed the model that is loading
 _failed_at: Optional[float] = None
 
 
@@ -71,24 +73,66 @@ def _load() -> None:
         logger.error("grading model failed to load: {}", e)
 
 
-def _get():
-    global _loader, _started_at, _failed_at
-    if _model is not None:
-        return _model
-    if not GradingEnv.GRADING_MODEL_ENABLED:
-        raise ModelUnavailable("switched off")
+def _start() -> Optional[threading.Thread]:
+    """The thread that loads the model, started if there is none. Raises
+    ModelUnavailable soon after a failure."""
+    global _loader, _started_at, _asked_at, _failed_at
     with _lock:
         if _failed_at is not None and time.monotonic() - _failed_at < GradingEnv.GRADING_MODEL_RETRY_SECONDS:
             raise ModelUnavailable("failed to load a moment ago")
         if _model is None and (_loader is None or not _loader.is_alive()):
             _failed_at = None
-            _started_at = time.monotonic()
+            _started_at, _asked_at = time.monotonic(), None
             _loader = threading.Thread(target=_load, name="grading-model", daemon=True)
             _loader.start()
-        loader = _loader
-    # counted from the load's start, so a form with many written answers
-    # waits once, not once for each
-    left = _started_at + GradingEnv.GRADING_MODEL_WAIT_SECONDS - time.monotonic()
+        return _loader
+
+
+def preload() -> None:
+    """Loads the model in the background, for a process that has just started:
+    the first written answer after a restart would wait for it in vain. Returns
+    at once. A little later, so that the request a new instance was started for
+    (Vercel) comes first: loading keeps a CPU busy."""
+    delay = GradingEnv.GRADING_MODEL_PRELOAD_DELAY_SECONDS
+    if not GradingEnv.GRADING_MODEL_ENABLED or delay < 0:
+        return
+
+    def later() -> None:
+        try:
+            if _model is None:
+                _start()
+        except ModelUnavailable:
+            pass  # an answer asked for it meanwhile, and it failed: logged
+
+    timer = threading.Timer(delay, later)
+    timer.daemon = True
+    timer.start()
+
+
+def state() -> str:
+    """off, ready, loading, stuck (loading far too long), failed or not_loaded:
+    for the health page."""
+    if not GradingEnv.GRADING_MODEL_ENABLED:
+        return "off"
+    if _model is not None:
+        return "ready"
+    if _loader is not None and _loader.is_alive():
+        return "loading" if time.monotonic() - _started_at < 300 else "stuck"
+    return "failed" if _failed_at is not None else "not_loaded"
+
+
+def _get():
+    global _asked_at
+    if _model is not None:
+        return _model
+    if not GradingEnv.GRADING_MODEL_ENABLED:
+        raise ModelUnavailable("switched off")
+    loader = _start()
+    # counted from the first answer that needed it, so a form with many
+    # written answers waits once, not once for each
+    if _asked_at is None:
+        _asked_at = time.monotonic()
+    left = _asked_at + GradingEnv.GRADING_MODEL_WAIT_SECONDS - time.monotonic()
     if loader is not None and left > 0:
         loader.join(left)
     if _model is None:

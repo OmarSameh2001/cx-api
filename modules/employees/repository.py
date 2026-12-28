@@ -1,6 +1,6 @@
 from typing import Iterable, Optional
 
-from sqlalchemy import Row, func, literal, select
+from sqlalchemy import Row, and_, func, literal, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from .model import Employee
@@ -254,3 +254,45 @@ def active_ids_in_organisation(db: Session, employee_ids: list[int], organisatio
         Employee.id.in_(employee_ids), Employee.organisation_id == organisation_id, Employee.is_active.is_(True),
     )
     return set(db.execute(stmt).scalars().all())
+
+
+def count_open_tasks(db: Session, employee: Employee) -> int:
+    """Unfinished workflow tasks that wait for this employee: given to them by
+    name, or for anyone with their role in their unit while nobody else active
+    who could do it holds it there: not who the response is about, nor who sent
+    it when it is to be approved. On an anonymous response, a task that is
+    theirs because of who sent it isn't counted, and a colleague who sent it
+    counts like any other: the number would tell of the sender."""
+    from modules.audit.repository import _somebody_elses
+    from modules.submissions.model import Submission
+    from modules.submissions.repository import sender_may_be_told
+    from modules.workflow_tasks.model import WorkflowTask
+    from modules.workflow_tasks.repository import UNFINISHED
+    from modules.workflows.model import WorkflowInstance
+
+    of_task = (
+        select(WorkflowInstance.id)
+        .join(Submission, Submission.id == WorkflowInstance.submission_id)
+        .where(WorkflowInstance.id == WorkflowTask.instance_id)
+        .correlate(WorkflowTask, Employee)
+    )
+    theirs = WorkflowTask.assignee_id == employee.id
+    if employee.is_active and employee.role_id is not None and employee.unit_id is not None:
+        others = select(Employee.id).where(
+            Employee.organisation_id == employee.organisation_id, Employee.role_id == employee.role_id,
+            Employee.unit_id == employee.unit_id, Employee.is_active.is_(True), Employee.id != employee.id,
+            ~of_task.where(or_(
+                Submission.subject_employee_id == Employee.id,
+                and_(WorkflowTask.kind == "approval", WorkflowInstance.requester_id == Employee.id, sender_may_be_told()),
+            )).exists(),
+        ).correlate(WorkflowTask)
+        theirs = or_(theirs, and_(
+            WorkflowTask.assignee_id.is_(None), WorkflowTask.role_id == employee.role_id,
+            WorkflowTask.unit_id == employee.unit_id, ~others.exists(),
+        ))
+    sender_known = of_task.where(sender_may_be_told()).exists()
+    stmt = select(func.count()).select_from(WorkflowTask).where(
+        WorkflowTask.organisation_id == employee.organisation_id, WorkflowTask.status.in_(UNFINISHED), theirs,
+        or_(sender_known, _somebody_elses()),
+    )
+    return db.execute(stmt).scalar_one()

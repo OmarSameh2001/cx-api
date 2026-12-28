@@ -33,18 +33,18 @@ def run_action(world, status, decisions=None):
 # --- the review status ---
 
 
-@pytest.mark.parametrize("now, wanted, allowed", [
-    (None, "in_review", True), (None, "approved", True), (None, "rejected", True),
-    ("in_review", "approved", True), ("in_review", "rejected", True),
-    ("approved", "in_review", True), ("rejected", "in_review", True),
-    ("approved", "rejected", False), ("rejected", "approved", False),
+@pytest.mark.parametrize("now, wanted", [
+    (None, "in_review"), (None, "approved"), (None, "rejected"), ("in_review", "approved"), ("in_review", "rejected"),
+    ("approved", "in_review"), ("rejected", "in_review"),
+    # what a person may only do by reopening it: the two had disagreed (M3 check, B4)
+    ("approved", "rejected"), ("rejected", "approved"),
 ])
-def test_the_moves_a_workflow_may_make(world, now, wanted, allowed):
+def test_a_workflow_may_make_every_move(world, now, wanted):
     world.submission.review_status = now
     one = run_action(world, wanted)
-    assert world.submission.review_status == (wanted if allowed else now)
-    assert (one.status, one.error) == (("completed", None) if allowed else ("failed", "review_move"))
-    assert world.emitted == (["submission.status_changed"] if allowed else [])
+    assert world.submission.review_status == wanted
+    assert (one.status, one.error) == ("completed", None)
+    assert world.emitted == ["submission.status_changed"]
 
 
 def test_the_status_it_already_has_changes_nothing(world):

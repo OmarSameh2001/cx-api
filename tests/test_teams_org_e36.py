@@ -85,7 +85,7 @@ def test_admin_only(client, world):
 def test_set_stores_encrypted_and_never_returns_it(client, db, world, url):
     r = client.put("/teams", json={"webhook_url": url}, headers=ADMIN)
     assert r.status_code == 200
-    assert r.json() == {"configured": True, "webhook_masked": "••••" + url[-4:]}
+    assert r.json() == {"configured": True, "webhook_masked": "••••" + url[-4:], "channel_on": False}
     assert url not in r.text and "workflows" not in r.text
     stored = world.orgs[10].teams_webhook_encrypted
     assert stored and "workflows" not in stored
@@ -150,10 +150,18 @@ def test_private_hosts_only_with_the_test_switch(client, world, monkeypatch):
     assert r.status_code == 422
 
 
+@pytest.mark.parametrize("providers, on", [("", False), ("log", False), ("webhook", True), ("log,webhook", True)])
+def test_the_settings_say_whether_the_server_sends_on_teams(client, world, monkeypatch, providers, on):
+    """A test goes straight to the webhook, so it can succeed while no alert is ever sent."""
+    monkeypatch.setenv("TEAMS_PROVIDERS", providers)
+    assert client.get("/teams", headers=ADMIN).json()["channel_on"] is on
+    assert client.put("/teams", json={"webhook_url": URL_A}, headers=ADMIN).json()["channel_on"] is on
+
+
 def test_clear(client, db, world):
     client.put("/teams", json={"webhook_url": URL_A}, headers=ADMIN)
     r = client.delete("/teams", headers=ADMIN)
-    assert r.json() == {"configured": False, "webhook_masked": None}
+    assert r.json() == {"configured": False, "webhook_masked": None, "channel_on": False}
     assert world.orgs[10].teams_webhook_encrypted is None
     assert [e.data["state"] for e in _audits(db)] == ["set", "cleared"]
 
@@ -183,15 +191,13 @@ def _answers(monkeypatch, status: int) -> None:
     """The real safe_http client, with only the network replaced."""
     class Reply:
         status_code = status
+        raw = SimpleNamespace(stream=lambda size, decode_content: iter(()))
 
         def __enter__(self):
             return self
 
         def __exit__(self, *a):
             return False
-
-        def iter_content(self, chunk_size):
-            return iter(())
 
     monkeypatch.setattr(ConnectorsEnv, "CONNECTORS_ALLOW_PRIVATE_URLS", False)
     monkeypatch.setattr(safe_http, "check_url", lambda url: ("h", 443))

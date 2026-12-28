@@ -29,7 +29,7 @@ class QueueHealthRead(BaseModel):
 
 
 class PulseRead(BaseModel):
-    ok: bool
+    ok: bool  # for /internal/jobs/health the other jobs people wait for count too
     # when the deadline job last finished without an error; null: not known to have run
     deadlines_last_run_at: Optional[datetime]
 

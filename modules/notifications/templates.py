@@ -236,6 +236,11 @@ TEMPLATES: dict[str, dict[str, Text]] = {
         "en": Text("Not approved: {form}", "The response to {form} was not approved."),
         "ar": Text("لم تتم الموافقة: {form}", "لم تتم الموافقة على الرد على {form}."),
     },
+    # the same with what the approver wrote: to the sender alone, never to a channel
+    "workflow.rejected_because": {
+        "en": Text("Not approved: {form}", "The response to {form} was not approved.\n\nReason: {reason}"),
+        "ar": Text("لم تتم الموافقة: {form}", "لم تتم الموافقة على الرد على {form}.\n\nالسبب: {reason}"),
+    },
 }
 
 CHANNEL_NAMES = {
@@ -319,6 +324,6 @@ def short_text(text: Text, *, link: str | None) -> str:
     parts = [text.title]
     if text.body and text.body != text.title:
         parts.append(text.body)
-    if link:
-        parts.append(link)
-    return "\n".join(parts)[:900]
+    # a long body is cut, never the link
+    end = f"\n{link}" if link else ""
+    return "\n".join(parts)[:900 - len(end)] + end

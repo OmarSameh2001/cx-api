@@ -225,6 +225,18 @@ def _nobody_approves(monkeypatch):
     monkeypatch.setattr(_tasks_repository, "has_approval", lambda db, submission_id, organisation_id: False)
 
 
+from modules.submissions import service as _submissions_service  # noqa: E402
+
+REAL_WORKFLOW_DECISIONS = _submissions_service.workflow_decisions
+
+
+@pytest.fixture(autouse=True)
+def _no_workflow_decides(monkeypatch):
+    # reading a finished response asks what its workflows made of it; tests of
+    # that put the real one back (REAL_WORKFLOW_DECISIONS)
+    monkeypatch.setattr(_submissions_service, "workflow_decisions", lambda db, submissions: {})
+
+
 @pytest.fixture(autouse=True)
 def _no_locks(monkeypatch):
     # requests that change a response (or a form's draft) lock it first; the

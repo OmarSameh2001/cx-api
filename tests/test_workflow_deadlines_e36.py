@@ -615,11 +615,16 @@ def test_the_queue_and_the_lock_on_postgres():
     tasks_repo.postpone_timers(db, 1, ORG, now=at(24, 9), until=at(24, 10))
     queue, lock, later = db.sent
     assert queue == (
-        "SELECT workflow_tasks.instance_id, workflow_tasks.organisation_id FROM workflow_tasks JOIN workflow_instances "
+        "SELECT due.instance_id, due.organisation_id FROM (SELECT workflow_tasks.instance_id AS instance_id, "
+        "workflow_tasks.organisation_id AS organisation_id, min(workflow_tasks.timer_at) AS since, row_number() OVER "
+        "(PARTITION BY workflow_tasks.organisation_id ORDER BY min(workflow_tasks.timer_at), "
+        "workflow_tasks.instance_id) AS turn FROM workflow_tasks JOIN workflow_instances "
         "ON workflow_instances.id = workflow_tasks.instance_id WHERE workflow_tasks.status = 'open' AND "
         "workflow_tasks.timer_at <= '2026-12-24 09:00:00+00:00' AND workflow_instances.status = 'waiting' AND "
-        "workflow_instances.round = workflow_tasks.round GROUP BY workflow_tasks.instance_id, "
-        "workflow_tasks.organisation_id ORDER BY min(workflow_tasks.timer_at), workflow_tasks.instance_id LIMIT 7"
+        "workflow_instances.round = workflow_tasks.round AND NOT (EXISTS (SELECT organisations.id FROM organisations "
+        "WHERE organisations.id = workflow_tasks.organisation_id AND organisations.subscription_end < '2026-12-24')) "
+        "GROUP BY workflow_tasks.instance_id, workflow_tasks.organisation_id) AS due WHERE due.turn <= 7 "
+        "ORDER BY due.turn, due.since, due.instance_id LIMIT 7"
     )
     assert "workflow_instances.organisation_id = 10" in lock and "status = 'waiting'" in lock
     assert lock.endswith("FOR UPDATE SKIP LOCKED")
@@ -786,6 +791,7 @@ def test_a_late_task_about_an_anonymous_response_still_goes_to_the_head(office):
 
 
 def test_no_message_or_log_entry_has_an_answer_a_comment_or_a_name(channels, office):
+    """But why it was rejected, to its sender alone."""
     office.publish(document(
         {**approval(someone(4), deadline=within(escalation=HEAD), channels=["in_app", "email", "slack"]), "name": "HR"},
         node("ok", "end", outcome=A), node("no", "end", outcome=R),
@@ -800,7 +806,10 @@ def test_no_message_or_log_entry_has_an_answer_a_comment_or_a_name(channels, off
     office.run()
     rows = [*office.told, *office.rows(NotificationDelivery)]
     assert {m.template for m in rows} == {f"workflow.{t}" for t in (
-        "approval_due", "reminder", "escalated", "escalated_to_you", "rejected")}
+        "approval_due", "reminder", "escalated", "escalated_to_you", "rejected_because")}
+    told_why = [r for r in rows if r.template == "workflow.rejected_because"]
+    assert [(r.recipient_id, r.params["reason"], r.params["submission_id"]) for r in told_why] == [(2, WORDS, 500)] * 2
+    rows = [r for r in rows if r not in told_why]
     for row in rows:
         assert set(row.params) <= {"step", "form", "due", "submission_id"} and row.params["submission_id"] == 500
     kept = str([vars(r) for r in (*rows, *office.rows(AuditEvent), *office.rows(OutboxEvent))])
@@ -820,9 +829,9 @@ def test_every_message_reads_well_in_both_languages():
     ours = {name for name in templates.TEMPLATES if name.startswith("workflow.")}
     assert ours == {f"workflow.{t}" for t in (
         "approval", "approval_due", "task", "task_due", "returned", "reminder", "overdue", "escalated",
-        "escalated_to_you", "approved", "rejected",
+        "escalated_to_you", "approved", "rejected", "rejected_because",
     )}
-    params = {"step": "STEP", "form": "FORM", "due": "DUE", "submission_id": 5}
+    params = {"step": "STEP", "form": "FORM", "due": "DUE", "submission_id": 5, "reason": "WHY"}
     timed = {"approval_due", "task_due", "reminder", "overdue", "escalated", "escalated_to_you"}
     for name in ours:
         assert set(templates.TEMPLATES[name]) == {"en", "ar"}
@@ -830,6 +839,7 @@ def test_every_message_reads_well_in_both_languages():
             text = templates.render(name, params, locale)
             assert "FORM" in text.title + text.body and "5" not in text.title + text.body
             assert ("DUE" in text.body) == (name.removeprefix("workflow.") in timed)
+            assert ("WHY" in text.body) == (name == "workflow.rejected_because")
 
 
 def test_a_bad_escalation_names_its_field():

@@ -4,13 +4,15 @@ An organisation may set a period (retention_days) and what happens to a
 response once it is older (retention_action):
 
 - delete: the response, its results rows, its uploaded files and the messages
-  its workflows sent go. A
-  customer left with no response goes too.
+  about it go. A customer left with no response goes too.
 - anonymise: the response stays for statistics, but who answered (customer,
   contact details, respondent key, prefilled values) and everything written
   or uploaded (text, email, phone and file answers, graders' comments, the
-  reason for a rejection, what its workflows copied and the messages they
-  sent) is taken out. Choices, numbers, scores and dates stay. A customer left with no response is anonymised.
+  reason for a rejection, what its workflows copied and the messages about
+  it) is taken out. Choices, numbers, scores and dates stay. A customer left with no response is anonymised.
+
+The events of a response (event_outbox) go once they are handled or given up
+on: the daily job removes them for every organisation, also after an erasure.
 
 The audit log is never touched: it is the legal record that this was done
 (one entry per run and organisation, counts only, no personal data).
@@ -288,6 +290,9 @@ def apply_retention(db: Session) -> dict[str, Any]:
             continue
         for key, value in result.model_dump().items():
             totals[key] = totals.get(key, 0) + value
+    # also those of customers erased on request, whatever the organisation's period
+    totals["events_deleted"] = repository.delete_events_of_removed_responses(db)
+    db.commit()
     if failed:
         raise RuntimeError(f"retention failed for organisations {failed}")
     return totals

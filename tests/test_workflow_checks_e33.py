@@ -14,7 +14,7 @@ from modules.forms import repository as forms_repo
 from modules.notifications import templates
 from modules.roles import repository as roles_repo
 from modules.units import repository as units_repo
-from modules.workflows import checks
+from modules.workflows import checks, engine
 from modules.workflows import repository as workflows_repo
 from modules.workflows.document import MAX_NODES, WorkflowDocument
 
@@ -23,6 +23,7 @@ ORG, OTHER = 10, 20
 published_snapshots = forms_repo.published_snapshots
 role_ids = roles_repo.ids_in_organisation
 active_employee_ids = employees_repo.active_ids_in_organisation
+UNSUPPORTED = checks.UNSUPPORTED
 
 
 def a_form(*fields, **live):
@@ -138,6 +139,9 @@ def queries(monkeypatch):
     monkeypatch.setattr(units_repo, "unit_ids_in_organisation", ids("unit"))
     monkeypatch.setattr(employees_repo, "active_ids_in_organisation", ids("employee"))
     monkeypatch.setattr(workflows_repo, "live_ids", ids("workflow"))
+    # the steps of M4 are checked as they will be; that none can be published
+    # until then is test_a_step_nothing_runs_yet_cannot_be_published
+    monkeypatch.setattr(checks, "UNSUPPORTED", frozenset())
     return asked
 
 
@@ -161,6 +165,15 @@ def test_complete_workflows_have_no_issues(queries):
     queries.clear()
     assert run(score_workflow()) == []
     assert queries == ["form"]
+
+
+def test_a_step_nothing_runs_yet_cannot_be_published(monkeypatch):
+    monkeypatch.setattr(checks, "UNSUPPORTED", UNSUPPORTED)
+    assert found(leave_workflow()) == [("step_not_supported", id, None, None) for id in ("fix", "pause", "next")]
+    assert run(score_workflow()) == []
+    # exactly what the engine can't run; a trigger is where an instance starts
+    types = {n["type"] for n in leave_workflow()["nodes"]}
+    assert UNSUPPORTED == types - {"trigger"} - set(engine.EXECUTORS)
 
 
 # --- the graph ---

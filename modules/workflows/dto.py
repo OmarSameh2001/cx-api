@@ -113,3 +113,21 @@ class IssueRead(BaseModel):
 
 class CheckRead(BaseModel):
     issues: list[IssueRead]
+
+
+class AffectedWorkflow(BaseModel):
+    id: int
+    name: str
+    issues: list[IssueRead]
+
+
+class AffectedDashboard(BaseModel):
+    id: int
+    name: str
+
+
+class AffectedRead(BaseModel):
+    """What doesn't fit a form as it is published now."""
+    workflows: list[AffectedWorkflow]
+    # empty without dashboards:read
+    dashboards: list[AffectedDashboard]

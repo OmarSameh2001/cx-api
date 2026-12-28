@@ -58,7 +58,7 @@ def test_admin_only(client, world):
 def test_set_stores_encrypted_and_never_returns_it(client, db, world):
     r = client.put("/slack", json={"webhook_url": URL_A}, headers=ADMIN)
     assert r.status_code == 200
-    assert r.json() == {"configured": True, "webhook_masked": "••••AAAA"}
+    assert r.json() == {"configured": True, "webhook_masked": "••••AAAA", "channel_on": False}
     assert URL_A not in r.text and "AAAAAAAAAAAAAAAA" not in r.text
     stored = world.orgs[10].slack_webhook_encrypted
     assert stored and "hooks.slack.com" not in stored
@@ -91,10 +91,16 @@ def test_private_hosts_only_with_the_test_switch(client, world, monkeypatch):
     assert client.put("/slack", json={"webhook_url": url}, headers=ADMIN).status_code == 200
 
 
+@pytest.mark.parametrize("providers, on", [("", False), ("log", False), ("webhook", True), ("bot", True)])
+def test_the_settings_say_whether_the_server_sends_on_slack(client, world, monkeypatch, providers, on):
+    monkeypatch.setenv("SLACK_PROVIDERS", providers)
+    assert client.get("/slack", headers=ADMIN).json()["channel_on"] is on
+
+
 def test_clear(client, db, world):
     client.put("/slack", json={"webhook_url": URL_A}, headers=ADMIN)
     r = client.delete("/slack", headers=ADMIN)
-    assert r.json() == {"configured": False, "webhook_masked": None}
+    assert r.json() == {"configured": False, "webhook_masked": None, "channel_on": False}
     assert world.orgs[10].slack_webhook_encrypted is None
     assert [e.data["state"] for e in _audits(db)] == ["set", "cleared"]
 

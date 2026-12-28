@@ -27,6 +27,7 @@ class JobTask(Task):
         from modules.jobs import service as jobs_service
 
         logger.error("job {} [{}] failed for good: {!r}", self.name, task_id, exc)
+        heartbeat.failed(self.name)
         try:
             with system_session() as db:
                 jobs_service.record_failure(

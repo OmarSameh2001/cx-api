@@ -30,6 +30,10 @@ PROCESSABLE = {
     "image/heic", "image/heif",
 }
 
+# The only decoders an upload may reach, whatever its bytes say they are: Pillow
+# has some fifty more, for formats nobody uploads here
+_READ_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF") + (("HEIF",) if HEIF_SUPPORTED else ())
+
 _PIL_FORMAT = {"webp": "WEBP", "jpeg": "JPEG", "png": "PNG"}
 _MIME = {"webp": "image/webp", "jpeg": "image/jpeg", "png": "image/png"}
 _FROM_PIL = {"JPEG": "jpeg", "PNG": "png", "WEBP": "webp"}
@@ -62,7 +66,7 @@ class ProcessedImage:
 
 def _open(data: bytes) -> Image.Image:
     try:
-        img = Image.open(BytesIO(data))
+        img = Image.open(BytesIO(data), formats=_READ_FORMATS)
         img.load()
     except Image.DecompressionBombError as exc:
         raise ImageError("image has too many pixels") from exc

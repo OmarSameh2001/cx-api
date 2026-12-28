@@ -78,7 +78,7 @@ class CookieOriginMiddleware:
     def _refused(self, request: Request) -> bool:
         if request.method not in UNSAFE_METHODS:
             return False
-        path = request.url.path
+        path = request.scope["path"]  # not request.url's, which the Host header has a say in
         if path.startswith(self.skip_prefixes) or any(p.fullmatch(path) for p in self.skip_patterns):
             return False
         if request.headers.get("authorization"):

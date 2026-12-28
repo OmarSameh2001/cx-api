@@ -21,7 +21,8 @@ def tick(authorization: Optional[str] = Header(default=None)):
 
 @router.get("/health", response_model=PulseRead)
 def pulse(response: Response, authorization: Optional[str] = Header(default=None)):
-    """For an uptime monitor: 503 when the deadline job is late."""
+    """For an uptime monitor: 503 when the scheduler, the event relay, the
+    messages or the deadline job is late, or when that can't be known."""
     found = controller.pulse(authorization=authorization)
     if not found.ok:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

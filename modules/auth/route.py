@@ -64,8 +64,9 @@ def current_principal(
         # session check above already read
         if not isinstance(subscription_end, date):
             subscription_end = None
+        # the path that is routed, not request.url's: the Host header has a say in that
         subscription_policy.ensure_writable(
-            subscription_end, method=request.method, path=request.url.path,
+            subscription_end, method=request.method, path=request.scope["path"],
             is_platform_admin=principal.is_platform_admin,
         )
         return principal

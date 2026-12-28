@@ -142,6 +142,7 @@ ROUTES = [
     ("GET", "/workflows/node-types", "read", None),
     ("GET", "/workflows/templates", "read", None),
     ("GET", "/workflows/form-fields/7", "read", None),
+    ("GET", "/workflows/affected-by-form/7", "read", None),
     ("GET", "/workflows/1", "read", None),
     ("GET", "/workflows/1/references", "read", None),
     ("PATCH", "/workflows/1", "update", {"name": "Taken"}),

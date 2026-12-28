@@ -4,7 +4,7 @@ from common.dto import Page
 from modules.auth.dto import EmployeePrincipal
 
 from . import service
-from .dto import EmployeeBrief, EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate
+from .dto import EmployeeBrief, EmployeeCreate, EmployeeRead, EmployeeSummary, EmployeeUpdate, OpenTasks
 
 
 def list_employees(
@@ -52,6 +52,10 @@ def update_employee(
     return EmployeeRead.model_validate(
         service.update_employee(db, employee_id=employee_id, payload=payload, actor=actor)
     )
+
+
+def open_tasks(db: Session, employee_id: int, actor: EmployeePrincipal) -> OpenTasks:
+    return OpenTasks(count=service.open_tasks(db, employee_id=employee_id, actor=actor))
 
 
 def delete_employee(db: Session, employee_id: int, actor: EmployeePrincipal) -> None:

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Channel = Literal["in_app", "email", "sms", "whatsapp", "slack", "teams"]
 Locale = Literal["en", "ar"]
@@ -39,6 +39,13 @@ class MarkedRead(BaseModel):
 class TestRequest(BaseModel):
     channels: list[Channel] = Field(default_factory=lambda: ["in_app"], min_length=1, max_length=6)
     locale: Optional[Locale] = None
+
+    @field_validator("channels")
+    @classmethod
+    def _each_once(cls, v):
+        if len(set(v)) != len(v):
+            raise ValueError("Each channel can be tested once per request")
+        return v
 
 
 class ChannelResult(BaseModel):
