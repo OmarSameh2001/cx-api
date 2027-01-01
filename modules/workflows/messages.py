@@ -14,16 +14,24 @@ from datetime import datetime
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+from sqlalchemy.orm import Session
+
 from modules.employees import repository as employees_repository
+from modules.notifications import repository as notifications_repository
 from modules.notifications import service as notifications
+from modules.submissions import repository as submissions_repository
 from modules.workflow_tasks import repository as tasks_repository
 from modules.workflow_tasks.model import WorkflowTask
 
+from . import context
+from .model import WorkflowInstance
 from .steps import Step
 
 SHARED_CHANNELS = ("slack", "teams")
 # where a requester finds what they sent
 OWN_RESPONSES = "/submissions/mine"
+# where an admin finds the runs that stopped
+RUNS = "/workflow/runs"
 
 # the people told together, and the link they get
 Group = tuple[list[int], Optional[str]]
@@ -120,7 +128,7 @@ def _whose(step: Step, tasks: list[WorkflowTask]) -> list[Group]:
 
 
 def _new_task(task: WorkflowTask) -> str:
-    kind = "approval" if task.kind == "approval" else "task"
+    kind = task.kind if task.kind in ("approval", "form") else "task"
     return f"workflow.{kind}_due" if task.due_at is not None else f"workflow.{kind}"
 
 
@@ -158,6 +166,50 @@ def escalated_to(step: Step, task: WorkflowTask) -> Sent:
     """To the head who has it now; the channel only hears that it is late."""
     return _tell(
         step, "workflow.escalated_to_you", _whose(step, [task]), due_at=task.due_at, post="workflow.escalated",
+    )
+
+
+def stopped(db: Session, instance: WorkflowInstance, *, since: datetime) -> None:
+    """To the organisation's admins and whoever published the version, that a
+    run stopped: which workflow, at which step, and why in words, but not whom
+    it looked for. Where the step could say who sent the response, not even
+    that (context.hides_sender). Not to who the response is about, nor to those
+    who heard since then that the workflow stops there for this."""
+    organisation_id = instance.organisation_id
+    submission = None
+    if instance.submission_id is not None:
+        submission = submissions_repository.get_submission(db, instance.submission_id)
+    recipients = employees_repository.ids_who_mend_workflows(
+        db, organisation_id, published_by=instance.version.published_by
+    )
+    if submission is not None:
+        recipients = [i for i in recipients if i != submission.subject_employee_id]
+    workflow = tasks_repository.workflow_name(db, instance.workflow_id, organisation_id)
+    about = {
+        "anonymous": submission is not None and context.is_anonymous(submission), "requester_id": instance.requester_id,
+    }
+    node_id = None if context.hides_sender(**about) else instance.error_node_id
+    nodes = instance.version.document.get("nodes", [])
+    # what tells one stop from another; the ids are in no text and no answer of the API
+    alike = {
+        "workflow_id": instance.workflow_id, "node_id": node_id,
+        "run_error": context.told_error(instance.error, **about),
+    }
+    told = notifications_repository.told_since(
+        db, organisation_id=organisation_id, employee_ids=recipients, template="workflow.stopped", since=since,
+        params=alike,
+    )
+    recipients = [i for i in recipients if i not in told]
+    params = {
+        "workflow": workflow,
+        "step": next((n.get("name") for n in nodes if n.get("id") == node_id), None) or workflow,
+        **{name: value for name, value in alike.items() if value is not None},
+    }
+    if instance.submission_id is not None:
+        params["submission_id"] = instance.submission_id  # as in _params
+    notifications.notify(
+        db, organisation_id=organisation_id, recipient_ids=recipients, template="workflow.stopped", params=params,
+        link=RUNS, channels=["in_app", "email"],
     )
 
 

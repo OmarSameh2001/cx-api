@@ -6,7 +6,7 @@ from modules.submissions import controller as submissions_controller
 from modules.submissions.dto import RespondentForm
 
 from . import service
-from .dto import HistoryEntry, TaskDecision, TaskRead, TaskReassign, TaskResubmit, TaskSummary
+from .dto import AnswerStarted, HistoryEntry, TaskDecision, TaskRead, TaskReassign, TaskResubmit, TaskSummary
 
 
 def list_tasks(
@@ -30,6 +30,10 @@ def get_form(db: Session, task_id: int, employee: EmployeePrincipal) -> Responde
 
 def claim(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
     return service.claim(db, task_id, employee, locale)
+
+
+def answer(db: Session, task_id: int, employee: EmployeePrincipal) -> AnswerStarted:
+    return service.answer(db, task_id, employee)
 
 
 def decide(

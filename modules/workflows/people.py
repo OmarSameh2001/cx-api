@@ -75,13 +75,16 @@ def resolve(db: Session, rule: Any, data: dict[str, Any], *, organisation_id: in
     return find(db, rule, data, organisation_id=organisation_id).employees
 
 
-def resolve_all(db: Session, rules: Iterable[Any], data: dict[str, Any], *, organisation_id: int) -> list[int]:
+def resolve_all(
+    db: Session, rules: Iterable[Any], data: dict[str, Any], *, organisation_id: int, also_about: Iterable[int] = (),
+) -> list[int]:
     """Those of every rule, in the order of the rules, each once: whom to
-    tell. Not who the response is about, unless the rule names them on purpose:
-    as an employee, or as who sent it."""
+    tell. Not who the response is about, nor those in `also_about` (another
+    response is quoted), unless the rule names them on purpose: as an employee,
+    or as who sent it."""
     found: dict[int, None] = {}
-    subject = data["subject"]["id"]
+    subjects = {data["subject"]["id"], *also_about}
     for rule in rules:
         meant = resolve(db, rule, data, organisation_id=organisation_id)
-        found.update(dict.fromkeys(i for i in meant if i != subject or rule.kind in ("employee", "requester")))
+        found.update(dict.fromkeys(i for i in meant if i not in subjects or rule.kind in ("employee", "requester")))
     return list(found)

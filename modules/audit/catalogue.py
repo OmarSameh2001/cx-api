@@ -114,11 +114,16 @@ ACTIONS: dict[str, Action] = {
     "workflow.task_decided": Action(S.INFO, "Workflow task decided"),
     "workflow.task_resubmitted": Action(S.INFO, "Returned response sent again"),
     "workflow.task_reassigned": Action(S.NOTICE, "Workflow task given to someone else"),
+    # a form step (E4.1): by nobody, as the response says who sent it
+    "workflow.task_answered": Action(S.INFO, "Workflow form filled in"),
     # a step's deadline (E3.6), by the deadline job
     "workflow.deadline_reminded": Action(S.INFO, "Workflow deadline reminder sent"),
     "workflow.deadline_passed": Action(S.NOTICE, "Workflow deadline passed"),
     "workflow.instance_finished": Action(S.INFO, "Workflow finished"),
     "workflow.instance_failed": Action(S.WARNING, "Workflow stopped on an error"),
+    # by hand (E4.1)
+    "workflow.instance_retried": Action(S.NOTICE, "Stopped workflow started again"),
+    "workflow.instance_cancelled": Action(S.NOTICE, "Workflow cancelled"),
     # data tables (T3.4.5); rows are logged with column keys, never values
     "data_table.created": Action(S.NOTICE, "Data table created"),
     "data_table.updated": Action(S.NOTICE, "Data table changed"),

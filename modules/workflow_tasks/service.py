@@ -1,5 +1,6 @@
 """What people do in a running workflow (E3.5): their inbox, taking a task,
-deciding, sending a returned response again, and giving a task to someone else.
+deciding, sending a returned response again, filling in another form (E4.1),
+and giving a task to someone else.
 
 No permission is needed for one's own tasks: being asked is what gives access,
 to that task and to the response it is about. Once the workflow has ended, who
@@ -8,7 +9,8 @@ Whoever sent the response reads only why it was rejected, and whoever it is
 about isn't asked at all, nor told that there is a task. A task of someone
 else, like one of another organisation, is a 404. workflows:read shows every
 other task of the organisation without the answers and comments, and
-workflows:publish, which decides what runs, may reassign one.
+workflows:publish, which decides what runs, may reassign one. Where a form is
+anonymous now, no task tells anyone else who sent a response to it (_told).
 
 Every change holds the response and then the instance, the engine's own order,
 so a decision, a step and a reassignment take turns.
@@ -25,6 +27,7 @@ from modules.auth.dto import EmployeePrincipal
 from modules.employees import repository as employees_repository
 from modules.forms import access as form_access
 from modules.forms import behaviour, logic
+from modules.forms import repository as forms_repository
 from modules.forms.dto import DISPLAY_TYPES, read_config, respondent_config
 from modules.forms.service import as_answered, lookup_labeller
 from modules.results import service as results_service
@@ -38,18 +41,18 @@ from modules.submissions.model import Submission
 from modules.units import repository as units_repository
 from modules.workflows import approvals, context, messages
 from modules.workflows import repository as workflows_repository
-from modules.workflows.model import WorkflowInstance
-from modules.workflows.steps import record, step_at
+from modules.workflows.model import WorkflowInstance, WorkflowVersion
+from modules.workflows.steps import record, step_at, wake
 
 from . import repository
 from .dto import (
-    HistoryEntry, PassedCondition, Reassignment, Ref, RequestAnswer, TaskDecision, TaskRead, TaskReassign, TaskRequest,
-    TaskResubmit, TaskSummary, TaskWhy,
+    AnswerStarted, FormStep, HistoryEntry, PassedCondition, Reassignment, Ref, RequestAnswer, TaskDecision, TaskRead,
+    TaskReassign, TaskRequest, TaskResubmit, TaskSummary, TaskWhy,
 )
 from .model import WorkflowTask
 
 READ_ALL, REASSIGN = "workflows:read", "workflows:publish"
-_OUTCOMES = {"approval": ("approved", "rejected"), "task": ("done",), "revision": ()}
+_OUTCOMES = {"approval": ("approved", "rejected"), "task": ("done",), "revision": (), "form": ()}
 
 
 def _now() -> datetime:
@@ -207,25 +210,84 @@ def _names_sender(task: WorkflowTask, instance: WorkflowInstance) -> bool:
     return bool(escalated) or (trace.get("of") == "requester" and not moves)
 
 
+def _is_mine(task: WorkflowTask, employee: EmployeePrincipal) -> bool:
+    """The caller has it, or it waits for somebody like them to take it."""
+    if task.assignee_id is not None:
+        return task.assignee_id == employee.id
+    return task.role_id is not None and (task.role_id, task.unit_id) == (employee.role_id, employee.unit_id)
+
+
+def _form_id(task: WorkflowTask, version: Optional[WorkflowVersion]) -> Optional[int]:
+    """The form that a form step asks for."""
+    nodes = version.document.get("nodes", []) if version is not None and task.kind == "form" else []
+    node = next((n for n in nodes if n.get("id") == task.node_id), {})
+    return (node.get("config") or {}).get("form_id")
+
+
+def _step_forms(
+    db: Session, found: Iterable[tuple[WorkflowTask, WorkflowInstance]], organisation_id: int
+) -> dict[int, Any]:
+    """The forms that these form tasks ask for, by task id, with one query. One
+    that is gone is missing."""
+    asked = [(task, instance) for task, instance in found if task.kind == "form"]
+    if not asked:
+        return {}
+    versions = workflows_repository.versions(db, (i.version_id for _, i in asked))
+    wanted = {task.id: _form_id(task, versions.get(instance.version_id)) for task, instance in asked}
+    forms = forms_repository.described(db, (i for i in wanted.values() if i is not None), organisation_id)
+    return {task_id: forms[i] for task_id, i in wanted.items() if i in forms}
+
+
+def _names_answerer(task: WorkflowTask, forms: dict[int, Any]) -> bool:
+    """A name on it would say who sent the response of a form step, whose form
+    is anonymous now or gone."""
+    return task.kind == "form" and (task.id not in forms or behaviour.is_anonymous(forms[task.id]))
+
+
 def _hides_name(
-    task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal, *, anonymous: bool
+    task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal, *, anonymous: bool,
+    forms: dict[int, Any],
 ) -> bool:
-    """Not from the one whose name it is: they know the task is theirs."""
-    return anonymous and _names_sender(task, instance) and employee.id != task.assignee_id
+    """Not from the one whose name it is: they know the task is theirs.
+    `forms`: _step_forms."""
+    if _is_mine(task, employee):
+        return False
+    return (anonymous and _names_sender(task, instance)) or _names_answerer(task, forms)
+
+
+def _told(
+    task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal, *, anonymous: bool,
+    forms: dict[int, Any], workflow_name: str,
+) -> dict[str, Any]:
+    """Its title and times, for a list too. Where the name on a form task is
+    hidden, its times would find the response it got, whose sender that is.
+    Where the workflow knew who sent an anonymous response, neither which step
+    it came to is told, nor more than the day, which the step before set."""
+    title, opened_at, due_at, overdue_at, decided_at = (
+        task.title, task.opened_at, task.due_at, task.overdue_at, task.decided_at,
+    )
+    if not _is_mine(task, employee) and context.hides_sender(anonymous=anonymous, requester_id=instance.requester_id):
+        title = workflow_name
+        opened_at, due_at, overdue_at = context.by_day(opened_at), context.by_day(due_at), context.by_day(overdue_at)
+    if task.kind == "form" and _hides_name(task, instance, employee, anonymous=anonymous, forms=forms):
+        opened_at = due_at = overdue_at = decided_at = None
+    return {
+        "title": title, "opened_at": opened_at, "due_at": due_at, "overdue_at": overdue_at, "decided_at": decided_at,
+    }
 
 
 def _summary(
     task: WorkflowTask, instance: WorkflowInstance, names: dict[int, str], employee: EmployeePrincipal, *,
-    workflow_name: str, form_name: Optional[str], anonymous: bool,
+    workflow_name: str, form_name: Optional[str], anonymous: bool, forms: dict[int, Any],
 ) -> dict[str, Any]:
-    hidden = _hides_name(task, instance, employee, anonymous=anonymous)
+    hidden = _hides_name(task, instance, employee, anonymous=anonymous, forms=forms)
     return {
-        "id": task.id, "kind": task.kind, "status": task.status, "title": task.title, "instance_id": instance.id,
+        **_told(task, instance, employee, anonymous=anonymous, forms=forms, workflow_name=workflow_name),
+        "id": task.id, "kind": task.kind, "status": task.status, "instance_id": instance.id,
         "workflow_name": workflow_name, "form_name": form_name, "submission_id": instance.submission_id,
         "requester": None if anonymous else _ref(names, instance.requester_id),
         "assignee": None if hidden else _ref(names, task.assignee_id),
-        "opened_at": task.opened_at, "due_at": task.due_at, "overdue_at": task.overdue_at,
-        "outcome": task.outcome, "decided_at": task.decided_at,
+        "outcome": task.outcome,
     }
 
 
@@ -242,10 +304,11 @@ def list_tasks(
         db, (i for r in rows for i in (r.WorkflowTask.assignee_id, r.WorkflowInstance.requester_id)),
         employee.organisation_id,
     )
+    forms = _step_forms(db, ((r.WorkflowTask, r.WorkflowInstance) for r in rows), employee.organisation_id)
     items = [
         TaskSummary(**_summary(
             r.WorkflowTask, r.WorkflowInstance, names, employee, workflow_name=r.workflow_name, form_name=r.form_name,
-            anonymous=r.type is None or behaviour.is_anonymous(r),
+            anonymous=r.type is None or behaviour.is_anonymous(r), forms=forms,
         ))
         for r in rows
     ]
@@ -312,9 +375,12 @@ def shown_files(db: Session, submission_id: int, employee: EmployeePrincipal) ->
 
 
 def _conditions(instance: WorkflowInstance, route: list[dict[str, str]]) -> list[PassedCondition]:
+    """Without those that went by another response: the caller may read this one."""
     passed = []
     for step in route:
         node = _node(instance, step["node"])
+        if context.reads_other_answers(node, child=instance.parent_id is not None):
+            continue
         branches = (node.get("config") or {}).get("branches") or []
         branch = next((b for b in branches if b.get("id") == step["port"]), None)
         passed.append(PassedCondition(
@@ -327,8 +393,10 @@ def _conditions(instance: WorkflowInstance, route: list[dict[str, str]]) -> list
 
 def _why(
     db: Session, task: WorkflowTask, instance: WorkflowInstance, *, anonymous: bool, conditions: bool,
+    people: bool = True,
 ) -> TaskWhy:
-    """`conditions`: whether the caller may read those on the way."""
+    """`conditions`: whether the caller may read those on the way; `people`:
+    whether whom it was meant for."""
     trace, organisation_id = task.trace or {}, instance.organisation_id
     if anonymous and trace.get("of") == "requester":
         # their managers and their unit would say who sent it
@@ -348,6 +416,8 @@ def _why(
             # who it meant at first
             trace, moves = {}, [{**m, "from": None} for m in moves]
     path = trace.get("path") or []
+    if not people:
+        path, moves = [], []
     names = _names(db, [*path, *(m[k] for m in moves for k in ("from", "to", "by"))], organisation_id)
     role = unit = None
     if trace.get("role_id") is not None:
@@ -377,6 +447,22 @@ def _why(
     )
 
 
+def _form_step(task: WorkflowTask, instance: WorkflowInstance, forms: dict[int, Any]) -> Optional[FormStep]:
+    form_id = _form_id(task, instance.version)
+    if form_id is None:
+        return None
+    return FormStep(form_id=form_id, form_name=forms[task.id].name if task.id in forms else None)
+
+
+def _answer_status(db: Session, task: WorkflowTask) -> Optional[str]:
+    """How the response that a form task got stands. Once it is sent, the task
+    closes with the next run of the job (finish_form)."""
+    if task.answer_submission_id is None:
+        return None
+    answer = submissions_repository.get_submission(db, task.answer_submission_id)
+    return answer.status if answer is not None else None
+
+
 def _read(
     db: Session, task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal, *, theirs: bool,
     locale: str,
@@ -388,26 +474,42 @@ def _read(
     sender = _is_sender(submission, instance, employee)
     is_open = _is_open(task, instance) and not (sender and task.kind == "approval")
     reads = _reads(db, instance, employee, theirs=theirs)
+    forms, answer = _step_forms(db, [(task, instance)], employee.organisation_id), _answer_status(db, task)
+    sent = answer in submissions_service.FINALIZED
+    hidden = _hides_name(task, instance, employee, anonymous=anonymous, forms=forms)
+    # the title is kept from others then, and these are the same step's (_told)
+    told = _is_mine(task, employee) or not context.hides_sender(
+        anonymous=anonymous, requester_id=instance.requester_id
+    )
     return TaskRead(
         **_summary(
             task, instance, names, employee,
             workflow_name=repository.workflow_name(db, instance.workflow_id, employee.organisation_id),
             form_name=submission.form.name if submission is not None else None,
-            anonymous=anonymous,
+            anonymous=anonymous, forms=forms,
         ),
-        instructions=config.get("instructions") or "",
+        instructions=(config.get("instructions") or "") if told else "",
         mode=config.get("mode") if task.kind == "approval" else None,
         comment_required_on_reject=bool(config.get("comment_required_on_reject")),
         returns_on_reject=task.kind == "approval" and config.get("on_reject") == "return",
         can_claim=is_open and theirs and task.assignee_id is None,
-        can_decide=is_open and theirs and task.kind != "revision",
+        can_decide=is_open and theirs and task.kind in ("approval", "task"),
         can_resubmit=is_open and theirs and task.kind == "revision",
+        can_answer=is_open and theirs and task.kind == "form" and not sent,
         can_reassign=(
-            _may_reassign(task, instance) and REASSIGN in employee.permissions
+            _may_reassign(task, instance) and not sent and REASSIGN in employee.permissions
             and (not _could_be_about_someone(submission) or _may_review(db, instance, employee))
         ),
         comment=task.comment if theirs else None,
-        why=_why(db, task, instance, anonymous=anonymous, conditions=reads and not sender),
+        form_step=None if hidden else _form_step(task, instance, forms),
+        answer_submission_id=(
+            task.answer_submission_id
+            if theirs and task.assignee_id == employee.id and (sent or answer == "in_progress") else None
+        ),
+        why=_why(
+            db, task, instance, anonymous=anonymous, conditions=reads and not sender,
+            people=_is_mine(task, employee) or not _names_answerer(task, forms),
+        ),
         request=_request(db, submission, locale) if reads and submission is not None else None,
     )
 
@@ -444,9 +546,13 @@ def get_history(db: Session, task_id: int, employee: EmployeePrincipal) -> list[
     # what others wrote is on no page of a reviewer's either
     running = not _has_ended(instance)
     rejected = _rejected_rounds(instance, tasks) if sender else set()
+    about = {
+        "anonymous": anonymous, "forms": _step_forms(db, ((t, instance) for t in tasks), employee.organisation_id),
+    }
+    workflow_name = repository.workflow_name(db, instance.workflow_id, employee.organisation_id)
 
     def person(entry: WorkflowTask, employee_id: Optional[int]) -> Optional[Ref]:
-        return None if _hides_name(entry, instance, employee, anonymous=anonymous) else _ref(names, employee_id)
+        return None if _hides_name(entry, instance, employee, **about) else _ref(names, employee_id)
 
     def shown(entry: WorkflowTask) -> bool:
         if not theirs or entry.decided_by == employee.id:
@@ -460,10 +566,9 @@ def get_history(db: Session, task_id: int, employee: EmployeePrincipal) -> list[
 
     return [
         HistoryEntry(
-            task_id=t.id, kind=t.kind, status=t.status, title=t.title, round=t.round,
-            assignee=person(t, t.assignee_id), decided_by=person(t, t.decided_by), outcome=t.outcome,
-            comment=t.comment if shown(t) else None, opened_at=t.opened_at, due_at=t.due_at,
-            overdue_at=t.overdue_at, decided_at=t.decided_at,
+            task_id=t.id, kind=t.kind, status=t.status, round=t.round, assignee=person(t, t.assignee_id),
+            decided_by=person(t, t.decided_by), outcome=t.outcome, comment=t.comment if shown(t) else None,
+            **_told(t, instance, employee, **about, workflow_name=workflow_name),
         )
         for t in tasks
     ]
@@ -510,9 +615,11 @@ def _done_before(task: WorkflowTask, employee: EmployeePrincipal, key: str, outc
     return True
 
 
-def _wake(instance: WorkflowInstance) -> None:
-    """The engine takes its next step from here."""
-    instance.status, instance.attempts, instance.available_at = "running", 0, _now()
+def _close_others(tasks: list[WorkflowTask]) -> None:
+    """The step is settled: whoever hasn't decided is no longer asked."""
+    for other in tasks:
+        if other.status in repository.UNFINISHED:
+            other.status = "cancelled"
 
 
 def _finish(task: WorkflowTask, employee: EmployeePrincipal, *, outcome: str, key: str, comment: Optional[str]) -> None:
@@ -531,6 +638,12 @@ def _saved(
     return read
 
 
+def _take(db: Session, task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal) -> None:
+    _ensure_not_own(db, task, instance, employee)
+    task.assignee_id, task.claimed_at = employee.id, _now()
+    record(db, instance, "workflow.task_claimed", source="api", actor_id=employee.id, task_id=task.id, node=task.node_id)
+
+
 def claim(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
     """Takes a task that is for anyone with the caller's role in their unit.
     One that is already the caller's stays theirs."""
@@ -538,11 +651,73 @@ def claim(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -
     _ensure_theirs(db, task, instance, employee)
     _ensure_open(task, instance)
     if task.assignee_id is None:
-        _ensure_not_own(db, task, instance, employee)
-        task.assignee_id, task.claimed_at = employee.id, _now()
-        record(db, instance, "workflow.task_claimed", source="api", actor_id=employee.id, task_id=task.id,
-               node=task.node_id)
+        _take(db, task, instance, employee)
     return _saved(db, task, instance, employee, locale=locale)
+
+
+def answer(db: Session, task_id: int, employee: EmployeePrincipal) -> AnswerStarted:
+    """The caller's attempt at the form of a form step, theirs to go on with or
+    a new one. A task for their role becomes theirs with it."""
+    task, instance, _ = _locked(db, task_id, employee)
+    _ensure_theirs(db, task, instance, employee)
+    if task.kind != "form":
+        raise AppError(409, "workflow_tasks.not_a_form")
+    _ensure_open(task, instance)
+    if _answer_status(db, task) in submissions_service.FINALIZED:
+        raise AppError(409, "workflow_tasks.already_answered")
+    if task.assignee_id is None:
+        _take(db, task, instance, employee)
+    form_id, about = _node(instance, task.node_id)["config"]["form_id"], _submission(db, instance)
+    if not approvals.can_ask_by_name(
+        db, form_id=form_id, about_form_id=about.form_id if about is not None else None,
+        requester_id=instance.requester_id, organisation_id=employee.organisation_id,
+    ):
+        raise AppError(409, "workflow_tasks.form_anonymous")  # since it was asked: the task would say who sent it
+    submission = submissions_service.start_submission(db, form_id=form_id, principal=employee, asked=True)
+    if submission.user_id != employee.id:
+        raise AppError(409, "workflow_tasks.form_anonymous")  # since it was asked: the task would say who sent it
+    # sent from another tab just now: its event could be handled before this is saved
+    if submissions_repository.lock_status(db, submission.id) != "in_progress":
+        raise AppError(409, "submissions.locked", status="submitted")
+    # a form has one open attempt per person, and a response answers one task
+    if any(t.id != task.id for t in repository.open_form_tasks(db, submission.id, employee.organisation_id)):
+        raise AppError(409, "workflow_tasks.answer_other_first")
+    task.answer_submission_id = submission.id
+    started = AnswerStarted(submission_id=submission.id, form_id=submission.form_id)
+    db.commit()
+    return started
+
+
+def finish_form(db: Session, submission_id: int, organisation_id: int, *, source: str) -> None:
+    """This response was sent: the form task it answers is done and its
+    workflow goes on. Nothing when there is none, or it was given to somebody
+    else since. For the outbox handler, whose event is `source`. No commit."""
+    for found in repository.open_form_tasks(db, submission_id, organisation_id):
+        task_id, instance_id, round_ = found.id, found.instance_id, found.round
+        instance = workflows_repository.get_instance(db, instance_id, organisation_id)
+        if instance is None:
+            continue
+        if instance.submission_id is not None:
+            submissions_repository.lock_submission(db, instance.submission_id)
+        instance = workflows_repository.lock_instance(db, instance_id, organisation_id)
+        tasks = repository.round_tasks(db, instance_id, organisation_id, round_) if instance else []
+        task = next((t for t in tasks if t.id == task_id), None)
+        answer = submissions_repository.get_submission(db, submission_id)
+        if (
+            task is None or not _is_open(task, instance) or task.answer_submission_id != submission_id
+            or answer is None or answer.status not in submissions_service.FINALIZED
+            or answer.form is None or answer.form.organisation_id != organisation_id
+            or answer.user_id is None or answer.user_id != task.assignee_id
+        ):
+            continue
+        task.status, task.outcome, task.decided_by, task.decided_at = "done", "done", answer.user_id, _now()
+        about = _submission(db, instance)
+        if answer.anonymised_at is not None or (about is not None and about.anonymised_at is not None):
+            # retention has been at one of them and doesn't come back: nothing joins the two
+            task.answer_submission_id = None
+        _close_others(tasks)
+        wake(instance, _now())
+        record(db, instance, "workflow.task_answered", source=source, task_id=task.id, node=task.node_id)
 
 
 def decide(
@@ -572,11 +747,9 @@ def decide(
     mode = config.get("mode", "any") if task.kind == "approval" else "any"
     settled = approvals.settle(mode, [t.outcome for t in tasks])
     if settled is not None:
-        for other in tasks:
-            if other.status in repository.UNFINISHED:
-                other.status = "cancelled"
+        _close_others(tasks)
     if settled is not None or mode == "sequential":  # the engine asks the next one
-        _wake(instance)
+        wake(instance, _now())
     record(
         db, instance, "workflow.task_decided", source="api", actor_id=employee.id, task_id=task.id,
         node=task.node_id, outcome=payload.outcome, settled=settled,
@@ -616,7 +789,7 @@ def resubmit(
     _ensure_open(task, instance)
     submissions_service.apply_edit(db, submission, payload.answers, actor=employee, returned=True)
     _finish(task, employee, outcome="resubmitted", key=payload.decision_key, comment=None)
-    _wake(instance)
+    wake(instance, _now())
     # as with submission.edited: the log mustn't name who sent an anonymous response
     actor = None if context.is_anonymous(submission) else employee.id
     record(db, instance, "workflow.task_resubmitted", source="api", actor_id=actor, task_id=task.id, node=task.node_id)
@@ -671,6 +844,10 @@ def reassign(
     # before anything is said of the person asked for
     if not _may_reassign(task, instance) or (_could_be_about_someone(submission) and not may_review):
         raise AppError(409, "workflow_tasks.not_reassignable")
+    # sent already: given to somebody else, finish_form would pass the answer over
+    answer_id = task.answer_submission_id
+    if answer_id is not None and submissions_repository.lock_status(db, answer_id) in submissions_service.FINALIZED:
+        raise AppError(409, "workflow_tasks.not_reassignable")
     target, before = payload.employee_id, task.assignee_id
     if target != employee.id and not employees_repository.names_in_organisation(
         db, [target], employee.organisation_id, unit_ids=scope.employee_units(employee)
@@ -680,7 +857,8 @@ def reassign(
     # anonymous response that also goes for the one who has it: with nothing
     # changed, the answer would say whose it was
     anonymous = _is_anonymous(submission)
-    if target != before or (anonymous and _names_sender(task, instance)):
+    forms = _step_forms(db, [(task, instance)], employee.organisation_id)
+    if target != before or (anonymous and _names_sender(task, instance)) or _names_answerer(task, forms):
         if target == employee.id and not may_review:
             raise AppError(403, "workflow_tasks.reassign_to_self")
         if not employees_repository.active_ids_in_organisation(db, [target], employee.organisation_id):

@@ -70,7 +70,8 @@ class WorkflowVersion(Base):
 
 class WorkflowInstance(Base):
     """One run of a published version, for one response (E3.4). The engine
-    (engine.py) moves it from node to node."""
+    (engine.py) moves it from node to node. A sub_workflow node starts another
+    one, its child, for the same response (E4.1)."""
     __tablename__ = "workflow_instances"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -79,8 +80,8 @@ class WorkflowInstance(Base):
     workflow_id: Mapped[int] = mapped_column(nullable=False)
     # stays the same when a newer version is published
     version_id: Mapped[int] = mapped_column(nullable=False, index=True)
-    # the instance holds answers (fields), so it goes with the response.
-    # None: another workflow started it (M4)
+    # the instance holds answers (fields), so it goes with the response. One
+    # that another workflow started has its parent's, and so do its requester and unit
     submission_id: Mapped[Optional[int]] = mapped_column(ForeignKey("submissions.id", ondelete="CASCADE"), index=True)
     # None when nobody may be told who sent it (context.is_anonymous)
     requester_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"), index=True)
@@ -91,7 +92,8 @@ class WorkflowInstance(Base):
 
     # running: its next step is due at available_at. waiting: for a person or
     # a time. completed: it reached an end node, which gives the outcome.
-    # failed: stopped at error_node_id because of `error`, a code
+    # failed: stopped at error_node_id because of `error`, a code. cancelled:
+    # somebody stopped it
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="running", server_default="running")
     outcome: Mapped[Optional[str]] = mapped_column(String(16))
     # the node to run next, or the one it waits, ended or failed at
@@ -118,6 +120,13 @@ class WorkflowInstance(Base):
     available_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # when a waiting one goes on by itself (a wait node), kept until it leaves the node
+    wake_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # the instance that started it, the number of the step that did, and how
+    # many there are above it. See the foreign key below
+    parent_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    parent_step: Mapped[Optional[int]] = mapped_column(Integer)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     error: Mapped[Optional[str]] = mapped_column(String(64))
     error_node_id: Mapped[Optional[str]] = mapped_column(String(40))
 
@@ -131,10 +140,18 @@ class WorkflowInstance(Base):
 
     __table_args__ = (
         # one per workflow, not per version: a response that is submitted and
-        # then graded, or an event replayed after a new version, starts no second
-        UniqueConstraint("workflow_id", "submission_id", name="uq_workflow_instances_workflow_submission"),
-        # what a task's foreign key points at
+        # then graded, or an event replayed after a new version, starts no
+        # second. Another workflow may run it again for the same response
+        Index("uq_workflow_instances_workflow_submission", "workflow_id", "submission_id", unique=True,
+              postgresql_where=text("parent_id IS NULL")),
+        # a step run twice starts one; also the index that finds the children
+        UniqueConstraint("parent_id", "parent_step", name="uq_workflow_instances_parent_step"),
+        # what a task's foreign key points at, and a child's
         UniqueConstraint("id", "organisation_id", name="uq_workflow_instances_id_organisation"),
+        ForeignKeyConstraint(
+            ["parent_id", "organisation_id"], ["workflow_instances.id", "workflow_instances.organisation_id"],
+            ondelete="CASCADE", name="fk_workflow_instances_parent",
+        ),
         ForeignKeyConstraint(
             ["workflow_id", "organisation_id"], ["workflows.id", "workflows.organisation_id"],
             ondelete="CASCADE", name="fk_workflow_instances_workflow",
@@ -144,9 +161,12 @@ class WorkflowInstance(Base):
             ondelete="CASCADE", name="fk_workflow_instances_version",
         ),
         CheckConstraint(
-            "status IN ('running', 'waiting', 'completed', 'failed')", name="ck_workflow_instances_status"
+            "status IN ('running', 'waiting', 'completed', 'failed', 'cancelled')",
+            name="ck_workflow_instances_status",
         ),
-        # the engine's queue
+        # the engine's queue, and those in it that wait for a time
         Index("ix_workflow_instances_due", "available_at", "id", postgresql_where=text("status = 'running'")),
+        Index("ix_workflow_instances_wake", "wake_at", "id",
+              postgresql_where=text("status = 'waiting' AND wake_at IS NOT NULL")),
         Index("ix_workflow_instances_organisation_status", "organisation_id", "status"),
     )

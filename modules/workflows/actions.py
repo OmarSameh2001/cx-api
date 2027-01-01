@@ -14,9 +14,10 @@ from typing import Any, Callable
 from modules.forms.logic import OTHER
 from modules.forms.service import as_answered
 from modules.notifications import service as notifications
+from modules.submissions import repository as submissions_repository
 from modules.submissions import service as submissions_service
 
-from . import context, people
+from . import context, people, repository
 from .checks import WORKFLOW_TEMPLATES
 from .document import NotifyConfig, SetReviewStatus
 from .steps import Step, StepFailed
@@ -85,21 +86,54 @@ def as_text(value: Any) -> str:
 
 
 def _readable(step: Step, rule: Any, value: Any) -> Any:
-    """An answer a parameter takes as it is, {"var": "q.<key>"}, in the
-    respondent's words. Rules see a stand-in for an "Other" answer and numbers
-    for a grid's rows; one that works something out keeps what it made."""
+    """An answer a parameter takes as it is, {"var": "q.<key>"} or of a form
+    step, in the respondent's words. Rules see a stand-in for an "Other" answer
+    and numbers for a grid's rows; one that works something out keeps what it
+    made."""
     path = rule.get("var") if isinstance(rule, dict) else None
     ref = context.parse_ref(path) if isinstance(path, str) else None
-    if ref is None or ref.root != "q" or ref.row is not None:
+    if ref is None or ref.root not in ("q", "forms") or ref.row is not None or value is None:
         return value
+    submission, key = (
+        (step.submission, ref.name) if ref.root == "q" else (step.form_submissions[ref.name], ref.key)
+    )
     if isinstance(value, dict):
-        field = next(f for f in as_answered(step.submission).fields if f.key == ref.name)
+        field = next(f for f in as_answered(submission).fields if f.key == key)
         rows = field.config["rows"]
         return {rows[int(i)]: columns for i, columns in value.items()}
     if value == OTHER or (isinstance(value, list) and OTHER in value):
-        field = next(f for f in as_answered(step.submission).fields if f.key == ref.name)
-        return step.submission.answers[str(field.id)]
+        field = next(f for f in as_answered(submission).fields if f.key == key)
+        return submission.answers[str(field.id)]
     return value
+
+
+def _asked_above(step: Step) -> set[Optional[int]]:
+    """Who the responses of the form steps of the runs above this one are about:
+    its fields can be made of any of them, whatever became of their form."""
+    about, parent_id = set(), step.instance.parent_id
+    while parent_id is not None:
+        parent = repository.get_instance(step.db, parent_id, step.instance.organisation_id)
+        if parent is None:
+            break
+        for decision in (parent.decisions or {}).values():
+            if decision.get("submission_id") is not None:
+                sent = submissions_repository.get_submission(step.db, decision["submission_id"])
+                about.add(sent.subject_employee_id if sent is not None else None)
+        parent_id = parent.parent_id
+    return about
+
+
+def _quoted_about(step: Step, config: NotifyConfig) -> set[int]:
+    """Who the responses of the form steps that the message quotes are about."""
+    paths = [path for rule in config.params.values() for path in context.paths(rule)]
+    refs = [context.parse_ref(path) for path in paths if path]
+    steps = {ref.name for ref in refs if ref is not None and ref.root == "forms"}
+    about = set()
+    if steps:
+        about |= {sent.subject_employee_id for node_id, sent in step.form_submissions.items() if node_id in steps}
+    if any(path is None or path.startswith("fields.") for path in paths):
+        about |= _asked_above(step)
+    return about - {None}
 
 
 @action("notify")
@@ -110,7 +144,9 @@ def notify(step: Step, config: NotifyConfig) -> dict[str, Any]:
     if config.template not in WORKFLOW_TEMPLATES:
         raise StepFailed("template_unknown")
     organisation_id = step.instance.organisation_id
-    recipients = people.resolve_all(step.db, config.recipients, step.data, organisation_id=organisation_id)
+    recipients = people.resolve_all(
+        step.db, config.recipients, step.data, organisation_id=organisation_id, also_about=_quoted_about(step, config),
+    )
     if not recipients:
         return {"recipients": 0}
     params = {name: as_text(_readable(step, rule, step.value(rule)))[:MAX_PARAM] for name, rule in config.params.items()}

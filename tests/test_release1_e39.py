@@ -172,7 +172,7 @@ def rows(monkeypatch):
     monkeypatch.setattr(units_repo, "unit_ids_in_organisation",
                         lambda db, ids, org: {i for i in ids if org == ORG and i in (4, 5)})
     monkeypatch.setattr(employees_repo, "active_ids_in_organisation", lambda db, ids, org: set())
-    monkeypatch.setattr(workflows_repo, "live_ids", lambda db, ids, org: set())
+    monkeypatch.setattr(workflows_repo, "live_documents", lambda db, ids, org: {})
 
 
 def issues(document):

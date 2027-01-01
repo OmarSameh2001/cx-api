@@ -1,4 +1,4 @@
-"""What the E3.4 engine tests run on: the real sessions, engine and handler,
+"""What the workflow engine's tests run on (E3.4, E4.1): the real sessions, engine and handler,
 on an in-memory SQLite that holds the tables they write, with a clock and a
 few people. Rows are really rolled back, and really saved, so a test can kill
 a worker or let a step fail and look at what is left.
@@ -35,7 +35,7 @@ from modules.submissions import repository as subs_repo
 from modules.units import repository as units_repo
 from modules.units.model import Unit
 from modules.workflow_tasks.model import WorkflowTask
-from modules.workflows import deadlines, engine, handlers
+from modules.workflows import deadlines, engine, handlers, sub_workflows, waits
 from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
 from tests.conftest import make_form, make_submission, republish
 from tests.rows import jsonb_extract_path_text
@@ -64,15 +64,18 @@ CREATE TABLE workflow_instances (
     step_number INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
     available_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00.000000', error TEXT, error_node_id TEXT,
     started_at DATETIME DEFAULT CURRENT_TIMESTAMP, finished_at DATETIME, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (workflow_id, submission_id)
+    wake_at DATETIME, parent_id INTEGER, parent_step INTEGER, depth INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (parent_id, parent_step)
 );
+CREATE UNIQUE INDEX uq_workflow_instances_workflow_submission ON workflow_instances (workflow_id, submission_id)
+    WHERE parent_id IS NULL;
 CREATE TABLE workflow_tasks (
     id INTEGER PRIMARY KEY, organisation_id INTEGER NOT NULL, instance_id INTEGER NOT NULL, node_id TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '', round INTEGER NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open', assignee_id INTEGER, role_id INTEGER, unit_id INTEGER,
     trace TEXT NOT NULL DEFAULT '{}', outcome TEXT, comment TEXT, decided_by INTEGER, decided_at DATETIME,
     decision_key TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, opened_at DATETIME, claimed_at DATETIME,
-    due_at DATETIME, timer_at DATETIME, reminded_at DATETIME, overdue_at DATETIME,
+    due_at DATETIME, timer_at DATETIME, reminded_at DATETIME, overdue_at DATETIME, answer_submission_id INTEGER,
     UNIQUE (instance_id, round, position)
 );
 CREATE TABLE business_calendars (
@@ -169,6 +172,7 @@ class World:
             50: Unit(id=50, organisation_id=ORG, name="Mall", type="branch", head_employee_id=5),
             60: Unit(id=60, organisation_id=OTHER, name="Theirs", type="branch", head_employee_id=90),
         }
+        self.admins = []  # who hears of a run that stopped, whoever published it apart
         self.submissions = {}
         self.submission = self.respond(500)
 
@@ -264,11 +268,11 @@ class World:
         self.monkeypatch.setitem(engine.EXECUTORS, node_type, fn)
 
 
-def _in_utc(task, *_):
+def _in_utc(row, *_):
     """SQLite forgets the timezone, which Postgres doesn't."""
-    for name, value in vars(task).copy().items():
+    for name, value in vars(row).copy().items():
         if isinstance(value, datetime) and value.tzinfo is None:
-            set_committed_value(task, name, value.replace(tzinfo=timezone.utc))
+            set_committed_value(row, name, value.replace(tzinfo=timezone.utc))
 
 
 @contextmanager
@@ -325,7 +329,8 @@ def world(monkeypatch):
         # its clock stands before the moment senders are told why
         monkeypatch.setattr(FormsEnv, "SENDER_READS_REASONS_FROM", datetime(2026, 12, 1, tzinfo=timezone.utc))
         monkeypatch.setattr(engine, "_now", lambda: world.now)
-        monkeypatch.setattr(deadlines, "_now", lambda: world.now)
+        for module in (deadlines, sub_workflows, waits):
+            monkeypatch.setattr(module, "_now", lambda: world.now)
 
         def visible(db, row):
             """What row-level security would leave of it."""
@@ -359,14 +364,21 @@ def world(monkeypatch):
             ],
         )
         monkeypatch.setattr(
+            employees_repo, "ids_who_mend_workflows",
+            lambda db, organisation_id, *, published_by: sorted({
+                p.id for p in active(db, [*world.admins, published_by], organisation_id)
+            }),
+        )
+        monkeypatch.setattr(
             notifications_repo, "recipients",
             lambda db, *, organisation_id, employee_ids: active(db, employee_ids, organisation_id),
         )
-        for loaded in ("load", "refresh"):
-            event.listen(WorkflowTask, loaded, _in_utc)
+        kept = [(model, loaded) for model in (WorkflowTask, WorkflowInstance) for loaded in ("load", "refresh")]
+        for model, loaded in kept:
+            event.listen(model, loaded, _in_utc)
         yield world
-        for loaded in ("load", "refresh"):
-            event.remove(WorkflowTask, loaded, _in_utc)
+        for model, loaded in kept:
+            event.remove(model, loaded, _in_utc)
 
 
 def _organisation(row):

@@ -16,21 +16,21 @@ from sqlalchemy.orm import Session
 from modules.employees import repository as employees_repository
 from modules.forms import behaviour
 from modules.forms import repository as forms_repository
-from modules.forms.dto import DISPLAY_TYPES, GRID_TYPES
+from modules.forms.dto import DISPLAY_TYPES, GRID_TYPES, is_scored
 from modules.notifications import templates
 from modules.roles import repository as roles_repository
 from modules.units import repository as units_repository
 
 from . import context, repository
-from .document import Edge, WorkflowDocument, output_ports
+from .document import MAX_DEPTH, Edge, WorkflowDocument, output_ports
 
 # the messages a notify node may send. Never the security, password or link
 # ones: sent on purpose, those would pass for the app's own. The "workflow."
 # ones neither: the engine sends them by itself (messages.py).
 WORKFLOW_TEMPLATES = frozenset({"system.message"})
-# what a document may hold but nothing runs yet (M4; engine.EXECUTORS): an
-# instance would fail there
-UNSUPPORTED = frozenset({"form", "wait", "sub_workflow"})
+# what a document may hold but nothing runs yet (engine.EXECUTORS): an instance
+# would fail there. Everything runs since E4.1
+UNSUPPORTED: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -63,12 +63,15 @@ def check(
     trigger = triggers[0] if triggers else None
     # None: it has none, or one that isn't there, which is reported by itself
     form = forms.get(trigger.config.form_id) if trigger is not None else None
+    live = _live_below(db, document, organisation_id=organisation_id, workflow_id=workflow_id)
     return [
         *_graph(document, triggers),
         *(issue for node in document.nodes for issue in _settings(node)),
-        *_references(db, document, forms, organisation_id=organisation_id, workflow_id=workflow_id),
+        *_references(db, document, forms, live, organisation_id=organisation_id, workflow_id=workflow_id),
         *_requester(document, form),
-        *_rules(document, trigger, form),
+        *_waits(document, trigger, form),
+        *_sub_workflows(document, live, trigger, form, workflow_id=workflow_id),
+        *_rules(document, trigger, form, forms),
     ]
 
 
@@ -190,10 +193,10 @@ def _unbounded_loops(document: WorkflowDocument, edges: list[Edge]) -> Iterator[
 def _people(node: Any) -> list[tuple[str, Any]]:
     """The node's people rules, each with where it is."""
     config = node.config
-    if node.type == "form":
-        return [("config.assignee", config.assignee)] if config.assignee is not None else []
     name = {"approval": "approvers", "task": "assignees", "notify": "recipients"}.get(node.type)
     found = [(f"config.{name}.{i}", rule) for i, rule in enumerate(getattr(config, name))] if name else []
+    if node.type == "form" and config.assignee is not None:
+        found.append(("config.assignee", config.assignee))
     escalation = _escalation(node)
     if escalation is not None:
         at = "config.deadline.escalation"
@@ -242,7 +245,7 @@ def _settings(node: Any) -> Iterator[Issue]:
         yield from required(config.template, "template_missing", "template")
         yield from required(config.channels, "channels_missing", "channels")
     elif node.type == "wait":
-        if config.duration is None and config.until is None:
+        if config.duration is None and config.until is None and config.event is None:
             yield _issue("wait_missing", node, "config")
     elif node.type == "sub_workflow":
         yield from required(config.workflow_id, "workflow_missing", "workflow_id")
@@ -323,8 +326,8 @@ def ids_used(document: WorkflowDocument) -> dict[str, set[int]]:
 
 
 def _references(
-    db: Session, document: WorkflowDocument, forms: dict[int, Any], *, organisation_id: int,
-    workflow_id: Optional[int],
+    db: Session, document: WorkflowDocument, forms: dict[int, Any], live: dict[int, WorkflowDocument], *,
+    organisation_id: int, workflow_id: Optional[int],
 ) -> Iterator[Issue]:
     """A row of another organisation reads as one that doesn't exist. One
     query per kind, however many nodes there are."""
@@ -349,7 +352,7 @@ def _references(
 
     existing = {
         "form": lambda: forms.keys(),
-        "workflow": lambda: repository.live_ids(db, ids("workflow"), organisation_id),
+        "workflow": lambda: live.keys(),
         "role": lambda: roles_repository.ids_in_organisation(db, ids("role"), organisation_id),
         "unit": lambda: units_repository.unit_ids_in_organisation(db, ids("unit"), organisation_id),
         "employee": lambda: employees_repository.active_ids_in_organisation(db, ids("employee"), organisation_id),
@@ -364,6 +367,12 @@ def _references(
             elif kind == "form" and node.type == "form" and not forms[value].is_active:
                 # nobody could answer it. A trigger's form may be switched on later
                 yield _issue("form_inactive", node, field, id=value)
+            elif kind == "form" and node.type == "form":
+                # whoever the workflow asks is an employee, and the task says who
+                if "employee" not in (forms[value].submitter_type or []):
+                    yield _issue("form_step_not_employees", node, field)
+                if behaviour.is_anonymous(forms[value]):
+                    yield _issue("form_step_anonymous", node, field)
 
 
 def _requester(document: WorkflowDocument, form: Any) -> Iterator[Issue]:
@@ -395,6 +404,92 @@ def _requester(document: WorkflowDocument, form: Any) -> Iterator[Issue]:
             yield _issue("reassign_anonymous", node, "config.deadline.escalation")
 
 
+# --- waiting, and other workflows -------------------------------------------------------
+
+
+def _never_graded(document: WorkflowDocument, form: Any) -> list[Any]:
+    """Its waits for a grade, when the responses of this form get none."""
+    if form is None or is_scored(form.type, (form.snapshot or {}).get("scoring")):
+        return []
+    return [n for n in document.nodes if n.type == "wait" and n.config.event == "submission.graded"]
+
+
+def _waits(document: WorkflowDocument, trigger: Any, form: Any) -> Iterator[Issue]:
+    """A wait for what can't happen while it waits."""
+    # its review can't be changed by hand then (submissions.service.change_review)
+    held = any(n.type == "approval" for n in document.nodes) or (trigger is not None and not trigger.config.events)
+    for node in _never_graded(document, form):
+        yield _issue("wait_never_graded", node, "config.event")
+    for node in document.nodes:
+        if held and node.type == "wait" and node.config.event == "submission.reviewed":
+            yield _issue("wait_review_held", node, "config.event")
+
+
+def _started(document: WorkflowDocument) -> set[int]:
+    return {n.config.workflow_id for n in document.nodes if n.type == "sub_workflow"} - {None}
+
+
+def _live_below(
+    db: Session, document: WorkflowDocument, *, organisation_id: int, workflow_id: Optional[int]
+) -> dict[int, WorkflowDocument]:
+    """What runs of the workflows it starts, of those they start and so on, by
+    workflow id: one query for each level, down to the deepest allowed."""
+    found: dict[int, WorkflowDocument] = {}
+    wanted = _started(document)
+    for _ in range(MAX_DEPTH):
+        new = wanted - found.keys() - {workflow_id}
+        if not new:
+            break
+        level = {
+            i: WorkflowDocument.model_validate(d)
+            for i, d in repository.live_documents(db, sorted(new), organisation_id).items()
+        }
+        found.update(level)
+        wanted = {i for d in level.values() for i in _started(d)}
+    return found
+
+
+def _sub_workflows(
+    document: WorkflowDocument, live: dict[int, WorkflowDocument], trigger: Any, form: Any, *,
+    workflow_id: Optional[int],
+) -> Iterator[Issue]:
+    if trigger is not None and not trigger.config.events:
+        for node in document.nodes:
+            if node.type == "approval" and node.config.on_reject == "return":
+                # the workflow that starts this one worked with the old answers
+                yield _issue("return_in_sub", node, "config.on_reject")
+
+    form_id = trigger.config.form_id if trigger is not None else None
+    for node in document.nodes:
+        child = live.get(node.config.workflow_id) if node.type == "sub_workflow" else None
+        if child is None:
+            continue
+        starts = next(n for n in child.nodes if n.type == "trigger").config
+        if starts.events:
+            yield _issue("workflow_has_events", node, "config.workflow_id")
+        elif starts.form_id not in (None, form_id):
+            yield _issue("workflow_other_form", node, "config.workflow_id")
+
+        below, level, depth = set(), {node.config.workflow_id}, 1
+        while level and depth <= MAX_DEPTH and workflow_id not in level:
+            below |= level
+            level = {i for started in level if started in live for i in _started(live[started])}
+            depth += 1
+        if workflow_id in level:
+            yield _issue("workflow_cycle", node, "config.workflow_id")
+        elif level:
+            yield _issue("workflow_too_deep", node, "config.workflow_id", limit=MAX_DEPTH)
+        else:
+            # what those below need of the response, which is the same one
+            started = [live[i] for i in below if i in live]
+            if form is not None and any(
+                issue.code == "workflow_checks.requester_unknown" for d in started for issue in _requester(d, form)
+            ):
+                yield _issue("workflow_needs_requester", node, "config.workflow_id")
+            if any(_never_graded(d, form) for d in started):
+                yield _issue("wait_never_graded", node, "config.workflow_id")
+
+
 # --- what its rules read ------------------------------------------------------------------
 
 
@@ -422,22 +517,33 @@ def _rows(question: dict) -> int:
     return 0
 
 
-def _rules(document: WorkflowDocument, trigger: Any, form: Any) -> Iterator[Issue]:
+def _questions(form: Any) -> dict[str, dict]:
+    fields = (form.snapshot or {}).get("fields") or []
+    return {f.get("key"): f for f in fields if f.get("type") not in DISPLAY_TYPES}
+
+
+def _rules(document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int, Any]) -> Iterator[Issue]:
     """`form` is the trigger's; without it (not found) its questions and
-    hidden fields can't be checked."""
+    hidden fields can't be checked. The same goes for a form step's, in `forms`."""
     questions, hidden = {}, set()
     if form is not None:
-        fields = (form.snapshot or {}).get("fields") or []
-        questions = {f.get("key"): f for f in fields if f.get("type") not in DISPLAY_TYPES}
+        questions = _questions(form)
         hidden = {h.key for h in behaviour.settings_of(form).hidden_fields}
     by_another_only = trigger is not None and not trigger.config.events
     no_form = by_another_only and trigger.config.form_id is None
     mapped = set(trigger.config.fields) if trigger is not None else set()
-    deciding = {n.id for n in document.nodes if n.type in ("approval", "task")}
+    deciding = {n.id for n in document.nodes if n.type in ("approval", "task", "form", "sub_workflow")}
+    form_steps = {n.id: forms.get(n.config.form_id) for n in document.nodes if n.type == "form"}
     forward: dict[str, list[str]] = defaultdict(list)
     for edge in _followed(document):
         forward[edge.source].append(edge.target)
     after: dict[str, set[str]] = {}  # a deciding node -> what comes after it
+
+    def asks(key: str, row: Optional[int], questions: dict[str, dict], path: str) -> Optional[tuple[str, dict[str, Any]]]:
+        question = questions.get(key)
+        if question is None:
+            return "rule_unknown_question", {"key": key}
+        return ("rule_unknown_row", {"ref": path}) if row is not None and row >= _rows(question) else None
 
     def problem(path: Optional[str], node: Any) -> Optional[tuple[str, dict[str, Any]]]:
         if path is None:
@@ -448,19 +554,17 @@ def _rules(document: WorkflowDocument, trigger: Any, form: Any) -> Iterator[Issu
         if ref.root in ("q", "hidden") and no_form:
             return "rule_needs_form", {"ref": path}
         if ref.root == "q" and form is not None:
-            question = questions.get(ref.name)
-            if question is None:
-                return "rule_unknown_question", {"key": ref.name}
-            if ref.row is not None and ref.row >= _rows(question):
-                return "rule_unknown_row", {"ref": path}
+            return asks(ref.name, ref.row, questions, path)
         if ref.root == "hidden" and form is not None and ref.name not in hidden:
             return "rule_unknown_hidden", {"name": ref.name}
-        if node.type == "trigger" and ref.root in ("fields", "decisions"):
+        if node.type == "trigger" and ref.root in ("fields", "decisions", "forms"):
             return "rule_too_early", {"ref": path}
         # the workflow that starts it gives it fields nobody can list here
         if ref.root == "fields" and ref.name not in mapped and not by_another_only:
             return "rule_unmapped_field", {"name": ref.name}
-        if ref.root == "decisions":
+        if ref.root in ("decisions", "forms"):
+            if ref.root == "forms" and ref.name not in form_steps:
+                return "rule_unknown_form_step", {"node": ref.name}
             if ref.name not in deciding:
                 return "rule_unknown_decision", {"node": ref.name}
             if ref.name not in after:
@@ -468,6 +572,8 @@ def _rules(document: WorkflowDocument, trigger: Any, form: Any) -> Iterator[Issu
             # it needn't be on every way here: a step skipped reads as null
             if node.id not in after[ref.name]:
                 return "rule_later_decision", {"node": ref.name}
+            if ref.root == "forms" and form_steps[ref.name] is not None:
+                return asks(ref.key, ref.row, _questions(form_steps[ref.name]), path)
         return None
 
     for node in document.nodes:

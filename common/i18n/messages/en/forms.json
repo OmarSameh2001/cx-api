@@ -29,6 +29,7 @@
   "modify_denied": "Not allowed to modify this form",
   "reveal_denied": "Not allowed to reveal results",
   "bad_compare_target": "against must be a version number or \"draft\"",
+  "anonymous_after_form_step": "Responses to this form are linked to people through a workflow step that asks for a form, so earlier answers could be traced. Duplicate the form and make the copy anonymous",
   "invalid_settings": "Invalid settings: {error}",
   "settings_null": "settings can't be null",
   "branching_needs_sections": "Branching requires the form to have sections",

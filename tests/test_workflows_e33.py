@@ -523,7 +523,7 @@ class Recorder:
     lambda db: repository.list_versions(db, 1, MINE),
     lambda db: repository.get_version(db, 1, 1, MINE),
     lambda db: repository.live_versions(db, MINE),
-    lambda db: repository.live_ids(db, [1, 2], MINE),
+    lambda db: repository.live_documents(db, [1, 2], MINE),
     lambda db: repository.names_in_organisation(db, [1, 2], MINE),
 ])
 def test_every_query_is_for_one_organisation(call):
@@ -534,12 +534,12 @@ def test_every_query_is_for_one_organisation(call):
 
 def test_what_runs_is_live_and_its_current_version():
     db = Recorder()
-    assert repository.live_versions(db, MINE) == [] and repository.live_ids(db, [1], MINE) == set()
+    assert repository.live_versions(db, MINE) == [] and repository.live_documents(db, [1], MINE) == {}
     assert all("workflows.status = 'live'" in sql for sql in db.sent)
     assert "workflow_versions.id = workflows.current_version_id" in db.sent[0]
     assert db.sent[0].endswith("ORDER BY workflows.id") and "workflows.draft" not in db.sent[0]
     db.sent.clear()
-    assert repository.live_ids(db, [], MINE) == set() and db.sent == []
+    assert repository.live_documents(db, [], MINE) == {} and db.sent == []
 
 
 def test_the_lock_holds_the_row():

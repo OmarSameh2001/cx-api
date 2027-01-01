@@ -14,13 +14,18 @@ paths may be written in them.
                               requester's
   fields.<name>               what the trigger worked out when it fired
   decisions.<node id>.outcome|by|comment
-                              earlier approvals and tasks
+                              earlier approvals, tasks, form steps and
+                              sub-workflows
+  forms.<node id>.<key>, forms.<node id>.<key>.<row>
+                              the answers of an earlier form step, read from
+                              its response when a rule needs them (steps.py)
   calendar                    the organisation's weekend and holidays, read by
                               working_days_between and by no `var` path
 """
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Iterator, Optional
 
 from sqlalchemy.orm import Session
@@ -42,15 +47,17 @@ _IDS = {"requester.unit": "unit", "subject.unit": "unit", "unit.id": "unit", "re
 _COMPARE = ("==", "!=", "in", "any_of", "all_of")
 _MAX_ID = 2_147_483_647  # past this it is no row's (schemas.fields.RowId)
 _FIELD = re.compile(r"fields\.([A-Za-z][A-Za-z0-9_]{0,39})")
+_NODE = re.compile(r"[A-Za-z0-9_-]{1,40}")
 _DECISION = re.compile(r"decisions\.([A-Za-z0-9_-]{1,40})\.(?:outcome|by|comment)")
 
 
 @dataclass(frozen=True)
 class Ref:
     path: str  # as written in the rule
-    root: str  # "q", "hidden", "fields", "decisions" or a key of _PARTS
+    root: str  # "q", "hidden", "fields", "decisions", "forms" or a key of _PARTS
     name: str  # the question's key, the field's name, the node's id...
     row: Optional[int] = None  # a grid's row or a ranking's place
+    key: Optional[str] = None  # forms: the question's key
 
 
 def parse_ref(path: str) -> Optional[Ref]:
@@ -64,6 +71,10 @@ def parse_ref(path: str) -> Optional[Ref]:
         except ValueError:
             return None
         return Ref(path, ref.kind, ref.name, ref.row)
+    if root == "forms":
+        node_id, _, question = rest.partition(".")
+        asked = parse_ref(f"q.{question}")
+        return Ref(path, root, node_id, asked.row, asked.name) if asked and _NODE.fullmatch(node_id) else None
     found = _FIELD.fullmatch(path) or _DECISION.fullmatch(path)
     return Ref(path, root, found.group(1)) if found else None
 
@@ -137,6 +148,46 @@ def is_anonymous(submission: Any) -> bool:
     return submissions_service.is_anonymous_now(submission)
 
 
+# why a run stopped, where that tells of the sender: that they have no manager...
+_ABOUT_PEOPLE = frozenset({"no_approver", "no_assignee", "requester_unavailable"})
+
+
+def hides_sender(*, anonymous: bool, requester_id: Optional[int]) -> bool:
+    """The response was sent before its form was made anonymous, so its workflow
+    went by who sent it: where it got to and whom it asked could say who."""
+    return anonymous and requester_id is not None
+
+
+def told_error(code: str, *, anonymous: bool, requester_id: Optional[int]) -> str:
+    """Why a run stopped, as whoever looks after the workflows may know it: not
+    that it found nobody by a sender who isn't told, nor that an answer was no
+    date."""
+    if code == "wait_date_invalid":
+        return "rule_failed"
+    hidden = code in _ABOUT_PEOPLE and hides_sender(anonymous=anonymous, requester_id=requester_id)
+    return "not_told" if hidden else code
+
+
+def by_day(at: Optional[datetime]) -> Optional[datetime]:
+    """Only the day of a moment that could be matched with a response sent then."""
+    return at.replace(hour=0, minute=0, second=0, microsecond=0) if at is not None else None
+
+
+def reads_other_answers(node: dict[str, Any], *, child: bool) -> bool:
+    """A condition node (as stored) goes by more than the response its run is
+    about: the answers of a form step or, in a run that another workflow
+    started, what that gave it."""
+    branches = (node.get("config") or {}).get("branches") or []
+    roots = tuple(["forms.", *(["fields."] if child else [])])
+    return any(path is None or path.startswith(roots) for branch in branches for path in paths(branch.get("when")))
+
+
+def answers_of(submission: Any) -> dict[str, Any]:
+    """Its answers by question key, as rules see them."""
+    answers = submission.answers or {}
+    return {f.key: logic.answer_value(f, answers.get(str(f.id))) for f in as_answered(submission).fields if f.key}
+
+
 def _score(submission: Any) -> Optional[float]:
     """None while it means nothing: an unscored form stores 0, and one with
     answers left to grade a part of the score. "Below 3" must not hold for them."""
@@ -154,8 +205,6 @@ def build(
 ) -> dict[str, Any]:
     """The data for one submission. The caller has checked that it belongs to
     the organisation."""
-    view = as_answered(submission)
-    answers = submission.answers or {}
     anonymous = is_anonymous(submission)
     requester = None if anonymous else submission.employee
     # counted_unit falls back to the respondent's own unit, which on a small
@@ -167,7 +216,7 @@ def build(
     if unit is not None and unit.organisation_id != organisation_id:
         unit = None
     return {
-        "q": {f.key: logic.answer_value(f, answers.get(str(f.id))) for f in view.fields if f.key},
+        "q": answers_of(submission),
         "hidden": dict(submission.hidden_fields or {}),
         "submission": {
             "id": submission.id,

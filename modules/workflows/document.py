@@ -26,6 +26,8 @@ MAX_NODES = 200
 MAX_EDGES = 500
 MAX_PEOPLE = 10
 MAX_PASSES = 20
+# how many workflows may start each other in a row, below the first one
+MAX_DEPTH = 5
 
 TriggerEvent = Literal["submission.submitted", "submission.late", "submission.graded"]
 Channel = Literal["in_app", "email", "sms", "whatsapp", "slack", "teams"]
@@ -165,9 +167,13 @@ class TaskConfig(Part):
 
 
 class FormConfig(Part):
-    """A form a person answers before the workflow goes on."""
+    """A form a person answers before the workflow goes on. Later rules read
+    the answers as forms.<node id>.<key>."""
     form_id: Optional[RowId] = None
     assignee: Optional[PersonRule] = None
+    instructions: str = Field(default="", max_length=2000)
+    deadline: Optional[Deadline] = None
+    channels: Channels = ["in_app", "email"]
 
 
 class SetReviewStatus(Part):
@@ -196,10 +202,18 @@ class Duration(Part):
     unit: Literal["minutes", "hours", "days"]
 
 
+# what becomes of the response that a wait can be for: its score is final, or
+# its review ended
+WaitEvent = Literal["submission.graded", "submission.reviewed"]
+
+
 class WaitConfig(Part):
-    """Waits for a time after the step starts, or until the date a rule gives."""
+    """Waits for a time after the step starts, until the date a rule gives, or
+    for an event. With an event and a time, whichever comes first: it leaves
+    by "timeout" when that is the time."""
     duration: Optional[Duration] = None
     until: Optional[Rule] = None
+    event: Optional[WaitEvent] = None
 
     @model_validator(mode="after")
     def _one(self):
@@ -209,7 +223,8 @@ class WaitConfig(Part):
 
 
 class SubWorkflowConfig(Part):
-    """Runs another workflow; `inputs` become its fields."""
+    """Runs another workflow and waits for it; `inputs` become its fields. How
+    it ended is this node's decision, for later rules."""
     workflow_id: Optional[RowId] = None
     inputs: Fields = {}
 
@@ -313,6 +328,8 @@ def output_ports(node: Any) -> list[str]:
         return [*(b.id for b in node.config.branches), "default"]
     if node.type == "approval":
         return ["approved"] if node.config.on_reject == "return" else ["approved", "rejected"]
+    if node.type == "wait" and node.config.event and (node.config.duration or node.config.until is not None):
+        return ["next", "timeout"]
     return ["next"]
 
 

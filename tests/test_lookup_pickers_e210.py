@@ -21,6 +21,7 @@ from modules.submissions import subject as subjects
 from modules.submissions.answer_rules import validate_answer_values
 from modules.units import repository as units_repo
 from modules.units.model import Unit
+from modules.workflow_tasks import repository as tasks_repo
 from tests.conftest import employee_token, make_form, republish
 
 STAFF = employee_token(id=1, permissions=["forms:read"])
@@ -151,7 +152,7 @@ def test_branch_options_are_searched_and_inactive_ones_left_out(client, form):
     assert options(client, 4, search="closed") == []
 
 
-def test_only_people_who_may_answer_or_read_the_form_get_its_options(client, form):
+def test_only_people_who_may_answer_or_read_the_form_get_its_options(client, form, monkeypatch):
     respondent = employee_token(id=5, unit_id=3)
     assert client.get("/forms/7/lookup-options/4", headers=respondent).status_code == 200
     # a form not open to employees, or to the caller's unit
@@ -159,7 +160,12 @@ def test_only_people_who_may_answer_or_read_the_form_get_its_options(client, for
     assert client.get("/forms/7/lookup-options/4", headers=respondent).status_code == 403
     form.submitter_type = ["employee"]
     form.assigned_to_units = [77]
+    asked = []
+    monkeypatch.setattr(tasks_repo, "is_answering", lambda db, *who: asked.append(who) or len(asked) > 1)
     assert client.get("/forms/7/lookup-options/4", headers=respondent).status_code == 403
+    # unless a workflow asked them, and they are answering it (E4.1)
+    assert client.get("/forms/7/lookup-options/4", headers=respondent).status_code == 200
+    assert asked == [(7, 5, 10)] * 2
     # its readers still may (the builder's preview)
     assert client.get("/forms/7/lookup-options/4", headers=STAFF).status_code == 200
 

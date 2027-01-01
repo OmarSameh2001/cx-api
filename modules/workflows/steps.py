@@ -4,6 +4,7 @@ response, what rules read, and the ways a step can end. The engine
 """
 
 from dataclasses import dataclass, field as dataclass_field
+from datetime import datetime
 from functools import cached_property
 from typing import Any, Optional, Union
 
@@ -96,17 +97,49 @@ class Step:
         )
 
     @cached_property
+    def form_submissions(self) -> dict[str, Submission]:
+        """What was sent in its form steps so far, by node id. One that is gone,
+        anonymised or anonymous now isn't among them."""
+        found = {}
+        for node_id, decision in (self.instance.decisions or {}).items():
+            if decision.get("submission_id") is None:
+                continue
+            sent = submissions_repository.get_submission(self.db, decision["submission_id"])
+            if (
+                sent is not None and sent.form is not None and sent.anonymised_at is None
+                and sent.form.organisation_id == self.instance.organisation_id and not context.is_anonymous(sent)
+            ):
+                found[node_id] = sent
+        return found
+
+    @cached_property
+    def _form_answers(self) -> dict[str, dict[str, Any]]:
+        return {node_id: context.answers_of(sent) for node_id, sent in self.form_submissions.items()}
+
+    def data_for(self, *rules: Any) -> dict[str, Any]:
+        """`data`, with the answers of its form steps when one of these rules
+        reads them."""
+        if any(path is not None and path.startswith("forms.") for rule in rules for path in context.paths(rule)):
+            return {**self.data, "forms": self._form_answers}
+        return self.data
+
+    @cached_property
     def calendar(self) -> Calendar:
         return calendars_service.for_organisation(self.db, self.instance.organisation_id)
 
     def value(self, rule: Any) -> Any:
-        data = self.data  # outside the try: a database error is not the rule's
+        data = self.data_for(rule)  # outside the try: a database error is not the rule's
         try:
             return evaluate(rule, data)
         except Exception:
             # the same rule on the same data fails the same way; its message
             # can quote an answer, so it isn't kept
             raise StepFailed("rule_failed") from None
+
+
+def wake(instance: WorkflowInstance, now: datetime) -> None:
+    """The engine takes its next step from here."""
+    instance.status, instance.attempts, instance.available_at = "running", 0, now
 
 
 def step_at(db: Session, instance: WorkflowInstance, node_id: str) -> Step:

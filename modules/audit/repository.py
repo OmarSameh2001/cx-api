@@ -12,7 +12,7 @@ from modules.roles.model import Role
 from modules.submissions.model import Submission
 from modules.units.model import Unit
 from modules.workflow_tasks.model import WorkflowTask
-from modules.workflows.model import WorkflowInstance
+from modules.workflows.model import WorkflowInstance, WorkflowVersion
 
 from .model import AuditEvent as AE
 
@@ -20,6 +20,8 @@ from .model import AuditEvent as AE
 RESPONDENT_ACTIONS = ("submission.edited", "workflow.task_resubmitted")
 # made by whoever had the task, whose name can say who the sender is (_somebody_elses)
 TASK_ACTIONS = ("workflow.task_claimed", "workflow.task_decided")
+# somebody filled in a form for a run: its time finds that response, and so who
+ANSWERED = "workflow.task_answered"
 
 
 def encode_cursor(row: AE) -> str:
@@ -77,17 +79,48 @@ def tasks_of_others(db: Session, ids: Iterable[int], *, organisation_id: Optiona
     return set(db.execute(stmt).scalars().all())
 
 
+def form_tasks(db: Session, ids: Iterable[int], *, organisation_id: int) -> list[Row]:
+    """Those of these workflow tasks that ask for a form, each as (id, node_id,
+    document): the node of its version's document names the form."""
+    wanted = sorted(ids)
+    if not wanted:
+        return []
+    stmt = (
+        select(WorkflowTask.id, WorkflowTask.node_id, WorkflowVersion.document)
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .join(WorkflowVersion, WorkflowVersion.id == WorkflowInstance.version_id)
+        .where(
+            WorkflowTask.id.in_(wanted), WorkflowTask.kind == "form",
+            WorkflowTask.organisation_id == organisation_id, WorkflowInstance.organisation_id == organisation_id,
+        )
+    )
+    return list(db.execute(stmt).all())
+
+
+def runs(db: Session, ids: Iterable[int], *, organisation_id: int) -> list[Row]:
+    """These runs of workflows, each as (id, parent_id, requester_id, document)."""
+    wanted = sorted(ids)
+    if not wanted:
+        return []
+    stmt = (
+        select(
+            WorkflowInstance.id, WorkflowInstance.parent_id, WorkflowInstance.requester_id, WorkflowVersion.document,
+        )
+        .join(WorkflowVersion, WorkflowVersion.id == WorkflowInstance.version_id)
+        .where(WorkflowInstance.id.in_(wanted), WorkflowInstance.organisation_id == organisation_id)
+    )
+    return list(db.execute(stmt).all())
+
+
 def _response() -> Any:
     """The response an entry is about; null: none."""
     return case((AE.entity_type == "submission", AE.entity_id), else_=AE.data["submission_id"].as_integer())
 
 
-def _sender_may_be_named() -> Any:
-    """The entry's name doesn't tell the sender, or its response is a named one: the
-    rule of access.anonymous_rows and access.sender_rows, for a filter. One it
-    can't tell stays out."""
+def _is_named() -> Any:
+    """The response an entry is about isn't anonymous now (access.anonymous_rows)."""
     anonymous = func.coalesce(func.lower(cast(Form.settings["anonymous"].as_string(), String)), "false")
-    named = (
+    return (
         select(Submission.id)
         .join(Form, Form.id == Submission.form_id)
         .where(
@@ -100,16 +133,23 @@ def _sender_may_be_named() -> Any:
         )
         .exists()
     )
-    anothers = (
-        select(WorkflowTask.id)
-        .where(
-            WorkflowTask.id == cast(AE.data["task_id"].as_string(), BigInteger),
-            WorkflowTask.organisation_id == AE.organisation_id, _somebody_elses(),
-        )
-        .exists()
+
+
+def _sender_may_be_named() -> Any:
+    """The entry's name doesn't tell the sender, or its response is a named one: the
+    rule of access.anonymous_rows and access.sender_rows, for a filter. One it
+    can't tell stays out, and so does every form task somebody took: which form
+    it asks for, and whether that is anonymous now, is in no column."""
+    task = select(WorkflowTask.id).where(
+        WorkflowTask.id == cast(AE.data["task_id"].as_string(), BigInteger),
+        WorkflowTask.organisation_id == AE.organisation_id,
     )
-    return or_(
-        AE.action.not_in((*RESPONDENT_ACTIONS, *TASK_ACTIONS)), named, and_(AE.action.in_(TASK_ACTIONS), anothers)
+    return and_(
+        or_(
+            AE.action.not_in((*RESPONDENT_ACTIONS, *TASK_ACTIONS)), _is_named(),
+            and_(AE.action.in_(TASK_ACTIONS), task.where(_somebody_elses()).exists()),
+        ),
+        or_(AE.action != "workflow.task_claimed", ~task.where(WorkflowTask.kind == "form").exists()),
     )
 
 
@@ -163,6 +203,7 @@ def list_events(
         stmt = stmt.where(AE.correlation_id == correlation_id)
     if kept is not None:
         stmt = stmt.where(or_(_response().is_(None), _response().not_in(kept)))
+    stmt = stmt.where(or_(AE.action != ANSWERED, _response().is_(None), _is_named()))
     if actor_id is not None or correlation_id is not None:
         # both would find what the entry itself doesn't say
         stmt = stmt.where(_sender_may_be_named())

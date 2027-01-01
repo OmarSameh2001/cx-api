@@ -256,6 +256,29 @@ def active_ids_in_organisation(db: Session, employee_ids: list[int], organisatio
     return set(db.execute(stmt).scalars().all())
 
 
+def ids_who_mend_workflows(db: Session, organisation_id: int, *, published_by: Optional[int]) -> list[int]:
+    """The organisation's active admins, and this employee if they are active
+    and may read workflows."""
+    from modules.roles.model import Permission, Role, RolePermission
+
+    reads = (
+        select(RolePermission.role_id)
+        .join(Permission, Permission.id == RolePermission.permission_id)
+        .where(RolePermission.role_id == Role.id, Permission.resource == "workflows", Permission.action == "read")
+        .correlate(Role)
+    )
+    stmt = (
+        select(Employee.id)
+        .join(Role, Role.id == Employee.role_id)
+        .where(
+            Employee.organisation_id == organisation_id, Employee.is_active.is_(True),
+            or_(Role.is_system.is_(True), and_(Employee.id == published_by, reads.exists())),
+        )
+        .order_by(Employee.id)
+    )
+    return list(db.execute(stmt).scalars().all())
+
+
 def count_open_tasks(db: Session, employee: Employee) -> int:
     """Unfinished workflow tasks that wait for this employee: given to them by
     name, or for anyone with their role in their unit while nobody else active

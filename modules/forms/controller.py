@@ -117,7 +117,7 @@ def lookup_options(
     if access.can_read_form(employee, form):
         field = service.find_published_field(db, form, field_id)
     else:
-        submissions_service.ensure_can_answer(form, employee)
+        submissions_service.ensure_can_answer(db, form, employee)
         field = service.find_published_field(db, form, field_id, include_draft=False)
     if field is None:
         raise AppError(404, "forms.lookup_not_found")

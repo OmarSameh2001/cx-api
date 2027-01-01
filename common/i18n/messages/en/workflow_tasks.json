@@ -13,5 +13,9 @@
   "assignee_is_requester": "Nobody can approve their own request: choose someone else",
   "assignee_is_subject": "This response is about this person: choose someone else",
   "already_asked": "This person is already asked in this step",
-  "reassign_to_self": "You can't give this task to yourself: it would show you a response you may not read"
+  "reassign_to_self": "You can't give this task to yourself: it would show you a response you may not read",
+  "not_a_form": "This task has no form to fill in",
+  "already_answered": "This form was already sent",
+  "answer_other_first": "You have this form open for another task. Send that one first",
+  "form_anonymous": "This form, or the one the task is about, is anonymous now, so it can't be filled in for a task"
 }

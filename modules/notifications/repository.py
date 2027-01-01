@@ -1,7 +1,7 @@
 from datetime import date, datetime, timedelta
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy import String, and_, case, cast, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from common import turns
@@ -26,6 +26,25 @@ def recipients(db: Session, *, organisation_id: int, employee_ids: Sequence[int]
         Employee.is_active.is_(True),
     )
     return list(db.execute(stmt).scalars().all())
+
+
+def told_since(
+    db: Session, *, organisation_id: int, employee_ids: Sequence[int], template: str, since: datetime,
+    params: dict[str, Optional[int | str]],
+) -> set[int]:
+    """Which of these employees got a message of this template since then, with
+    these parameters among its own (None: without it)."""
+    if not employee_ids:
+        return set()
+    stmt = select(Notification.recipient_id).where(
+        Notification.organisation_id == organisation_id, Notification.recipient_id.in_(list(employee_ids)),
+        Notification.template == template, Notification.created_at >= since,
+    )
+    for name, value in params.items():
+        # compared as text, as retention does
+        stored = cast(Notification.params[name].as_string(), String)
+        stmt = stmt.where(stored.is_(None) if value is None else stored == str(value))
+    return set(db.execute(stmt).scalars().all())
 
 
 # --- in-app -----------------------------------------------------------------------

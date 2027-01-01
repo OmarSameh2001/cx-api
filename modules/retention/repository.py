@@ -121,7 +121,10 @@ def _stop_if_returned(db: Session, instance: WorkflowInstance) -> None:
 
 def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
     """Takes the answers and the written words out of the workflows these
-    responses started: the mapped fields, and who decided and what they wrote."""
+    responses started: the mapped fields, who decided and what they wrote, and
+    which responses their form steps got, whose sender can be the same. And
+    from the workflows that one of these responses was a form step of, that it
+    was: the task says who sent it."""
     if not submission_ids:
         return
     instances = db.execute(
@@ -135,7 +138,7 @@ def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: li
     for instance in instances:
         instance.fields = {}
         instance.decisions = {
-            node: {k: v for k, v in decision.items() if k not in ("comment", "by")}
+            node: {k: v for k, v in decision.items() if k not in ("comment", "by", "submission_id")}
             for node, decision in (instance.decisions or {}).items()
         }
         _stop_if_returned(db, instance)
@@ -149,11 +152,37 @@ def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: li
         ),
     )
     db.execute(
-        update(WorkflowTask).where(*of_these).values(comment=None, decided_by=None, trace={})
+        update(WorkflowTask).where(*of_these)
+        .values(comment=None, decided_by=None, trace={}, answer_submission_id=None)
         .execution_options(synchronize_session=False)
     )
     db.execute(
         update(WorkflowTask).where(*of_these, WorkflowTask.status.in_(("done", "cancelled"))).values(assignee_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    _forget_form_answers(db, organisation_id=organisation_id, submission_ids=submission_ids)
+
+
+def _forget_form_answers(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
+    answering = (
+        WorkflowTask.organisation_id == organisation_id, WorkflowTask.answer_submission_id.in_(submission_ids),
+    )
+    instances = db.execute(
+        select(WorkflowInstance)
+        .where(
+            WorkflowInstance.organisation_id == organisation_id,
+            WorkflowInstance.id.in_(select(WorkflowTask.instance_id).where(*answering)),
+        )
+        .order_by(WorkflowInstance.id)
+        .with_for_update()
+    ).scalars()
+    for instance in instances:
+        instance.decisions = {
+            node: {k: v for k, v in decision.items() if k != "submission_id" or v not in submission_ids}
+            for node, decision in (instance.decisions or {}).items()
+        }
+    db.execute(
+        update(WorkflowTask).where(*answering).values(answer_submission_id=None)
         .execution_options(synchronize_session=False)
     )
 

@@ -913,6 +913,24 @@ def _merged_settings(form: Form, patch: FormSettingsPatch) -> dict:
         raise AppError(422, "forms.invalid_settings", error=exc.errors()[0]['msg']) from None
 
 
+def _ensure_may_be_anonymous(db: Session, form: Form, form_type: str, settings: Optional[dict]) -> None:
+    """A form isn't made anonymous while a form step of a workflow ties its
+    responses to others': the tasks and their times would still say who sent
+    them. The caller holds the form (lock_form), and so does a step that makes
+    such a tie (repository.hold_forms)."""
+    from types import SimpleNamespace
+
+    from modules.workflow_tasks import repository as tasks_repository
+
+    from . import behaviour
+
+    wanted = SimpleNamespace(id=form.id, type=form_type, settings=settings)
+    if behaviour.is_anonymous(form) or not behaviour.is_anonymous(wanted):
+        return
+    if tasks_repository.is_tied_by_form_step(db, form.id, form.organisation_id):
+        raise AppError(409, "forms.anonymous_after_form_step")
+
+
 def _ensure_settings_people(db: Session, settings: dict, organisation_id: int) -> None:
     """Everyone a form notifies (T2.2.3) works in the form's organisation."""
     ids = ((settings or {}).get("notify") or {}).get("employee_ids") or []
@@ -1155,6 +1173,7 @@ def update_form(
     if fields is not None:
         _check_kept_config_scoring(form, fields)
     settings = data["settings"] if "settings" in data else form.settings
+    _ensure_may_be_anonymous(db, form, form_type, settings)
     if fields is not None:
         converted = _apply_logic(form_type, sections, fields, existing=form.fields, settings=settings)
         if converted != sections:

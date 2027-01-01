@@ -1,19 +1,24 @@
-"""Outbox handler that starts workflows (T3.4.1), registered through
-common.events.registry.
+"""Outbox handlers of workflows, registered through common.events.registry: an
+event about a response starts workflows (T3.4.1), ends the form step it
+answers and wakes those that wait for it (E4.1).
 
-It works in a session of its own, held to the event's organisation by
+Each works in a session of its own, held to the event's organisation by
 row-level security, and commits there, not in the relay's transaction. If the
 process stops before the relay notes the event as handled, it runs again: an
-instance that is already there isn't made twice (its unique key).
+instance that is already there isn't made twice (its unique key), and a task
+that is done or an instance that has gone on is left alone.
 """
+
+from typing import Callable
 
 import db as database
 from common.events.registry import handler
 from modules.submissions import repository as submissions_repository
+from modules.workflow_tasks import service as tasks_service
 
-from . import repository, triggers
+from . import engine, repository, triggers, waits
 from .document import WorkflowDocument
-from .steps import record, take
+from .steps import record, take, wake
 
 
 def _start(db, match: triggers.Match, event) -> bool:
@@ -73,5 +78,45 @@ def start_workflows(_relay_db, event) -> None:
         raise RuntimeError(f"workflows not started: {failed}")
 
 
+def _finish_forms(db, event) -> None:
+    tasks_service.finish_form(db, event.aggregate_id, event.organisation_id, source=event.event_type)
+
+
+def _wake_waiting(db, event) -> None:
+    """Has those that wait for this look again. The response is held, so what
+    is read of it is what they will read."""
+    submissions_repository.lock_submission(db, event.aggregate_id)
+    submission = submissions_repository.get_submission(db, event.aggregate_id)
+    if submission is None:
+        return
+    for instance in repository.lock_waiting_of_response(db, event.aggregate_id, event.organisation_id):
+        node = next(n for n in instance.version.document["nodes"] if n["id"] == instance.current_node_id)
+        wanted = node["config"].get("event") if node["type"] == "wait" else None
+        if wanted is not None and waits.has_happened(wanted, submission):
+            wake(instance, engine._now())
+
+
+def _in_its_organisation(work: Callable) -> Callable:
+    """`work` as a handler: in its own session, and with the kind of an error
+    only, as in start_workflows."""
+    def handle(_relay_db, event) -> None:
+        if event.organisation_id is None or event.aggregate_type != "submission":
+            return
+        try:
+            with database.organisation_session(event.organisation_id) as db:
+                repository.limit_waits(db)
+                work(db, event)
+                db.commit()
+        except Exception as exc:
+            raise RuntimeError(f"workflows not moved on: {type(exc).__name__}") from None
+
+    return handle
+
+
 for _event_type in triggers.EVENTS:
     handler(_event_type, "workflows.start")(start_workflows)
+for _event_type in ("submission.submitted", "submission.late"):
+    handler(_event_type, "workflows.answered")(_in_its_organisation(_finish_forms))
+# an edit can make the score final too, and says only that
+for _event_type in ("submission.graded", "submission.edited", "submission.status_changed"):
+    handler(_event_type, "workflows.wake")(_in_its_organisation(_wake_waiting))

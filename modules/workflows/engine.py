@@ -15,11 +15,12 @@ counted, so a step that keeps taking the worker down is given up on.
 
 A step that raises leaves nothing behind either, and is retried with backoff.
 After the last attempt, or at once for a StepFailed, the instance is failed
-with a code and the node. A lock that isn't free in time and a connection the
+with a code and the node, and the organisation's admins are told (stop); from
+there a person may retry it (modules/workflow_instances). A lock that isn't free in time and a connection the
 server has closed (repository.limit_waits) are such errors too. The error's own text is never kept: it can quote an
 answer.
 
-A node type runs once it has an executor below. Every session here is an
+Every node type but the trigger has an executor below. Every session here is an
 ordinary one, held to the instance's organisation by row-level security; only
 the queue is read with the job's system session.
 """
@@ -38,7 +39,7 @@ from config import WorkflowsEnv as Env
 from modules.submissions import repository as submissions_repository
 from modules.workflow_tasks import repository as tasks_repository
 
-from . import actions, approvals, conditions, messages, repository
+from . import actions, approvals, conditions, messages, repository, sub_workflows, waits
 from .document import WorkflowDocument
 from .model import WorkflowInstance
 from .steps import End, Go, Restart, Result, Step, StepFailed, Wait, record, take
@@ -47,6 +48,8 @@ from .steps import End, Go, Restart, Result, Step, StepFailed, Wait, record, tak
 RETRYING, SKIPPED, BROKEN = "retrying", "skipped", "broken"
 # the conditions an instance remembers having passed, the last ones
 MAX_ROUTE = 20
+# each admin hears once in this time that a workflow stops at a node for a reason
+ALERT_EVERY = timedelta(hours=1)
 
 
 def _now() -> datetime:
@@ -60,8 +63,7 @@ EXECUTORS: dict[str, Executor] = {}
 
 
 def executor(node_type: str) -> Callable[[Executor], Executor]:
-    """Registers what runs a node type. form, wait and
-    sub_workflow have none yet: an instance fails there (M4)."""
+    """Registers what runs a node type."""
     def register(fn: Executor) -> Executor:
         EXECUTORS[node_type] = fn
         return fn
@@ -71,7 +73,8 @@ def executor(node_type: str) -> Callable[[Executor], Executor]:
 
 @executor("condition")
 def _condition(step: Step) -> Result:
-    data = step.data  # outside the try: a database error is retried
+    # outside the try: a database error is retried
+    data = step.data_for(*(b.when for b in step.node.config.branches))
     try:
         choice = conditions.choose(step.node, data)
     except Exception:
@@ -91,6 +94,21 @@ def _task(step: Step) -> Result:
     return approvals.task(step)
 
 
+@executor("form")
+def _form(step: Step) -> Result:
+    return approvals.form(step)
+
+
+@executor("wait")
+def _wait(step: Step) -> Result:
+    return waits.wait(step)
+
+
+@executor("sub_workflow")
+def _sub_workflow(step: Step) -> Result:
+    return sub_workflows.sub_workflow(step)
+
+
 @executor("action")
 def _action(step: Step) -> Result:
     return Go(data=actions.run(step, step.node.config.run))
@@ -103,7 +121,8 @@ def _notify(step: Step) -> Result:
 
 @executor("end")
 def _end(step: Step) -> Result:
-    messages.outcome(step)
+    if step.instance.parent_id is None:  # else the workflow that started it says how it ended
+        messages.outcome(step)
     return End(step.node.config.outcome)
 
 
@@ -114,6 +133,16 @@ def _backoff(attempts: int) -> timedelta:
     return timedelta(seconds=min(60 * 2 ** (attempts - 1), Env.WORKFLOWS_RETRY_BACKOFF_MAX_SECONDS))
 
 
+def _alert(db: Session, instance: WorkflowInstance) -> None:
+    """Tells the admins that it stopped. When that fails, it has still stopped."""
+    db.flush()
+    try:
+        with db.begin_nested():
+            messages.stopped(db, instance, since=instance.finished_at - ALERT_EVERY)
+    except Exception as exc:
+        logger.warning("workflow instance {}: nobody was told that it stopped ({})", instance.id, type(exc).__name__)
+
+
 def stop(
     db: Session, instance: WorkflowInstance, code: str, *, kind: Optional[str] = None, data: Optional[dict] = None,
 ) -> None:
@@ -121,7 +150,7 @@ def stop(
     instance.status = "failed"
     instance.error = code
     instance.error_node_id = instance.current_node_id
-    instance.finished_at = _now()
+    instance.finished_at = _now()  # wake_at stays: a wait that is retried goes on for the same time
     tasks_repository.cancel_unfinished(db, instance.id, instance.organisation_id)
     # from the stored document, which may be what can't be read
     nodes = instance.version.document.get("nodes", [])
@@ -131,6 +160,8 @@ def stop(
         node_type=node_type, error=code, kind=kind, attempts=instance.attempts,
         **(data or {}),
     )
+    if code != "response_anonymised":  # retention's doing, and there is nothing to put right
+        _alert(db, instance)
 
 
 def _run_node(db: Session, instance: WorkflowInstance) -> None:
@@ -168,6 +199,8 @@ def _run_node(db: Session, instance: WorkflowInstance) -> None:
     )
     if instance.status == "completed":
         record(db, instance, "workflow.instance_finished", outcome=outcome, steps=instance.step_number)
+        if instance.parent_id is not None:
+            sub_workflows.finished(db, instance)
 
 
 def undo(db: Session) -> None:
@@ -192,6 +225,7 @@ def _advance(db: Session, instance_id: int, organisation_id: int) -> str:
         stop(db, instance, "worker_stopped")
         db.commit()
         return "failed"
+    instance.status = "running"  # it may have waited for a time that has come
     instance.attempts += 1
     instance.available_at = _now() + timedelta(seconds=Env.WORKFLOWS_LEASE_SECONDS)
     claim = {"step_number": instance.step_number, "attempt": instance.attempts}

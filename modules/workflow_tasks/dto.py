@@ -6,7 +6,7 @@ from pydantic import ConfigDict, Field, StringConstraints
 from common.dto import CleanModel
 from modules.schemas.fields import RowId
 
-TaskKind = Literal["approval", "task", "revision"]
+TaskKind = Literal["approval", "task", "revision", "form"]
 TaskStatus = Literal["pending", "open", "done", "cancelled"]
 Outcome = Literal["approved", "rejected", "done", "resubmitted"]
 
@@ -45,6 +45,7 @@ class TaskSummary(CleanModel):
     id: int
     kind: TaskKind
     status: TaskStatus
+    # the workflow's name where the step's could say who sent the response
     title: str
     instance_id: int
     workflow_name: str
@@ -116,6 +117,18 @@ class TaskRequest(CleanModel):
     answers: list[RequestAnswer]
 
 
+class FormStep(CleanModel):
+    """The form a task asks to be filled in; the name is null once it's deleted."""
+    form_id: int
+    form_name: Optional[str]
+
+
+class AnswerStarted(CleanModel):
+    """The caller's attempt at it, to write and send like any response of theirs."""
+    submission_id: int
+    form_id: int
+
+
 class TaskRead(TaskSummary):
     instructions: str
     mode: Optional[Literal["any", "all", "majority", "sequential"]]
@@ -126,8 +139,15 @@ class TaskRead(TaskSummary):
     can_claim: bool
     can_decide: bool
     can_resubmit: bool
+    # a form that isn't sent yet; if nobody has taken the task, to begin takes it
+    can_answer: bool
     can_reassign: bool
     comment: Optional[str]
+    # null unless the task is a form, and where its person isn't told
+    form_step: Optional[FormStep]
+    # the response its person is writing, or sent: told to them alone. Null once
+    # its time ran out, and they begin again
+    answer_submission_id: Optional[int]
     why: TaskWhy
     # null for someone who only looks after the workflows (workflows:read)
     request: Optional[TaskRequest]

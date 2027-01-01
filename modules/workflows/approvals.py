@@ -1,4 +1,4 @@
-"""Steps that ask people (E3.5): approvals and tasks.
+"""Steps that ask people (E3.5): approvals and tasks, and forms (E4.1).
 
 Coming to such a node, the engine makes one task per person (WorkflowTask) and
 the instance waits. Deciding is a request (modules/workflow_tasks): it saves
@@ -21,6 +21,9 @@ A rejection leaves by "rejected", or with on_reject "return" becomes a task
 for the requester. Once they send the response again, the workflow starts over
 from its first step: an approval given for the old answers doesn't stand.
 
+A form step is a task whose work is a response to another form. It is done once
+that is sent (handlers.py), and its rules read the answers from there.
+
 A deadline (E3.6) counts from when a task opens, so in "sequential" each turn
 has its own. A returned response has none.
 """
@@ -28,13 +31,17 @@ has its own. A returned response has none.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
+from sqlalchemy.orm import Session
+
 from common.services.business_time import add_business_minutes, business_minutes
 from modules.employees import repository as employees_repository
+from modules.forms import behaviour
+from modules.forms import repository as forms_repository
 from modules.submissions import service as submissions_service
 from modules.workflow_tasks import repository as tasks_repository
 from modules.workflow_tasks.model import WorkflowTask
 
-from . import messages, people
+from . import context, messages, people
 from .document import Deadline
 from .steps import Go, Restart, Result, Step, StepFailed, Wait
 
@@ -163,6 +170,7 @@ def give(task: WorkflowTask, employee_id: int, *, by: Optional[int]) -> None:
         **kept, "reassigned": [*(trace.get("reassigned") or []), move], **({"escalated": True} if by is None else {}),
     }
     task.assignee_id, task.role_id, task.unit_id, task.claimed_at = employee_id, None, None, None
+    task.answer_submission_id = None  # what somebody else began to write is theirs
 
 
 def _is_active(step: Step, employee_id: Optional[int]) -> bool:
@@ -229,6 +237,9 @@ def _next_in_line(step: Step, tasks: list[WorkflowTask]) -> Wait:
 
 
 def _return(step: Step) -> Wait:
+    if step.instance.parent_id is not None:
+        # the workflow that started this one worked with the old answers too
+        raise StepFailed("return_in_sub")
     requester = step.data["requester"]["id"]
     if not _is_active(step, requester):
         raise StepFailed("requester_unavailable")
@@ -261,5 +272,52 @@ def task(step: Step) -> Result:
     if settle("any", [t.outcome for t in tasks]) is None:
         return Wait()
     _decided(step, tasks, "done")
+    instance.round = None
+    return Go()
+
+
+def can_ask_by_name(
+    db: Session, *, form_id: int, about_form_id: Optional[int], requester_id: Optional[int], organisation_id: int,
+) -> bool:
+    """A task for this form may tie its response to the one the workflow is
+    about: this form isn't anonymous, and neither is the other when the
+    workflow knows who sent it. Both stay so until the transaction ends
+    (forms.service._ensure_may_be_anonymous)."""
+    held = forms_repository.hold_forms(db, {i for i in (form_id, about_form_id) if i is not None}, organisation_id)
+    form, about = held.get(form_id), held.get(about_form_id)
+    if form is not None and behaviour.is_anonymous(form):  # one that is gone fails for that
+        return False
+    return not context.hides_sender(
+        anonymous=about is None or behaviour.is_anonymous(about), requester_id=requester_id
+    )
+
+
+def _ensure_form(step: Step) -> None:
+    """It could be answered when the workflow was published, and may have changed since."""
+    form_id, organisation_id = step.node.config.form_id, step.instance.organisation_id
+    if not can_ask_by_name(
+        step.db, form_id=form_id, about_form_id=step.submission.form_id, requester_id=step.instance.requester_id,
+        organisation_id=organisation_id,
+    ):
+        raise StepFailed("form_anonymous")  # the task would say who sent it
+    form = forms_repository.published_snapshots(step.db, [form_id], organisation_id).get(form_id)
+    if form is None or not form.is_active or "employee" not in (form.submitter_type or []):
+        raise StepFailed("form_unavailable")
+
+
+def form(step: Step) -> Result:
+    """Another form to fill in, by whoever of those asked sends it first."""
+    instance = step.instance
+    if instance.round is None:
+        _ensure_form(step)
+        return _ask(step, "form", [step.node.config.assignee], "any", excluded=None, code="no_assignee")
+    tasks = _round(step)
+    if settle("any", [t.outcome for t in tasks]) is None:
+        return Wait()
+    last = _decided(step, tasks, "done")
+    if last.answer_submission_id is not None:
+        # for Step.form_submissions; the answers stay where they are
+        sent = {**instance.decisions[step.node.id], "submission_id": last.answer_submission_id}
+        instance.decisions = {**instance.decisions, step.node.id: sent}
     instance.round = None
     return Go()

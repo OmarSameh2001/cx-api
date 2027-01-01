@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, defer, selectinload
 
@@ -96,6 +96,14 @@ def get_version(db: Session, workflow_id: int, number: int, organisation_id: int
     return db.execute(stmt).scalar_one_or_none()
 
 
+def versions(db: Session, ids: Iterable[int]) -> dict[int, WorkflowVersion]:
+    """The versions of instances the caller has read, by id."""
+    wanted = sorted(set(ids))
+    if not wanted:
+        return {}
+    return {v.id: v for v in db.scalars(select(WorkflowVersion).where(WorkflowVersion.id.in_(wanted)))}
+
+
 # --- what runs -------------------------------------------------------------------
 
 
@@ -112,16 +120,28 @@ def live_versions(db: Session, organisation_id: int) -> list[tuple[Workflow, Wor
     return [(workflow, version) for workflow, version in db.execute(stmt).all()]
 
 
-def live_ids(db: Session, ids: Iterable[int], organisation_id: int) -> set[int]:
-    """Which of `ids` are live workflows of the organisation."""
+def live_documents(db: Session, ids: Iterable[int], organisation_id: int) -> dict[int, dict]:
+    """What runs of those among `ids` that are live workflows of the
+    organisation, by workflow id."""
     wanted = list(ids)
     if not wanted:
-        return set()
-    return set(db.scalars(
-        select(Workflow.id).where(
-            Workflow.organisation_id == organisation_id, Workflow.status == "live", Workflow.id.in_(wanted)
-        )
-    ))
+        return {}
+    stmt = (
+        select(Workflow.id, WorkflowVersion.document)
+        .join(WorkflowVersion, WorkflowVersion.id == Workflow.current_version_id)
+        .where(Workflow.organisation_id == organisation_id, Workflow.status == "live", Workflow.id.in_(wanted))
+    )
+    return {row.id: row.document for row in db.execute(stmt).all()}
+
+
+def live_version(db: Session, workflow_id: int, organisation_id: int) -> Optional[WorkflowVersion]:
+    """The version that runs now; None when the workflow isn't live."""
+    stmt = (
+        select(WorkflowVersion)
+        .join(Workflow, Workflow.current_version_id == WorkflowVersion.id)
+        .where(Workflow.id == workflow_id, Workflow.organisation_id == organisation_id, Workflow.status == "live")
+    )
+    return db.execute(stmt).scalar_one_or_none()
 
 
 def names_in_organisation(db: Session, ids: Iterable[int], organisation_id: int) -> dict[int, str]:
@@ -155,15 +175,34 @@ def limit_waits(db: Session) -> None:
 
 
 def add_instance(db: Session, **values: Any) -> Optional[WorkflowInstance]:
-    """A new instance; None when the response already has one of this
-    workflow, also if another process is adding it right now. No commit."""
+    """A new instance for an event; None when the response already has one of
+    this workflow, also if another process is adding it right now. No commit."""
     stmt = (
         insert(WorkflowInstance)
         .values(**values)
-        .on_conflict_do_nothing(index_elements=["workflow_id", "submission_id"])
+        .on_conflict_do_nothing(
+            index_elements=["workflow_id", "submission_id"], index_where=WorkflowInstance.parent_id.is_(None),
+        )
         .returning(WorkflowInstance)
     )
     return db.scalars(stmt).one_or_none()
+
+
+def add_child(db: Session, **values: Any) -> WorkflowInstance:
+    """A new instance that another one starts (E4.1). No commit."""
+    child = WorkflowInstance(**values)
+    db.add(child)
+    db.flush()
+    return child
+
+
+def child_at(db: Session, parent: WorkflowInstance, step: int) -> Optional[WorkflowInstance]:
+    """The instance that this step of `parent` started."""
+    stmt = select(WorkflowInstance).where(
+        WorkflowInstance.parent_id == parent.id, WorkflowInstance.organisation_id == parent.organisation_id,
+        WorkflowInstance.parent_step == step,
+    )
+    return db.execute(stmt.execution_options(populate_existing=True)).scalar_one_or_none()
 
 
 def subscribed(organisation_id: Any, now: datetime) -> Any:
@@ -180,11 +219,20 @@ def subscribed(organisation_id: Any, now: datetime) -> Any:
     )
 
 
-def _due(now: datetime) -> tuple[Any, ...]:
-    return (
-        WorkflowInstance.status == "running", WorkflowInstance.available_at <= now,
-        subscribed(WorkflowInstance.organisation_id, now),
+def _is_due(now: datetime) -> Any:
+    """Its next step may be taken: it runs, or it waited for a time that has come."""
+    return or_(
+        and_(WorkflowInstance.status == "running", WorkflowInstance.available_at <= now),
+        and_(WorkflowInstance.status == "waiting", WorkflowInstance.wake_at <= now),
     )
+
+
+# since when it is due
+_SINCE = case((WorkflowInstance.status == "waiting", WorkflowInstance.wake_at), else_=WorkflowInstance.available_at)
+
+
+def _due(now: datetime) -> tuple[Any, ...]:
+    return _is_due(now), subscribed(WorkflowInstance.organisation_id, now)
 
 
 def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
@@ -193,10 +241,9 @@ def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, 
     up the others. Over every organisation: the caller passes a system session."""
     due = (
         select(
-            WorkflowInstance.id, WorkflowInstance.organisation_id, WorkflowInstance.available_at,
+            WorkflowInstance.id, WorkflowInstance.organisation_id, _SINCE.label("since"),
             func.row_number().over(
-                partition_by=WorkflowInstance.organisation_id,
-                order_by=(WorkflowInstance.available_at, WorkflowInstance.id),
+                partition_by=WorkflowInstance.organisation_id, order_by=(_SINCE, WorkflowInstance.id),
             ).label("turn"),
         )
         .where(*_due(now))
@@ -205,7 +252,7 @@ def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, 
     stmt = (
         select(due.c.id, due.c.organisation_id)
         .where(due.c.turn <= limit)  # Postgres stops counting an organisation's there
-        .order_by(due.c.turn, due.c.available_at, due.c.id)
+        .order_by(due.c.turn, due.c.since, due.c.id)
         .limit(limit)
     )
     return [(row.id, row.organisation_id) for row in db.execute(stmt)]
@@ -214,17 +261,14 @@ def due_instances(db: Session, *, now: datetime, limit: int) -> list[tuple[int, 
 def due_depth(db: Session, *, now: datetime) -> tuple[int, Optional[datetime]]:
     """How long that queue is, and since when its first one is due. Over every
     organisation, as due_instances."""
-    stmt = select(func.count(), func.min(WorkflowInstance.available_at)).where(*_due(now))
+    stmt = select(func.count(), func.min(_SINCE)).where(*_due(now))
     return tuple(db.execute(stmt).one())
 
 
-def _running(instance_id: int, organisation_id: int):
+def _one(instance_id: int, organisation_id: int):
     return (
         select(WorkflowInstance)
-        .where(
-            WorkflowInstance.id == instance_id, WorkflowInstance.organisation_id == organisation_id,
-            WorkflowInstance.status == "running",
-        )
+        .where(WorkflowInstance.id == instance_id, WorkflowInstance.organisation_id == organisation_id)
         .execution_options(populate_existing=True)
     )
 
@@ -234,7 +278,7 @@ def lock_due_instance(
 ) -> Optional[WorkflowInstance]:
     """The instance, locked, unless its next step isn't due (which is also how
     one that a worker has taken looks) or somebody holds it right now."""
-    stmt = _running(instance_id, organisation_id).where(WorkflowInstance.available_at <= now)
+    stmt = _one(instance_id, organisation_id).where(_is_due(now))
     return db.execute(stmt.with_for_update(skip_locked=True)).scalar_one_or_none()
 
 
@@ -244,8 +288,9 @@ def lock_claimed_instance(
     """The instance, locked, if this attempt at this step is still the last
     one. It waits for whoever holds the row: that only takes a moment, and
     skipping it would cost the attempt."""
-    stmt = _running(instance_id, organisation_id).where(
-        WorkflowInstance.step_number == step_number, WorkflowInstance.attempts == attempt
+    stmt = _one(instance_id, organisation_id).where(
+        WorkflowInstance.status == "running", WorkflowInstance.step_number == step_number,
+        WorkflowInstance.attempts == attempt,
     )
     return db.execute(stmt.with_for_update()).scalar_one_or_none()
 
@@ -262,6 +307,21 @@ def lock_waiting_instance(db: Session, instance_id: int, organisation_id: int) -
         .execution_options(populate_existing=True)
     )
     return db.execute(stmt.with_for_update(skip_locked=True)).scalar_one_or_none()
+
+
+def lock_waiting_of_response(db: Session, submission_id: int, organisation_id: int) -> list[WorkflowInstance]:
+    """The instances of a response that wait for something other than people
+    (no round), locked. The caller holds the response."""
+    stmt = (
+        select(WorkflowInstance)
+        .where(
+            WorkflowInstance.submission_id == submission_id, WorkflowInstance.organisation_id == organisation_id,
+            WorkflowInstance.status == "waiting", WorkflowInstance.round.is_(None),
+        )
+        .order_by(WorkflowInstance.id)
+        .execution_options(populate_existing=True)
+    )
+    return list(db.scalars(stmt.with_for_update()))
 
 
 def get_instance(db: Session, instance_id: int, organisation_id: int) -> Optional[WorkflowInstance]:

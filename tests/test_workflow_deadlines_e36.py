@@ -829,10 +829,11 @@ def test_every_message_reads_well_in_both_languages():
     ours = {name for name in templates.TEMPLATES if name.startswith("workflow.")}
     assert ours == {f"workflow.{t}" for t in (
         "approval", "approval_due", "task", "task_due", "returned", "reminder", "overdue", "escalated",
-        "escalated_to_you", "approved", "rejected", "rejected_because",
+        "escalated_to_you", "approved", "rejected", "rejected_because", "form", "form_due", "stopped",
     )}
+    ours -= {"workflow.stopped"}  # says nothing of the response (test_workflow_failures_e41)
     params = {"step": "STEP", "form": "FORM", "due": "DUE", "submission_id": 5, "reason": "WHY"}
-    timed = {"approval_due", "task_due", "reminder", "overdue", "escalated", "escalated_to_you"}
+    timed = {"approval_due", "task_due", "form_due", "reminder", "overdue", "escalated", "escalated_to_you"}
     for name in ours:
         assert set(templates.TEMPLATES[name]) == {"en", "ar"}
         for locale in templates.LOCALES:

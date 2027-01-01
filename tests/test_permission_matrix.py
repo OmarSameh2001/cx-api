@@ -78,8 +78,14 @@ EXCEPTIONS = {
     ("POST", "/workflows/{workflow_id}/check"): "workflows:read",
     ("POST", "/workflows/{workflow_id}/publish"): "workflows:publish",
     ("POST", "/workflows/{workflow_id}/retire"): "workflows:publish",
-    # who may decide what runs may also hand its tasks to someone else (E3.5)
+    # who may decide what runs may also hand its tasks to someone else (E3.5),
+    # and stop a run or start it again (E4.1); a run is part of its workflow
     ("POST", "/workflow-tasks/{task_id}/reassign"): "workflows:publish",
+    ("GET", "/workflow-instances"): "workflows:read",
+    ("GET", "/workflow-instances/stuck"): "workflows:read",
+    ("GET", "/workflow-instances/{instance_id}"): "workflows:read",
+    ("POST", "/workflow-instances/{instance_id}/cancel"): ("workflows:read", "workflows:publish"),
+    ("POST", "/workflow-instances/{instance_id}/retry"): ("workflows:read", "workflows:publish"),
     # a new pairing code changes the kiosk: the old tablet stops working (T2.10.18)
     ("POST", "/kiosks/{kiosk_id}/pairing"): "kiosks:update",
     # assigning a form to customers (T2.5.7) means seeing them; changing the

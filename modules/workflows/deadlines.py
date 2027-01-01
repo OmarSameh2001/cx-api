@@ -28,6 +28,7 @@ import db as database
 from config import WorkflowsEnv as Env
 from modules.events import service as events
 from modules.submissions import repository as submissions_repository
+from modules.submissions import service as submissions_service
 from modules.units import repository as units_repository
 from modules.workflow_tasks import repository as tasks_repository
 from modules.workflow_tasks.model import WorkflowTask
@@ -153,6 +154,13 @@ def _remind(step: Step, due: list[WorkflowTask], now: datetime) -> None:
 # --- one instance ----------------------------------------------------------------
 
 
+def _is_answered(db: Session, tasks: list[WorkflowTask]) -> bool:
+    """One of these form tasks was sent, which closes with the next run of the
+    relay (workflow_tasks.service.finish_form)."""
+    answers = [t.answer_submission_id for t in tasks if t.kind == "form" and t.answer_submission_id is not None]
+    return any(submissions_repository.lock_status(db, i) in submissions_service.FINALIZED for i in answers)
+
+
 def _handle(db: Session, instance_id: int, organisation_id: int) -> str:
     """What is due in one instance, in one transaction."""
     repository.limit_waits(db)
@@ -167,7 +175,7 @@ def _handle(db: Session, instance_id: int, organisation_id: int) -> str:
     now = _now()
     # as it is now that nobody else can change it, whatever the queue said
     due = [t for t in tasks if t.status == "open" and t.timer_at is not None and t.timer_at <= now]
-    if not due:
+    if not due or _is_answered(db, due):
         db.rollback()
         return SKIPPED
     step = step_at(db, instance, due[0].node_id)

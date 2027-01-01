@@ -9,13 +9,16 @@ Each template has, per language:
   body     the longer text (in-app list, email body)
 Placeholders are {name}; a missing parameter renders as nothing, and a
 {channel} parameter (in_app, email...) shows as that channel's name in the
-reader's language. To add a template, add an entry here with both languages.
+reader's language, as {run_error}, the code of why a workflow stopped, does in
+words (i18n's workflow_errors). To add a template, add an entry here with both languages.
 """
 
 import html
 import string
 from dataclasses import dataclass
 from typing import Any, Mapping
+
+from common import i18n
 
 LOCALES = ("en", "ar")
 RTL = {"ar"}
@@ -197,6 +200,30 @@ TEMPLATES: dict[str, dict[str, Text]] = {
             "أُعيد الرد على {form} لأنه يحتاج إلى تعديل. افتحه لمعرفة السبب، ثم عدّله وأرسله من جديد.",
         ),
     },
+    # another form to fill in; {form} is the one the workflow is about
+    "workflow.form": {
+        "en": Text("Form to fill in: {step}", "A response to {form} needs another form to be filled in."),
+        "ar": Text("نموذج مطلوب تعبئته: {step}", "هناك رد على {form} يحتاج إلى تعبئة نموذج آخر."),
+    },
+    "workflow.form_due": {
+        "en": Text(
+            "Form to fill in: {step}", "A response to {form} needs another form to be filled in. It is due by {due}.",
+        ),
+        "ar": Text(
+            "نموذج مطلوب تعبئته: {step}", "هناك رد على {form} يحتاج إلى تعبئة نموذج آخر. آخر موعد لإرساله: {due}.",
+        ),
+    },
+    # to the organisation's admins (engine.stop)
+    "workflow.stopped": {
+        "en": Text(
+            "Workflow stopped: {workflow}",
+            "A run stopped at the step \"{step}\" and needs somebody to look at it. {run_error}.",
+        ),
+        "ar": Text(
+            "توقف سير العمل: {workflow}",
+            "توقفت إحدى مرات تشغيل سير العمل عند الخطوة \"{step}\" وتحتاج إلى من يراجعها. {run_error}.",
+        ),
+    },
     "workflow.reminder": {
         "en": Text("Reminder: {step}", "A response to {form} is still waiting for this step. It is due by {due}."),
         "ar": Text("تذكير: {step}", "ما زال هناك رد على {form} بانتظار هذه الخطوة. آخر موعد: {due}."),
@@ -286,6 +313,8 @@ def render(key: str, params: Mapping[str, Any] | None, locale: str) -> Text:
     if "channel" in values:
         names = CHANNEL_NAMES.get(locale) or CHANNEL_NAMES["en"]
         values["channel"] = names.get(str(values["channel"]), values["channel"])
+    if "run_error" in values:
+        values["run_error"] = i18n.t(f"workflow_errors.{values['run_error']}", locale)
     return Text(_fill(text.title, values).strip(), _fill(text.body, values).strip())
 
 

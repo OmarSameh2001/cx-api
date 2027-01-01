@@ -43,7 +43,9 @@ _SAMPLES: dict[str, dict[str, Any]] = {
     },
     "form": {
         "name": "Handover notes",
-        "config": {"form_id": 1, "assignee": {"kind": "requester"}},
+        "config": {
+            "form_id": 1, "assignee": {"kind": "requester"}, "instructions": "Say who covers for you.",
+        },
     },
     "action": {
         "name": "Mark approved",
@@ -72,7 +74,7 @@ _SAMPLES: dict[str, dict[str, Any]] = {
     },
 }
 # their ports follow their config: see output_ports
-_DYNAMIC_PORTS = {"condition", "approval"}
+_DYNAMIC_PORTS = {"condition", "approval", "wait"}
 
 
 class NodeTypeRead(BaseModel):

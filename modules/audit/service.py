@@ -353,13 +353,21 @@ def _page(
 ) -> AuditPage:
     """`anonymous`: the ids of the entries about a response that is anonymous now."""
     from .access import (
-        ANONYMOUS_RUN_DATA, CONDITION_DATA, REASON_DATA, passed_condition, sender_rows, unreviewed_rows,
+        ANONYMOUS_RUN_DATA, ANSWERER_DATA, CONDITION_DATA, REASON_DATA, answerer_rows, dated_rows,
+        other_answers_rows, passed_condition, sender_rows, unreviewed_rows,
     )
+    from modules.workflows.context import by_day, told_error
 
     # an anonymous one's say even less, below
-    unreviewed = unreviewed_rows(db, [r for r in rows if r.id not in anonymous], reader)
+    told = [r for r in rows if r.id not in anonymous]
+    unreviewed = unreviewed_rows(db, told, reader)
+    by_others = other_answers_rows(db, [r for r in told if r.id not in unreviewed], organisation_id)
+    by_answerer = answerer_rows(db, rows, organisation_id)
+    dated = dated_rows(db, [r for r in rows if r.id in anonymous], organisation_id)
     of_condition = {r.id for r in rows if passed_condition(r)}
-    by_sender = sender_rows(db, rows, anonymous, organisation_id)
+    by_sender = sender_rows(db, rows, anonymous, organisation_id) | {
+        r.id for r in rows if r.id in by_answerer and r.action == "workflow.task_claimed"
+    }
     names = repository.names(db, organisation_id=organisation_id, wanted=_refs_wanted(rows, by_sender))
     items = [_read(r) for r in rows]
     for item in items:
@@ -370,6 +378,15 @@ def _page(
         if item.id in unreviewed:
             hidden = REASON_DATA | CONDITION_DATA if item.id in of_condition else REASON_DATA
             item.data = {k: v for k, v in (item.data or {}).items() if k not in hidden} or None
+        if item.id in by_others:
+            item.data = {k: v for k, v in (item.data or {}).items() if k not in CONDITION_DATA} or None
+        if item.id in by_answerer:
+            item.data = {k: v for k, v in (item.data or {}).items() if k not in ANSWERER_DATA} or None
+        if item.entity_type == "workflow_instance" and (item.data or {}).get("error") is not None:
+            # why it stopped, but for what the anonymous ones don't say at all
+            item.data = {**item.data, "error": told_error(item.data["error"], anonymous=False, requester_id=None)}
+        if item.id in dated:
+            item.occurred_at = by_day(item.occurred_at)
         if item.id in anonymous and item.entity_type == "workflow_instance":
             item.data = {k: v for k, v in (item.data or {}).items() if k in ANONYMOUS_RUN_DATA} or None
     return AuditPage(

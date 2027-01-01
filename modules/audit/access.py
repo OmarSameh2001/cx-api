@@ -34,6 +34,8 @@ CONDITION_DATA = frozenset({"port", "branch_index"})
 # why somebody wasn't asked: that the response is about them, or that they sent
 # it. Left out whatever it says, or its absence would say that
 REASON_DATA = frozenset({"missing", "reason"})
+# from and to whom a task was given
+ANSWERER_DATA = frozenset({"from_employee", "to_employee"})
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,80 @@ def sender_rows(
         row.id for row in about
         if row.action in audit_repository.RESPONDENT_ACTIONS or (row.id in of_task and of_task[row.id] not in others)
     )
+
+
+def answerer_rows(
+    db: Session, rows: Sequence[AuditEvent], organisation_id: Optional[int]
+) -> frozenset[int]:
+    """The entries on a page whose names say who sent the response of a form
+    step: who took its task, and from and to whom it was given, once that form
+    is anonymous or gone (as workflow_tasks.service._names_answerer). At most
+    two queries for the page."""
+    from modules.forms import behaviour
+    from modules.forms import repository as forms_repository
+
+    about = {
+        row.id: (row.data or {}).get("task_id") for row in rows
+        if row.action in ("workflow.task_claimed", "workflow.task_reassigned")
+    }
+    if organisation_id is None or not about:
+        return frozenset(about)
+    asked = audit_repository.form_tasks(
+        db, {i for i in about.values() if isinstance(i, int)}, organisation_id=organisation_id
+    )
+    if not asked:
+        return frozenset()
+    form_of = {t.id: (_node(t.document, t.node_id).get("config") or {}).get("form_id") for t in asked}
+    forms = forms_repository.described(db, (i for i in form_of.values() if i is not None), organisation_id)
+    hidden = {i for i, form in form_of.items() if form not in forms or behaviour.is_anonymous(forms[form])}
+    return frozenset(row_id for row_id, task_id in about.items() if task_id in hidden)
+
+
+def _node(document: Any, node_id: Any) -> dict[str, Any]:
+    return next((n for n in (document or {}).get("nodes", []) if n.get("id") == node_id), {})
+
+
+def other_answers_rows(
+    db: Session, rows: Sequence[AuditEvent], organisation_id: Optional[int]
+) -> frozenset[int]:
+    """The entries on a page about a condition that went by another response
+    than the run's (workflows.context.reads_other_answers): nobody is told which
+    way, as on a task. Also when the run is gone. One query for the page, and
+    none without such entries."""
+    from modules.workflows import context
+
+    about = {row.id: row for row in rows if passed_condition(row)}
+    if organisation_id is None or not about:
+        return frozenset(about)
+    runs = {
+        r.id: r for r in audit_repository.runs(
+            db, {row.entity_id for row in about.values()}, organisation_id=organisation_id
+        )
+    }
+
+    def tells(row: AuditEvent) -> bool:
+        run = runs.get(row.entity_id)
+        node = _node(run.document, (row.data or {}).get("node")) if run is not None else {}
+        return not node or context.reads_other_answers(node, child=run.parent_id is not None)
+
+    return frozenset(row_id for row_id, row in about.items() if tells(row))
+
+
+def dated_rows(db: Session, rows: Sequence[AuditEvent], organisation_id: Optional[int]) -> frozenset[int]:
+    """Those of these entries, all about an anonymous response, that say only
+    the day: the workflow knew who sent it, and went on at the very time that
+    somebody it found by them filled in a form."""
+    from modules.workflows import context
+
+    about = {row.id: row.entity_id for row in rows if row.entity_type == "workflow_instance"}
+    if organisation_id is None or not about:
+        return frozenset(about)
+    others = {
+        r.id for r in audit_repository.runs(db, set(about.values()), organisation_id=organisation_id)
+        if not context.hides_sender(anonymous=True, requester_id=r.requester_id)
+    }
+    return frozenset(row_id for row_id, run in about.items() if run not in others)
+
 
 def passed_condition(row: AuditEvent) -> bool:
     """The entry of a step that chose a branch. A step of an unknown type counts."""

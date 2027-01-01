@@ -452,6 +452,8 @@ def where(sql):
 @pytest.mark.parametrize("depth, job, index", [
     (events_repo.pending_depth, lambda db: events_repo.pending_event_ids(db, now=START, limit=1), "status = 'pending'"),
     (workflows_repo.due_depth, lambda db: workflows_repo.due_instances(db, now=START, limit=1), "status = 'running'"),
+    # those that waited for a time too
+    (workflows_repo.due_depth, lambda db: workflows_repo.due_instances(db, now=START, limit=1), "wake_at <= "),
     (tasks_repo.due_timers_depth, lambda db: tasks_repo.due_timers(db, now=START, limit=1), "status = 'open'"),
     (notifications_repo.due_depth,
      lambda db: notifications_repo.claim_due(db, now=START, limit=1, hold=timedelta(0)), "status IN ('pending', 'sending')"),
@@ -464,7 +466,7 @@ def test_each_count_is_of_what_its_job_takes(depth, job, index):
     counted, *taken = db.sql
     assert taken and all(where(counted) in sql for sql in taken) and index in where(counted)
     # a count and a time, and no other column
-    assert re.match(r"SELECT count\((?:\*|DISTINCT workflow_tasks\.instance_id)\) AS \w+, min\([\w.]+\) AS \w+ FROM ", counted), counted
+    assert re.match(r"SELECT count\((?:\*|DISTINCT workflow_tasks\.instance_id)\) AS \w+, min\((?:[\w.]+|CASE .+ END)\) AS \w+ FROM ", counted), counted
 
 
 def test_failed_jobs_are_only_counted():

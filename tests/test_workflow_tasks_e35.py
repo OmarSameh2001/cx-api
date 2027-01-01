@@ -782,6 +782,7 @@ def test_a_returned_response_cannot_be_given_to_another(office):
 
 @pytest.mark.parametrize("method, path, body", [
     ("GET", "", None), ("GET", "/history", None), ("GET", "/form", None), ("POST", "/claim", None),
+    ("POST", "/answer", None),
     ("POST", "/decide", {"outcome": A, "decision_key": KEY}),
     ("POST", "/resubmit", {"answers": {}, "decision_key": KEY}), ("POST", "/reassign", {"employee_id": 90}),
 ])
@@ -802,7 +803,7 @@ def test_another_organisation_lists_none_of_it(office):
 
 def test_every_endpoint_is_in_the_isolation_test():
     paths = {(m, r.path) for r in main.app.routes if r.path.startswith("/workflow-tasks") for m in r.methods}
-    assert len(paths) == 8  # the list, and the seven above
+    assert len(paths) == 9  # the list, and the eight above
 
 
 # --- the rest ---
@@ -873,8 +874,10 @@ def test_replaying_the_event_asks_nobody_again(office):
 
 
 def test_the_migration_makes_the_table_the_model_has():
-    # the second adds the deadline's columns and index (E3.6)
-    sql = render("upgrade", "2f3a4b5c6d7e", "3a4b5c6d7e8f") + render("upgrade", "3a4b5c6d7e8f", "4b5c6d7e8f9a")
+    # the second adds the deadline's columns and index (E3.6), the third a form's answer (E4.1)
+    sql = "".join(render("upgrade", *step) for step in (
+        ("2f3a4b5c6d7e", "3a4b5c6d7e8f"), ("3a4b5c6d7e8f", "4b5c6d7e8f9a"), ("7e8f9a0b1c2d", "8f9a0b1c2d3e"),
+    ))
     for column in WorkflowTask.__table__.c:
         assert f"\n    {column.name} " in sql or f"ALTER TABLE workflow_tasks ADD COLUMN {column.name} " in sql
     for index in WorkflowTask.__table__.indexes:

@@ -27,7 +27,8 @@ class WorkflowTask(Base):
     round: Mapped[int] = mapped_column(Integer, nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)  # the order, when they take turns
     # approval: approve or reject. task: mark as done. revision: the
-    # requester changes a rejected response and sends it again
+    # requester changes a rejected response and sends it again. form: fill in
+    # another form (E4.1)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     # pending: its turn hasn't come. open. done: see outcome. cancelled: it was
     # settled without this one, or the workflow stopped
@@ -49,6 +50,11 @@ class WorkflowTask(Base):
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # the caller's own key for the decision: the same request again changes nothing
     decision_key: Mapped[Optional[str]] = mapped_column(String(64))
+    # a form: the response its person is writing, or sent. Another one than the
+    # instance is about
+    answer_submission_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("submissions.id", ondelete="SET NULL", name="fk_workflow_tasks_answer_submission"), index=True,
+    )
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     opened_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
@@ -69,7 +75,7 @@ class WorkflowTask(Base):
             ["instance_id", "organisation_id"], ["workflow_instances.id", "workflow_instances.organisation_id"],
             ondelete="CASCADE", name="fk_workflow_tasks_instance",
         ),
-        CheckConstraint("kind IN ('approval', 'task', 'revision')", name="ck_workflow_tasks_kind"),
+        CheckConstraint("kind IN ('approval', 'task', 'revision', 'form')", name="ck_workflow_tasks_kind"),
         CheckConstraint("status IN ('pending', 'open', 'done', 'cancelled')", name="ck_workflow_tasks_status"),
         CheckConstraint(
             "outcome IS NULL OR outcome IN ('approved', 'rejected', 'done', 'resubmitted')",

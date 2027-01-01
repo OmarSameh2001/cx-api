@@ -1,0 +1,6 @@
+{
+  "not_cancellable": "This run has already ended",
+  "not_failed": "Only a run that stopped on an error can be retried",
+  "anonymised": "The response of this run was anonymised, so it can't be retried",
+  "cannot_retry": "This run would stop at the same step again. Correct the workflow, publish it, and send a new response"
+}

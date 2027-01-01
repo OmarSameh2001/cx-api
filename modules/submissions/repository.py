@@ -34,6 +34,13 @@ def lock_submission(db: Session, submission_id: int) -> None:
     db.execute(select(Submission.id).where(Submission.id == submission_id).with_for_update())
 
 
+def lock_status(db: Session, submission_id: int) -> Optional[str]:
+    """Holds it until the transaction ends, as lock_submission, and says how it
+    stands now, whatever was loaded before."""
+    stmt = select(Submission.status).where(Submission.id == submission_id)
+    return db.execute(stmt.with_for_update()).scalar_one_or_none()
+
+
 def count_responses(db: Session, form_id: int) -> int:
     """The form's finished responses, whoever gave them (a response limit counts these)."""
     stmt = select(func.count()).select_from(Submission).where(
@@ -318,6 +325,7 @@ def create_submission(
     subject_employee_id: Optional[int] = None,
     subject_unit_id: Optional[int] = None,
     subject_source: Optional[str] = None,
+    commit: bool = True,
 ) -> Submission:
     submission = Submission(
         form_id=form_id,
@@ -336,7 +344,10 @@ def create_submission(
         subject_source=subject_source,
     )
     db.add(submission)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     db.refresh(submission)
     return submission
 

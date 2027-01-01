@@ -199,7 +199,7 @@ def test_ports_agree_with_the_document():
         sample = WorkflowDocument.model_validate({"nodes": [entry.sample]}).nodes[0]
         if not entry.dynamic_ports:
             assert entry.ports == output_ports(sample)
-    assert {n.type for n in catalogue.node_types() if n.dynamic_ports} == {"condition", "approval"}
+    assert {n.type for n in catalogue.node_types() if n.dynamic_ports} == {"condition", "approval", "wait"}
 
 
 BAD_FIELDS = {

@@ -37,6 +37,16 @@ def lock_form(db: Session, form_id: int) -> None:
     db.execute(select(Form.id).where(Form.id == form_id).with_for_update())
 
 
+def hold_forms(db: Session, form_ids: Iterable[int], organisation_id: int) -> dict[int, Row]:
+    """Those among these forms that the organisation has, by id, with their type
+    and settings as they are now, for behaviour.is_anonymous. None is changed
+    until the transaction ends (lock_form waits); others may hold them too."""
+    stmt = select(Form.id, Form.type, Form.settings).where(
+        Form.id.in_(sorted(set(form_ids))), Form.organisation_id == organisation_id
+    ).order_by(Form.id)
+    return {row.id: row for row in db.execute(stmt.with_for_update(read=True)).all()}
+
+
 def organisation_of_token(db: Session, token: str) -> Optional[int]:
     """Whose form a public link opens, and nothing else about it."""
     return db.scalar(select(Form.organisation_id).where(Form.public_token == token))
@@ -365,6 +375,18 @@ def published_snapshots(db: Session, form_ids: list[int], organisation_id: int) 
         )
         .join(FormVersion, FormVersion.id == Form.current_version_id)
         .where(Form.id.in_(form_ids), Form.organisation_id == organisation_id, Form.is_archived.is_(False))
+    )
+    return {row.id: row for row in db.execute(stmt).all()}
+
+
+def described(db: Session, form_ids: Iterable[int], organisation_id: int) -> dict[int, Row]:
+    """Those among these forms that the organisation has, by id: the name, and
+    the type and settings, for behaviour.is_anonymous."""
+    wanted = sorted(set(form_ids))
+    if not wanted:
+        return {}
+    stmt = select(Form.id, Form.name, Form.type, Form.settings).where(
+        Form.id.in_(wanted), Form.organisation_id == organisation_id
     )
     return {row.id: row for row in db.execute(stmt).all()}
 

@@ -23,7 +23,6 @@ ORG, OTHER = 10, 20
 published_snapshots = forms_repo.published_snapshots
 role_ids = roles_repo.ids_in_organisation
 active_employee_ids = employees_repo.active_ids_in_organisation
-UNSUPPORTED = checks.UNSUPPORTED
 
 
 def a_form(*fields, **live):
@@ -116,6 +115,12 @@ def score_workflow() -> dict:
     }
 
 
+def started_by_another(**trigger) -> dict:
+    """A workflow that only another one starts."""
+    return {"schema": "workflow/1.0", "nodes": [node("start", "trigger", events=[], **trigger), node("done", "end")],
+            "edges": [edge("start", "done")]}
+
+
 @pytest.fixture(autouse=True)
 def queries(monkeypatch):
     """The repositories over FORMS and ROWS; the list says which were asked."""
@@ -138,10 +143,10 @@ def queries(monkeypatch):
     monkeypatch.setattr(roles_repo, "ids_in_organisation", ids("role"))
     monkeypatch.setattr(units_repo, "unit_ids_in_organisation", ids("unit"))
     monkeypatch.setattr(employees_repo, "active_ids_in_organisation", ids("employee"))
-    monkeypatch.setattr(workflows_repo, "live_ids", ids("workflow"))
-    # the steps of M4 are checked as they will be; that none can be published
-    # until then is test_a_step_nothing_runs_yet_cannot_be_published
-    monkeypatch.setattr(checks, "UNSUPPORTED", frozenset())
+    find = ids("workflow")
+    monkeypatch.setattr(workflows_repo, "live_documents", lambda db, wanted, organisation_id: {
+        i: started_by_another() for i in find(db, wanted, organisation_id)
+    })
     return asked
 
 
@@ -168,12 +173,12 @@ def test_complete_workflows_have_no_issues(queries):
 
 
 def test_a_step_nothing_runs_yet_cannot_be_published(monkeypatch):
-    monkeypatch.setattr(checks, "UNSUPPORTED", UNSUPPORTED)
+    # every type a document may hold runs; a trigger is where an instance starts
+    types = {n["type"] for n in leave_workflow()["nodes"]}
+    assert checks.UNSUPPORTED == types - {"trigger"} - set(engine.EXECUTORS) == set()
+    monkeypatch.setattr(checks, "UNSUPPORTED", frozenset({"form", "wait", "sub_workflow"}))
     assert found(leave_workflow()) == [("step_not_supported", id, None, None) for id in ("fix", "pause", "next")]
     assert run(score_workflow()) == []
-    # exactly what the engine can't run; a trigger is where an instance starts
-    types = {n["type"] for n in leave_workflow()["nodes"]}
-    assert UNSUPPORTED == types - {"trigger"} - set(engine.EXECUTORS)
 
 
 # --- the graph ---
@@ -488,6 +493,8 @@ def test_without_events_no_form_is_needed():
     doc = leave_workflow()
     start = config_of(doc, "start")
     start.update(events=[], form_id=None, filter=None, fields={})
+    config_of(doc, "hr")["on_reject"] = "route"
+    doc["edges"].append(edge("hr", "done", "rejected"))
     # its fields come from the workflow that starts it
     assert found(doc) == []
     config_of(doc, "long")["branches"][0]["when"] = {"or": [{"var": "q.leave_type"}, {"var": "hidden.region"}]}
@@ -496,6 +503,8 @@ def test_without_events_no_form_is_needed():
 
 def test_without_events_a_form_that_is_given_is_still_checked():
     doc = leave_workflow()
+    config_of(doc, "hr")["on_reject"] = "route"
+    doc["edges"].append(edge("hr", "done", "rejected"))
     config_of(doc, "start").update(events=[], filter={"var": "q.gone"})
     assert found(doc) == [("rule_unknown_question", "start", None, "config.filter")]
     config_of(doc, "start").update(form_id=70, filter=None)
@@ -667,7 +676,8 @@ def test_every_code_has_a_message_and_a_test():
     # built from the kind of reference, the rest are written out
     built = {f"{kind}_not_found" for kind in ("form", *ROWS)} | {"rule_unit_missing", "rule_role_missing"}
     assert names - built <= written
-    tests = pathlib.Path(__file__).read_text(encoding="utf-8")
+    here = pathlib.Path(__file__)
+    tests = "".join(p.read_text(encoding="utf-8") for p in (here, here.with_name("test_workflow_checks_e41.py")))
     assert [n for n in names if f'"{n}"' not in tests] == []
 
 

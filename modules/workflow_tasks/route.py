@@ -12,7 +12,7 @@ from modules.auth.route import current_employee
 from modules.submissions.dto import RespondentForm
 
 from . import controller
-from .dto import HistoryEntry, TaskDecision, TaskRead, TaskReassign, TaskResubmit, TaskSummary
+from .dto import AnswerStarted, HistoryEntry, TaskDecision, TaskRead, TaskReassign, TaskResubmit, TaskSummary
 
 # One's own tasks need no permission, like one's own bell: the service shows
 # each person what they are asked, always within their own organisation.
@@ -66,6 +66,15 @@ def claim(
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.claim(db, task_id, employee, i18n.request_locale(request))
+
+
+@router.post("/{task_id}/answer", response_model=AnswerStarted)
+def answer(
+    task_id: TaskId, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Starts, or goes on with, the response a form task asks for. It is then
+    saved and sent with the endpoints of /submissions, which ends the task."""
+    return controller.answer(db, task_id, employee)
 
 
 @router.post("/{task_id}/decide", response_model=TaskRead)

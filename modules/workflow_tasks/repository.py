@@ -47,7 +47,7 @@ def cancel_unfinished(db: Session, instance_id: int, organisation_id: int) -> No
             WorkflowTask.instance_id == instance_id, WorkflowTask.organisation_id == organisation_id,
             WorkflowTask.status.in_(UNFINISHED),
         )
-        .values(status="cancelled")
+        .values(status="cancelled", timer_at=None)
         .execution_options(synchronize_session=False)
     )
 
@@ -110,6 +110,55 @@ def postpone_timers(db: Session, instance_id: int, organisation_id: int, *, now:
         .values(timer_at=until)
         .execution_options(synchronize_session=False)
     )
+
+
+def open_form_tasks(db: Session, answer_submission_id: int, organisation_id: int) -> list[WorkflowTask]:
+    """The open tasks that this response answers: one at most (service.answer)."""
+    stmt = select(WorkflowTask).where(
+        WorkflowTask.answer_submission_id == answer_submission_id, WorkflowTask.organisation_id == organisation_id,
+        WorkflowTask.kind == "form", WorkflowTask.status == "open",
+    )
+    return list(db.scalars(stmt))
+
+
+def is_answering(db: Session, form_id: int, employee_id: int, organisation_id: int) -> bool:
+    """A workflow asks this employee to fill in this form, and they have begun
+    and not sent it yet."""
+    stmt = (
+        select(WorkflowTask.id)
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .join(Submission, Submission.id == WorkflowTask.answer_submission_id)
+        .where(
+            WorkflowTask.organisation_id == organisation_id, WorkflowTask.kind == "form",
+            WorkflowTask.status == "open", WorkflowTask.assignee_id == employee_id,
+            WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
+            Submission.form_id == form_id, Submission.user_id == employee_id, Submission.status == "in_progress",
+        )
+        .limit(1)
+    )
+    return db.scalar(stmt) is not None
+
+
+def is_tied_by_form_step(db: Session, form_id: int, organisation_id: int) -> bool:
+    """A form step ties a response of this form to another: a workflow about it
+    asked for a form, or it is what somebody sent in such a step. Not once
+    retention has been at the one, or has parted the two."""
+    of_this = (Submission.form_id == form_id, Submission.organisation_id == organisation_id)
+    about = (
+        select(WorkflowTask.id)
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .join(Submission, Submission.id == WorkflowInstance.submission_id)
+        .where(
+            WorkflowTask.organisation_id == organisation_id, WorkflowTask.kind == "form", *of_this,
+            Submission.anonymised_at.is_(None),
+        )
+    )
+    answering = (
+        select(WorkflowTask.id)
+        .join(Submission, Submission.id == WorkflowTask.answer_submission_id)
+        .where(WorkflowTask.organisation_id == organisation_id, *of_this)
+    )
+    return any(db.scalar(stmt.limit(1)) is not None for stmt in (about, answering))
 
 
 def is_senders(task: WorkflowTask) -> bool:
@@ -179,8 +228,9 @@ def sender_decisions(db: Session, organisation_id: int, submission_ids: Iterable
     one query. A response is missing when no workflow has anything to say.
 
     A run counts by how it went: unfinished, with an approval in it, it is
-    pending; finished, it is what its end says. One that ended as "completed"
-    or that failed says nothing. With several, pending goes before rejected and
+    pending; finished, it is what its end says, unless another workflow started
+    it, which then goes on. One that ended as "completed", failed or was
+    cancelled says nothing. With several, pending goes before rejected and
     rejected before approved, and of the same the last one to finish counts.
 
     `status`, `reason` and `decided_at` are for the sender alone, and for
@@ -204,6 +254,7 @@ def sender_decisions(db: Session, organisation_id: int, submission_ids: Iterable
                 ),
                 and_(
                     WorkflowInstance.status == "completed", WorkflowInstance.outcome.in_(("approved", "rejected")),
+                    WorkflowInstance.parent_id.is_(None),
                 ),
             ),
         )

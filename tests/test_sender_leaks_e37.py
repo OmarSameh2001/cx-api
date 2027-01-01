@@ -423,7 +423,9 @@ def test_the_filter_on_postgres_and_only_with_a_filter():
     audit_repo.list_events(Asked(), organisation_id=ORG)
     audit_repo.list_events(Asked(), organisation_id=ORG, actor_id=SENDER)
     plain, filtered = (" ".join(s.split()) for s in sent)
-    assert "EXISTS" not in plain and "submission.edited" not in plain
+    # without a filter only who answered a form step is left out (E4.1)
+    assert plain.count("EXISTS") == 1 and "submission.edited" not in plain
+    assert "audit_events.action != 'workflow.task_answered' OR CASE" in plain
     assert "NOT IN ('submission.edited', 'workflow.task_resubmitted', 'workflow.task_claimed', " \
            "'workflow.task_decided')) OR (EXISTS" in filtered
     assert "workflow_tasks.organisation_id = audit_events.organisation_id" in filtered

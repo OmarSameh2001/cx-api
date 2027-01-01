@@ -969,12 +969,19 @@ def _ensure_user_can_access_form(form: Form, principal: Principal) -> None:
             raise AppError(403, "submissions.not_assigned")
 
 
-def ensure_can_answer(form: Form, employee: EmployeePrincipal) -> None:
+def ensure_can_answer(db: Session, form: Form, employee: EmployeePrincipal) -> None:
     """An employee may answer this form: it is open to employees and to their
     units. What a respondent may ask about a form's questions (picker
-    options) before or while answering it."""
+    options) before or while answering it. While they answer it because a
+    workflow asked them, that stands in for their unit (E4.1)."""
+    from modules.workflow_tasks import repository as tasks_repository
+
     _ensure_submitter_allowed(form, "employee")
-    _ensure_user_can_access_form(form, employee)
+    try:
+        _ensure_user_can_access_form(form, employee)
+    except AppError:
+        if not tasks_repository.is_answering(db, form.id, employee.id, employee.organisation_id):
+            raise
 
 
 def _principal_ids(principal: Principal) -> tuple[Optional[int], Optional[int]]:
@@ -1041,7 +1048,7 @@ def _ensure_in_progress(submission: Submission) -> None:
 
 
 def _check_and_apply_expiry(
-    db: Session, submission: Submission
+    db: Session, submission: Submission, *, commit: bool = True
 ) -> bool:
     """If session is in_progress past expiry+grace, flip to expired & commit.
     Returns True if expired was applied."""
@@ -1051,7 +1058,10 @@ def _check_and_apply_expiry(
         submission.status = "expired"
         emit_submission_event(db, "submission.expired", submission,
                               organisation_id=submission.form.organisation_id if submission.form else None)
-        repository.save(db, submission)
+        if commit:
+            repository.save(db, submission)
+        else:
+            db.flush()  # before another attempt takes its place
         return True
     return False
 
@@ -1084,16 +1094,17 @@ def get_respondent_form(
 
 
 def _ensure_attempt_quota(
-    db: Session, form: Form, principal: Principal, *, respondent_key: Optional[str] = None
+    db: Session, form: Form, principal: Principal, *, respondent_key: Optional[str] = None, limited: bool = True,
 ) -> int:
-    """Return the attempt_number for the *new* attempt; raise if over quota.
-    One response per person (T2.2.4) caps it at 1."""
+    """Return the attempt_number for the *new* attempt; raise if over quota,
+    unless it isn't `limited`. One response per person (T2.2.4) caps it at 1."""
     user_id, customer_id = (None, None) if respondent_key else _principal_ids(principal)
     used = repository.count_finalized_attempts(
         db, form_id=form.id, user_id=user_id, customer_id=customer_id, respondent_key=respondent_key,
         statuses=used_statuses(form),
     )
-    raise_if_over_quota(form, used, prefix="submissions")
+    if limited:
+        raise_if_over_quota(form, used, prefix="submissions")
     return used + 1
 
 
@@ -1159,8 +1170,12 @@ def prefilled(form, view, token: Optional[str], *, code: str) -> Optional[behavi
 
 def start_submission(
     db: Session, *, form_id: int, principal: Principal, prefill: Optional[str] = None,
-    subject_employee_id: Optional[int] = None, subject_unit_id: Optional[int] = None,
+    subject_employee_id: Optional[int] = None, subject_unit_id: Optional[int] = None, asked: bool = False,
 ) -> Submission:
+    """The caller's attempt at a form: the one they have open, or a new one.
+    `asked`: a workflow asks them to answer it (E4.1), which stands in for
+    their unit and the attempts limit and for nothing else. The caller then
+    commits."""
     form = forms_repository.get_form(db, form_id)
     if form is None:
         raise AppError(404, "forms.not_found")
@@ -1169,7 +1184,8 @@ def start_submission(
     if isinstance(principal, EmployeePrincipal) and form.organisation_id != principal.organisation_id:
         raise AppError(404, "forms.not_found")
     _ensure_submitter_allowed(form, principal.principal)
-    _ensure_user_can_access_form(form, principal)
+    if not asked:
+        _ensure_user_can_access_form(form, principal)
     view = published(form)
     if view is None:
         raise AppError(409, "submissions.form_unpublished")
@@ -1186,13 +1202,13 @@ def start_submission(
     )
     if open_sub is not None:
         # if it has gone past expiry+grace, expire it and proceed to a fresh attempt
-        if _check_and_apply_expiry(db, open_sub):
+        if _check_and_apply_expiry(db, open_sub, commit=not asked):
             open_sub = None
         else:
             # an attempt started before a publish carries on with its version
             return open_sub
 
-    attempt_number = _ensure_attempt_quota(db, form, principal, respondent_key=key)
+    attempt_number = _ensure_attempt_quota(db, form, principal, respondent_key=key, limited=not asked)
     filled = prefilled(form, view, prefill, code="submissions.prefill_invalid")
     # a signed link's subject wins over a pick (T2.5.1)
     about = subjects.from_link(db, form, filled)
@@ -1221,6 +1237,7 @@ def start_submission(
         subject_employee_id=about.employee_id,
         subject_unit_id=about.unit_id,
         subject_source=about.source,
+        commit=not asked,
     )
 
 

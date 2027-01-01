@@ -256,7 +256,7 @@ def test_the_queue_is_taken_with_skip_locked_and_the_claim_is_checked():
 def test_a_second_instance_is_left_out_by_the_database():
     db = Asked()
     repository.add_instance(db, organisation_id=ORG, workflow_id=1, version_id=1, submission_id=5, current_node_id="a")
-    assert "ON CONFLICT (workflow_id, submission_id) DO NOTHING RETURNING" in db.sent[0]
+    assert "ON CONFLICT (workflow_id, submission_id) WHERE parent_id IS NULL DO NOTHING RETURNING" in db.sent[0]
 
 
 def test_the_response_is_locked_before_its_instance(world, monkeypatch):
@@ -277,9 +277,11 @@ def test_the_response_is_locked_before_its_instance(world, monkeypatch):
 
 def test_the_table_keeps_one_per_workflow_and_goes_with_its_response():
     table = Base.metadata.tables["workflow_instances"]
-    [unique] = [c for c in table.constraints if c.name == "uq_workflow_instances_workflow_submission"]
-    assert [c.name for c in unique.columns] == ["workflow_id", "submission_id"]
-    # its own organisation's workflow, and a version of that workflow
+    [unique] = [i for i in table.indexes if i.name == "uq_workflow_instances_workflow_submission"]
+    assert unique.unique and [c.name for c in unique.columns] == ["workflow_id", "submission_id"]
+    # another workflow may run it several times for one response (E4.1)
+    assert str(unique.dialect_options["postgresql"]["where"]) == "parent_id IS NULL"
+    # its own organisation's workflow and parent, and a version of that workflow
     pairs = {
         tuple((e.parent.name, e.target_fullname) for e in fk.elements)
         for fk in table.foreign_key_constraints if len(fk.elements) > 1
@@ -287,14 +289,15 @@ def test_the_table_keeps_one_per_workflow_and_goes_with_its_response():
     assert pairs == {
         (("workflow_id", "workflows.id"), ("organisation_id", "workflows.organisation_id")),
         (("version_id", "workflow_versions.id"), ("workflow_id", "workflow_versions.workflow_id")),
+        (("parent_id", "workflow_instances.id"), ("organisation_id", "workflow_instances.organisation_id")),
     }
     rules = {fk.parent.name: fk.ondelete for fk in table.foreign_keys}
     assert rules == {
         "organisation_id": "CASCADE", "workflow_id": "CASCADE", "version_id": "CASCADE", "submission_id": "CASCADE",
-        "requester_id": "SET NULL", "unit_id": "SET NULL",
+        "requester_id": "SET NULL", "unit_id": "SET NULL", "parent_id": "CASCADE",
     }
     # each of those looks its rows up by an index
-    leading = {next(iter(i.columns)).name for i in table.indexes} | {"workflow_id"}
+    leading = {next(iter(i.columns)).name for i in table.indexes} | {"parent_id"}  # by its unique key
     assert set(rules) <= leading
 
 
