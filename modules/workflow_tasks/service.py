@@ -1,6 +1,6 @@
 """What people do in a running workflow (E3.5): their inbox, taking a task,
 deciding, sending a returned response again, filling in another form (E4.1),
-and giving a task to someone else.
+pausing its deadline (E4.2), and giving a task to someone else.
 
 No permission is needed for one's own tasks: being asked is what gives access,
 to that task and to the response it is about. Once the workflow has ended, who
@@ -11,6 +11,10 @@ else, like one of another organisation, is a 404. workflows:read shows every
 other task of the organisation without the answers and comments, and
 workflows:publish, which decides what runs, may reassign one. Where a form is
 anonymous now, no task tells anyone else who sent a response to it (_told).
+One that a delegation gave to somebody (E4.2) is theirs alone until that is
+over, and says whose it was (_hides_delegator: where that isn't told). From
+then on it is nobody's until the job gives it back, and one they did is as
+after the workflow's end (_is_over).
 
 Every change holds the response and then the instance, the engine's own order,
 so a decision, a step and a reassignment take turns.
@@ -23,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from common.dto import Page
 from common.errors import AppError
+from common.services.business_time import add_working_time, working_time_between
 from modules.auth.dto import EmployeePrincipal
 from modules.employees import repository as employees_repository
 from modules.forms import access as form_access
@@ -42,7 +47,7 @@ from modules.units import repository as units_repository
 from modules.workflows import approvals, context, messages
 from modules.workflows import repository as workflows_repository
 from modules.workflows.model import WorkflowInstance, WorkflowVersion
-from modules.workflows.steps import record, step_at, wake
+from modules.workflows.steps import Step, record, step_at, wake
 
 from . import repository
 from .dto import (
@@ -84,6 +89,15 @@ def _is_about(db: Session, task: WorkflowTask, instance: WorkflowInstance, emplo
     )
 
 
+def _is_over(task: WorkflowTask) -> bool:
+    """The assignee has it by a delegation that is over or gone. Access ends
+    with that, not when the job comes by (workflows/returns.py)."""
+    if task.delegated_from_id is None:
+        return repository.DELEGATION_GONE in (task.trace or {})
+    held = task.delegation
+    return held is None or held.ended_at is not None or held.ends_at <= _now()
+
+
 def _is_theirs(db: Session, task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal) -> bool:
     """The caller is asked to do it, or did it. Not once somebody else settled
     it: the response may change after that."""
@@ -93,6 +107,8 @@ def _is_theirs(db: Session, task: WorkflowTask, instance: WorkflowInstance, empl
         return True
     if task.opened_at is None:
         return False  # their turn hasn't come, or never did
+    if task.status == "open" and _is_over(task):
+        return False
     if task.assignee_id is not None:
         return task.assignee_id == employee.id and task.status != "cancelled"
     return task.status == "open" and _in_pool(db, task, instance, employee)
@@ -102,10 +118,17 @@ def _has_ended(instance: WorkflowInstance) -> bool:
     return instance.status not in ("running", "waiting")
 
 
-def _reads(db: Session, instance: WorkflowInstance, employee: EmployeePrincipal, *, theirs: bool) -> bool:
-    """Whether a task that is `theirs` opens the response: while the workflow
-    runs. After that only to who may review the response anyway."""
-    return theirs and (not _has_ended(instance) or _may_review(db, instance, employee))
+def _opens(task: WorkflowTask, instance: WorkflowInstance) -> bool:
+    """To be asked still gives access: the workflow runs, and no delegation is over."""
+    return not _has_ended(instance) and not _is_over(task)
+
+
+def _reads(
+    db: Session, task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal, *, theirs: bool
+) -> bool:
+    """Whether a task that is `theirs` opens the response. After that only to
+    who may review the response anyway."""
+    return theirs and (_opens(task, instance) or _may_review(db, instance, employee))
 
 
 def _is_sender(submission: Optional[Submission], instance: WorkflowInstance, employee: EmployeePrincipal) -> bool:
@@ -194,26 +217,31 @@ def _ref(names: dict[int, str], employee_id: Optional[int]) -> Optional[Ref]:
 
 def _names_sender(task: WorkflowTask, instance: WorkflowInstance) -> bool:
     """On an anonymous response, a name on it would say who sent that, or
-    leave only a few: the task is the sender's own, or it went by itself to
-    somebody found by the sender (their manager, the head of their unit). The
-    audit log goes by the same rule (audit.repository). A task that is the
-    sender's by their role or an admin's choice keeps the name: taking it out
-    would tell what the name doesn't."""
-    if repository.is_senders(task):
-        return True
-    if instance.requester_id is None:
-        return False  # the workflow didn't know them either
+    leave only a few: the task is the sender's own, or the workflow knew who
+    they were (context.hides_sender). Then it is so whatever rule found its
+    person. Somebody found by the sender tells at once who that is, and for
+    anybody else it tells that their delegation wasn't followed, which it isn't
+    when the delegate sent the response (approvals._delegate). The audit log
+    goes by the same rule (audit.repository)."""
+    return repository.is_senders(task) or instance.requester_id is not None
+
+
+def _hides_delegator(task: WorkflowTask, *, anonymous: bool) -> bool:
+    """Whose task it was, before it went to a delegate, would say who sent an
+    anonymous response: also to the delegate. It was given before the form
+    became anonymous, as nothing about an anonymous response is."""
     trace = task.trace or {}
-    moves = trace.get("reassigned") or []
-    # one from before "escalated" was noted still says that nobody gave it on
-    escalated = trace.get("escalated") or (moves and moves[-1].get("by") is None)
-    return bool(escalated) or (trace.get("of") == "requester" and not moves)
+    return anonymous and (repository.is_forgotten(task) or "requester" in (trace.get("kind"), trace.get("of")))
+
+
+def _is_paused(task: WorkflowTask) -> bool:
+    return task.status == "open" and task.paused_at is not None
 
 
 def _is_mine(task: WorkflowTask, employee: EmployeePrincipal) -> bool:
     """The caller has it, or it waits for somebody like them to take it."""
     if task.assignee_id is not None:
-        return task.assignee_id == employee.id
+        return task.assignee_id == employee.id and not (task.status == "open" and _is_over(task))
     return task.role_id is not None and (task.role_id, task.unit_id) == (employee.role_id, employee.unit_id)
 
 
@@ -262,13 +290,16 @@ def _told(
     """Its title and times, for a list too. Where the name on a form task is
     hidden, its times would find the response it got, whose sender that is.
     Where the workflow knew who sent an anonymous response, neither which step
-    it came to is told, nor more than the day, which the step before set."""
+    it came to is told, nor more than the day: the step before set the one, and
+    the other could be matched with what somebody did then."""
     title, opened_at, due_at, overdue_at, decided_at = (
         task.title, task.opened_at, task.due_at, task.overdue_at, task.decided_at,
     )
     if not _is_mine(task, employee) and context.hides_sender(anonymous=anonymous, requester_id=instance.requester_id):
         title = workflow_name
-        opened_at, due_at, overdue_at = context.by_day(opened_at), context.by_day(due_at), context.by_day(overdue_at)
+        opened_at, due_at, overdue_at, decided_at = (
+            context.by_day(at) for at in (opened_at, due_at, overdue_at, decided_at)
+        )
     if task.kind == "form" and _hides_name(task, instance, employee, anonymous=anonymous, forms=forms):
         opened_at = due_at = overdue_at = decided_at = None
     return {
@@ -286,8 +317,11 @@ def _summary(
         "id": task.id, "kind": task.kind, "status": task.status, "instance_id": instance.id,
         "workflow_name": workflow_name, "form_name": form_name, "submission_id": instance.submission_id,
         "requester": None if anonymous else _ref(names, instance.requester_id),
-        "assignee": None if hidden else _ref(names, task.assignee_id),
-        "outcome": task.outcome,
+        "assignee": None if hidden else _ref(names, task.assignee_id), "assignee_hidden": hidden,
+        "on_behalf_of": (
+            None if hidden or _hides_delegator(task, anonymous=anonymous) else _ref(names, task.delegated_from_id)
+        ),
+        "paused": _is_paused(task), "outcome": task.outcome,
     }
 
 
@@ -297,11 +331,14 @@ def list_tasks(
     if everyone and READ_ALL not in employee.permissions:
         raise AppError(403, "auth.permissions_missing", missing=READ_ALL)
     rows, total = repository.list_tasks(
-        db, employee, everyone=everyone, done=done, limit=limit, offset=offset,
+        db, employee, everyone=everyone, done=done, limit=limit, offset=offset, now=_now(),
         kept=submissions_service.kept_from_subject(employee) if everyone else None,
     )
     names = _names(
-        db, (i for r in rows for i in (r.WorkflowTask.assignee_id, r.WorkflowInstance.requester_id)),
+        db, (
+            i for r in rows
+            for i in (r.WorkflowTask.assignee_id, r.WorkflowTask.delegated_from_id, r.WorkflowInstance.requester_id)
+        ),
         employee.organisation_id,
     )
     forms = _step_forms(db, ((r.WorkflowTask, r.WorkflowInstance) for r in rows), employee.organisation_id)
@@ -364,7 +401,7 @@ def shown_files(db: Session, submission_id: int, employee: EmployeePrincipal) ->
     before it opens one: the ids are what the answers say, so it still checks
     that a file belongs to the response."""
     found = repository.submission_tasks(db, submission_id, employee.organisation_id)
-    instance = next((i for task, i in found if not _has_ended(i) and _is_theirs(db, task, i, employee)), None)
+    instance = next((i for task, i in found if _opens(task, i) and _is_theirs(db, task, i, employee)), None)
     submission = _submission(db, instance) if instance is not None else None
     if submission is None:
         return set()
@@ -469,11 +506,13 @@ def _read(
 ) -> TaskRead:
     submission = _submission(db, instance)
     config = _node(instance, task.node_id).get("config") or {}
-    names = _names(db, [task.assignee_id, instance.requester_id], employee.organisation_id)
+    names = _names(
+        db, [task.assignee_id, task.delegated_from_id, instance.requester_id], employee.organisation_id
+    )
     anonymous = _is_anonymous(submission)
     sender = _is_sender(submission, instance, employee)
     is_open = _is_open(task, instance) and not (sender and task.kind == "approval")
-    reads = _reads(db, instance, employee, theirs=theirs)
+    reads = _reads(db, task, instance, employee, theirs=theirs)
     forms, answer = _step_forms(db, [(task, instance)], employee.organisation_id), _answer_status(db, task)
     sent = answer in submissions_service.FINALIZED
     hidden = _hides_name(task, instance, employee, anonymous=anonymous, forms=forms)
@@ -500,6 +539,8 @@ def _read(
             _may_reassign(task, instance) and not sent and REASSIGN in employee.permissions
             and (not _could_be_about_someone(submission) or _may_review(db, instance, employee))
         ),
+        can_pause=is_open and _may_pause(task, employee, theirs=theirs) and _has_time_left(task),
+        can_resume=is_open and _may_pause(task, employee, theirs=theirs) and _is_paused(task),
         comment=task.comment if theirs else None,
         form_step=None if hidden else _form_step(task, instance, forms),
         answer_submission_id=(
@@ -508,7 +549,7 @@ def _read(
         ),
         why=_why(
             db, task, instance, anonymous=anonymous, conditions=reads and not sender,
-            people=_is_mine(task, employee) or not _names_answerer(task, forms),
+            people=not hidden,
         ),
         request=_request(db, submission, locale) if reads and submission is not None else None,
     )
@@ -539,12 +580,14 @@ def get_history(db: Session, task_id: int, employee: EmployeePrincipal) -> list[
     One's own can always be read."""
     task, instance, theirs = _readable(db, task_id, employee)
     tasks = repository.instance_tasks(db, instance.id, employee.organisation_id)
-    names = _names(db, (i for t in tasks for i in (t.assignee_id, t.decided_by)), employee.organisation_id)
+    names = _names(
+        db, (i for t in tasks for i in (t.assignee_id, t.delegated_from_id, t.decided_by)), employee.organisation_id
+    )
 
     submission = _submission(db, instance)
     anonymous, sender = _is_anonymous(submission), _is_sender(submission, instance, employee)
     # what others wrote is on no page of a reviewer's either
-    running = not _has_ended(instance)
+    running = _opens(task, instance)
     rejected = _rejected_rounds(instance, tasks) if sender else set()
     about = {
         "anonymous": anonymous, "forms": _step_forms(db, ((t, instance) for t in tasks), employee.organisation_id),
@@ -567,7 +610,10 @@ def get_history(db: Session, task_id: int, employee: EmployeePrincipal) -> list[
     return [
         HistoryEntry(
             task_id=t.id, kind=t.kind, status=t.status, round=t.round, assignee=person(t, t.assignee_id),
-            decided_by=person(t, t.decided_by), outcome=t.outcome, comment=t.comment if shown(t) else None,
+            assignee_hidden=_hides_name(t, instance, employee, **about),
+            on_behalf_of=None if _hides_delegator(t, anonymous=anonymous) else person(t, t.delegated_from_id),
+            paused=_is_paused(t), decided_by=person(t, t.decided_by), outcome=t.outcome,
+            comment=t.comment if shown(t) else None,
             **_told(t, instance, employee, **about, workflow_name=workflow_name),
         )
         for t in tasks
@@ -796,6 +842,90 @@ def resubmit(
     return _saved(db, task, instance, employee, locale=locale)
 
 
+def _may_pause(task: WorkflowTask, employee: EmployeePrincipal, *, theirs: bool) -> bool:
+    """Whose task it is, once somebody has it, and whoever looks after what
+    runs and may see the tasks of others."""
+    return (theirs and task.assignee_id == employee.id) or {READ_ALL, REASSIGN} <= set(employee.permissions)
+
+
+def _has_time_left(task: WorkflowTask) -> bool:
+    """Its deadline can still be stopped."""
+    return task.due_at is not None and task.paused_at is None and task.overdue_at is None and task.due_at > _now()
+
+
+def _to_pause(
+    db: Session, task_id: int, employee: EmployeePrincipal
+) -> tuple[WorkflowTask, WorkflowInstance, list[WorkflowTask]]:
+    """The task, held, and the open ones of its round with a deadline: the
+    clock is the step's, and the same for everyone it asks."""
+    task, instance, tasks = _locked(db, task_id, employee)
+    if not _may_pause(task, employee, theirs=_is_theirs(db, task, instance, employee)):
+        raise AppError(404, "workflow_tasks.not_found")
+    _ensure_open(task, instance)
+    _ensure_not_own(db, task, instance, employee)
+    return task, instance, [t for t in tasks if t.status == "open" and t.due_at is not None]
+
+
+def _after_pause(
+    db: Session, task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal, *, locale: str
+) -> TaskRead:
+    return _saved(
+        db, task, instance, employee, locale=locale, theirs=_is_theirs(db, task, instance, employee)
+    )
+
+
+def pause(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
+    """Stops the clock of the step's deadline: no reminder and no escalation
+    until somebody resumes it, whoever has the task by then."""
+    task, instance, clocked = _to_pause(db, task_id, employee)
+    if not _is_paused(task):
+        if task.due_at is None:
+            raise AppError(409, "workflow_tasks.no_deadline")
+        if not _has_time_left(task):
+            raise AppError(409, "workflow_tasks.deadline_passed")
+        now = _now()
+        for one in clocked:
+            one.paused_at = now
+        record(
+            db, instance, "workflow.deadline_paused", source="api", actor_id=employee.id, task_id=task.id,
+            node=task.node_id,
+        )
+    return _after_pause(db, task, instance, employee, locale=locale)
+
+
+def _moved(step: Step, at: datetime, paused_at: datetime, now: datetime) -> datetime:
+    """This moment, later by the time that passed on the deadline's own clock
+    while it stood still."""
+    if step.node.config.deadline.clock == "calendar":
+        return at + (now - paused_at)
+    passed = working_time_between(step.calendar, paused_at, now)
+    # none: one at closing time would become the next opening
+    return add_working_time(step.calendar, at, passed) if passed else at
+
+
+def resume(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
+    """Lets the clock go on, with as much time left as when it stopped."""
+    task, instance, clocked = _to_pause(db, task_id, employee)
+    if _is_paused(task):
+        step, now = step_at(db, instance, task.node_id), _now()
+        try:
+            for one in clocked:
+                if one.paused_at is None:
+                    continue
+                one.due_at = _moved(step, one.due_at, one.paused_at, now)
+                if one.timer_at is not None:
+                    one.timer_at = _moved(step, one.timer_at, one.paused_at, now)
+                one.paused_at = None
+        except (ValueError, OverflowError):
+            # the calendar has changed, and never has that much working time
+            raise AppError(409, "workflow_tasks.deadline_unreachable") from None
+        record(
+            db, instance, "workflow.deadline_resumed", source="api", actor_id=employee.id, task_id=task.id,
+            node=task.node_id, due_at=task.due_at.isoformat(),
+        )
+    return _after_pause(db, task, instance, employee, locale=locale)
+
+
 def _may_reassign(task: WorkflowTask, instance: WorkflowInstance) -> bool:
     # a returned response is only its sender's to change
     return (
@@ -873,17 +1003,19 @@ def reassign(
             raise AppError(422, "workflow_tasks.assignee_is_subject")
         # one vote each. Retention takes out who has voted (and the trace), so
         # then nobody can say whether it would be their second
-        if any(t.status == "done" and not t.trace for t in tasks):
+        if any(t.status == "done" and repository.is_forgotten(t) for t in tasks):
             raise AppError(409, "workflow_tasks.not_reassignable")
         others = [t for t in tasks if t is not task and t.status != "cancelled"]
         # on an anonymous response nobody is told whose the hidden ones are.
         # Where each has a vote, any of them could be this person's: then to nobody
-        asked = [t for t in others if not (anonymous and _names_sender(t, instance))]
+        asked = [
+            t for t in others if not (anonymous and _names_sender(t, instance))
+        ]
         if task.kind == "approval" and len(asked) < len(others) and _node(
             instance, task.node_id
         )["config"].get("mode", "any") != "any":
             raise AppError(409, "workflow_tasks.not_reassignable")
-        if any(t.assignee_id == target for t in asked):
+        if any(approvals.has_seat(t, target) for t in asked):
             raise AppError(422, "workflow_tasks.already_asked")
         approvals.give(task, target, by=employee.id)
         record(

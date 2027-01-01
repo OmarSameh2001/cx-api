@@ -48,6 +48,14 @@ def resubmit(
     return service.resubmit(db, task_id, payload, employee, locale)
 
 
+def pause(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
+    return service.pause(db, task_id, employee, locale)
+
+
+def resume(db: Session, task_id: int, employee: EmployeePrincipal, locale: str) -> TaskRead:
+    return service.resume(db, task_id, employee, locale)
+
+
 def reassign(
     db: Session, task_id: int, payload: TaskReassign, employee: EmployeePrincipal, locale: str
 ) -> TaskRead:

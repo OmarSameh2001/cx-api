@@ -208,7 +208,7 @@ def test_only_the_day_of_a_task_that_others_have(desk):  # noqa: F811
     make_anonymous(desk)
     page, _, entry = seen(desk, 8, asked, READ)
     for shown in (page, entry):
-        assert shown["assignee"]["id"] == 4 and {shown["opened_at"][11:19], shown["due_at"][11:19]} == {"00:00:00"}
+        assert shown["assignee"] is None and {shown["opened_at"][11:19], shown["due_at"][11:19]} == {"00:00:00"}
     assert seen(desk, 4, asked)[0]["opened_at"][11:19] != "00:00:00"
 
 

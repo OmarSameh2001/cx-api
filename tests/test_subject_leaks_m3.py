@@ -385,13 +385,13 @@ def test_an_old_escalation_names_nobody_either(desk, rule):  # noqa: F811
     assert events(desk, "?actor_id=3") == []
 
 
-def test_one_an_admin_gave_on_afterwards_keeps_its_name(desk):  # noqa: F811
+def test_nor_one_an_admin_gave_on_afterwards(desk):  # noqa: F811
     [task] = asked(desk, someone(4), deadline=within(escalation=HEAD))
     desk.later(hours=9)
     tick(desk)
     assert reassign(desk, task.id, 7).status_code == 200 and decide(desk, 7, task.id).status_code == 200
     make_anonymous(desk)
-    assert names_in(views(desk, task)) == {7} and [e["actor_id"] for e in events(desk, "?actor_id=7")] == [7]
+    assert names_in(views(desk, task)) == set() and events(desk, "?actor_id=7") == []
 
 
 def test_the_last_move_is_read_as_postgres_does():

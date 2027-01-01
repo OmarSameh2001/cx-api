@@ -28,7 +28,7 @@ from modules.submissions import repository as subs_repo
 from modules.submissions import service as submissions_service
 from modules.workflow_tasks import repository as tasks_repo
 from modules.workflow_tasks.model import WorkflowTask
-from modules.workflows import deadlines, engine
+from modules.workflows import deadlines, engine, returns
 from modules.workflows import repository as workflows_repo
 from modules.workflows import service as workflows_service
 from modules.workflows.document import WorkflowDocument
@@ -585,10 +585,12 @@ def test_the_system_session_only_finds_what_is_due(monkeypatch):
         used.append((db.info.get(SYSTEM), organisation_of(db)))
         return [(1, ORG)]
 
+    monkeypatch.setattr(returns, "due", due)
+    monkeypatch.setattr(returns, "run", lambda instances: used.append(instances) or {"returned": 1})
     monkeypatch.setattr(deadlines, "due", due)
     monkeypatch.setattr(deadlines, "run", lambda instances: used.append(instances) or {"overdue": 1})
     assert registry.run_workflow_deadlines() == {"overdue": 1}
-    assert used == [(True, None), [(1, ORG)]]
+    assert used == [(True, None), [(1, ORG)]] * 2  # what goes back first (E4.2), then the deadlines
 
 
 def test_the_job_runs_after_the_steps_and_before_the_deliveries():
@@ -620,7 +622,8 @@ def test_the_queue_and_the_lock_on_postgres():
         "(PARTITION BY workflow_tasks.organisation_id ORDER BY min(workflow_tasks.timer_at), "
         "workflow_tasks.instance_id) AS turn FROM workflow_tasks JOIN workflow_instances "
         "ON workflow_instances.id = workflow_tasks.instance_id WHERE workflow_tasks.status = 'open' AND "
-        "workflow_tasks.timer_at <= '2026-12-24 09:00:00+00:00' AND workflow_instances.status = 'waiting' AND "
+        "workflow_tasks.timer_at <= '2026-12-24 09:00:00+00:00' AND workflow_tasks.paused_at IS NULL AND "
+            "workflow_instances.status = 'waiting' AND "
         "workflow_instances.round = workflow_tasks.round AND NOT (EXISTS (SELECT organisations.id FROM organisations "
         "WHERE organisations.id = workflow_tasks.organisation_id AND organisations.subscription_end < '2026-12-24')) "
         "GROUP BY workflow_tasks.instance_id, workflow_tasks.organisation_id) AS due WHERE due.turn <= 7 "

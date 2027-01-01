@@ -157,7 +157,8 @@ def clear_workflow_data(db: Session, *, organisation_id: int, submission_ids: li
         .execution_options(synchronize_session=False)
     )
     db.execute(
-        update(WorkflowTask).where(*of_these, WorkflowTask.status.in_(("done", "cancelled"))).values(assignee_id=None)
+        update(WorkflowTask).where(*of_these, WorkflowTask.status.in_(("done", "cancelled")))
+        .values(assignee_id=None, delegated_from_id=None, delegation_id=None)
         .execution_options(synchronize_session=False)
     )
     _forget_form_answers(db, organisation_id=organisation_id, submission_ids=submission_ids)

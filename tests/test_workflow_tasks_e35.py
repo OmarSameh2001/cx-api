@@ -785,6 +785,7 @@ def test_a_returned_response_cannot_be_given_to_another(office):
     ("POST", "/answer", None),
     ("POST", "/decide", {"outcome": A, "decision_key": KEY}),
     ("POST", "/resubmit", {"answers": {}, "decision_key": KEY}), ("POST", "/reassign", {"employee_id": 90}),
+    ("POST", "/pause", {}), ("POST", "/resume", {}),
 ])
 def test_another_organisation_s_task_is_a_404(office, method, path, body):
     [task] = start(office, asks(approval()))
@@ -803,7 +804,7 @@ def test_another_organisation_lists_none_of_it(office):
 
 def test_every_endpoint_is_in_the_isolation_test():
     paths = {(m, r.path) for r in main.app.routes if r.path.startswith("/workflow-tasks") for m in r.methods}
-    assert len(paths) == 9  # the list, and the eight above
+    assert len(paths) == 11  # the list, and the ten above
 
 
 # --- the rest ---
@@ -874,9 +875,11 @@ def test_replaying_the_event_asks_nobody_again(office):
 
 
 def test_the_migration_makes_the_table_the_model_has():
-    # the second adds the deadline's columns and index (E3.6), the third a form's answer (E4.1)
+    # the second adds the deadline's columns and index (E3.6), the third a form's answer (E4.1),
+    # the fourth what a delegation and a pause need (E4.2)
     sql = "".join(render("upgrade", *step) for step in (
         ("2f3a4b5c6d7e", "3a4b5c6d7e8f"), ("3a4b5c6d7e8f", "4b5c6d7e8f9a"), ("7e8f9a0b1c2d", "8f9a0b1c2d3e"),
+        ("8f9a0b1c2d3e", "9a0b1c2d3e4f"),
     ))
     for column in WorkflowTask.__table__.c:
         assert f"\n    {column.name} " in sql or f"ALTER TABLE workflow_tasks ADD COLUMN {column.name} " in sql
@@ -908,7 +911,7 @@ def test_the_inbox_query_on_postgres_keeps_to_the_organisation():
             return 0
 
     me = EmployeePrincipal(id=6, jti="", organisation_id=ORG, role_id=HR, unit_id=40)
-    repository.list_tasks(Asked(), me, everyone=False, done=False, limit=5, offset=0)
+    repository.list_tasks(Asked(), me, everyone=False, done=False, limit=5, offset=0, now=datetime(2027, 1, 1, tzinfo=timezone.utc))
     for stmt in seen:
         sql = str(stmt.compile(dialect=postgresql.dialect()))
         assert "workflow_tasks.organisation_id = " in sql and "IS DISTINCT FROM" in sql

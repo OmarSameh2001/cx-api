@@ -223,6 +223,11 @@ def update_employee(db: Session, employee: Employee, *, data: dict) -> Employee:
 
 
 def delete_employee(db: Session, employee: Employee) -> None:
+    """Nothing says afterwards that a delegate had some of their tasks, so
+    those are taken from the delegate with them."""
+    from modules.workflow_tasks import repository as tasks_repository
+
+    tasks_repository.leave_delegates(db, employee.id, employee.organisation_id)
     db.delete(employee)
 
 
@@ -283,9 +288,10 @@ def count_open_tasks(db: Session, employee: Employee) -> int:
     """Unfinished workflow tasks that wait for this employee: given to them by
     name, or for anyone with their role in their unit while nobody else active
     who could do it holds it there: not who the response is about, nor who sent
-    it when it is to be approved. On an anonymous response, a task that is
-    theirs because of who sent it isn't counted, and a colleague who sent it
-    counts like any other: the number would tell of the sender."""
+    it when it is to be approved. On an anonymous response, one whose name would
+    say who sent it isn't counted, as no page names them there either, and a
+    colleague who sent it counts like any other: the number would tell of the
+    sender."""
     from modules.audit.repository import _somebody_elses
     from modules.submissions.model import Submission
     from modules.submissions.repository import sender_may_be_told

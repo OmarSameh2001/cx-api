@@ -53,12 +53,18 @@ class TaskSummary(CleanModel):
     submission_id: Optional[int]
     # who sent the response; null when it is anonymous or a customer's
     requester: Optional[Ref]
-    # null: anyone with the role in the unit may take it
+    # null: anyone with the role in the unit may take it, or it isn't told whose it is (assignee_hidden)
     assignee: Optional[Ref]
+    assignee_hidden: bool
+    # whose task it is, when the assignee has it by a delegation (E4.2). Null
+    # too where that isn't told
+    on_behalf_of: Optional[Ref]
     opened_at: Optional[datetime]
     # its deadline, null without one, and when that passed with it still open
     due_at: Optional[datetime]
     overdue_at: Optional[datetime]
+    # its clock stands still: due_at moves on when it is resumed
+    paused: bool
     outcome: Optional[Outcome]
     decided_at: Optional[datetime]
 
@@ -142,6 +148,8 @@ class TaskRead(TaskSummary):
     # a form that isn't sent yet; if nobody has taken the task, to begin takes it
     can_answer: bool
     can_reassign: bool
+    can_pause: bool
+    can_resume: bool
     comment: Optional[str]
     # null unless the task is a form, and where its person isn't told
     form_step: Optional[FormStep]
@@ -161,10 +169,13 @@ class HistoryEntry(CleanModel):
     # counts up each time the workflow asks: those of one round were asked together
     round: int
     assignee: Optional[Ref]
+    assignee_hidden: bool
+    on_behalf_of: Optional[Ref]  # as in TaskSummary, like paused
     decided_by: Optional[Ref]
     outcome: Optional[Outcome]
     comment: Optional[str]
     opened_at: Optional[datetime]
     due_at: Optional[datetime]
     overdue_at: Optional[datetime]
+    paused: bool
     decided_at: Optional[datetime]

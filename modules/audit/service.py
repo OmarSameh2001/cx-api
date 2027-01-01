@@ -326,6 +326,21 @@ REFS: dict[str, dict[str, str]] = {
 }
 
 
+# The same for what an entry says besides: who a task went from and to, and
+# whose tasks a delegation gives to whom. Only the audit log shows these names.
+DATA_REFS: dict[str, tuple[str, ...]] = {
+    "workflow_instance": ("from_employee", "to_employee"),
+    "task_delegation": ("employee_id", "delegate_id"),
+}
+
+
+def _people_in(items: list[AuditEventRead]) -> set[int]:
+    """The employees whom the data of these entries names, as the reader gets
+    it: a name for an id that was taken out would say it after all."""
+    found = ((item.data or {}).get(key) for item in items for key in DATA_REFS.get(item.entity_type or "", ()))
+    return {i for i in found if isinstance(i, int) and not isinstance(i, bool)}
+
+
 def query(
     db: Session, *, organisation_id: Optional[int], payload: AuditQuery, reader: Optional[EmployeePrincipal] = None,
 ) -> AuditPage:
@@ -344,14 +359,16 @@ def query(
         rows, next_cursor = _list(db, organisation_id, payload, kept)
     except ValueError as exc:  # a cursor that isn't one of ours
         raise AppError(422, "audit.invalid_cursor") from exc
-    return _page(db, organisation_id, rows, next_cursor, access.anonymous_rows(db, rows, organisation_id), reader=reader)
+    return _page(db, organisation_id, rows, next_cursor, access.anonymous_rows(db, rows, organisation_id), reader=reader,
+                 names_in_data=True)
 
 
 def _page(
     db: Session, organisation_id: Optional[int], rows: list[AuditEvent], next_cursor: Optional[str],
-    anonymous: frozenset[int] = frozenset(), *, reader: Optional[EmployeePrincipal],
+    anonymous: frozenset[int] = frozenset(), *, reader: Optional[EmployeePrincipal], names_in_data: bool = False,
 ) -> AuditPage:
-    """`anonymous`: the ids of the entries about a response that is anonymous now."""
+    """`anonymous`: the ids of the entries about a response that is anonymous
+    now. `names_in_data`: also names the people in DATA_REFS."""
     from .access import (
         ANONYMOUS_RUN_DATA, ANSWERER_DATA, CONDITION_DATA, REASON_DATA, answerer_rows, dated_rows,
         other_answers_rows, passed_condition, sender_rows, unreviewed_rows,
@@ -366,9 +383,8 @@ def _page(
     dated = dated_rows(db, [r for r in rows if r.id in anonymous], organisation_id)
     of_condition = {r.id for r in rows if passed_condition(r)}
     by_sender = sender_rows(db, rows, anonymous, organisation_id) | {
-        r.id for r in rows if r.id in by_answerer and r.action == "workflow.task_claimed"
+        r.id for r in rows if r.id in by_answerer and r.action in repository.FORM_TASK_ACTIONS
     }
-    names = repository.names(db, organisation_id=organisation_id, wanted=_refs_wanted(rows, by_sender))
     items = [_read(r) for r in rows]
     for item in items:
         if item.id in by_sender:
@@ -389,6 +405,10 @@ def _page(
             item.occurred_at = by_day(item.occurred_at)
         if item.id in anonymous and item.entity_type == "workflow_instance":
             item.data = {k: v for k, v in (item.data or {}).items() if k in ANONYMOUS_RUN_DATA} or None
+    wanted = _refs_wanted(rows, by_sender)
+    if names_in_data:
+        wanted["employee"] |= _people_in(items)
+    names = repository.names(db, organisation_id=organisation_id, wanted=wanted)
     return AuditPage(
         items=items,
         next_cursor=next_cursor,

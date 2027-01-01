@@ -51,6 +51,7 @@ from modules.custom_domains.route import router as custom_domains_router
 from modules.connectors.route import router as connectors_router
 from modules.workflow_instances.route import router as workflow_instances_router
 from modules.workflow_tasks.route import router as workflow_tasks_router
+from modules.delegations.route import router as delegations_router
 from modules.workflows.route import router as workflows_router
 from modules.data_tables.route import router as data_tables_router
 from modules.system.route import router as system_router
@@ -137,6 +138,7 @@ app.include_router(connectors_router)
 app.include_router(workflows_router)
 app.include_router(workflow_instances_router)
 app.include_router(workflow_tasks_router)
+app.include_router(delegations_router)
 app.include_router(data_tables_router)
 app.include_router(dashboards_router)
 app.include_router(kiosk_public_router)

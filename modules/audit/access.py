@@ -34,8 +34,8 @@ CONDITION_DATA = frozenset({"port", "branch_index"})
 # why somebody wasn't asked: that the response is about them, or that they sent
 # it. Left out whatever it says, or its absence would say that
 REASON_DATA = frozenset({"missing", "reason"})
-# from and to whom a task was given
-ANSWERER_DATA = frozenset({"from_employee", "to_employee"})
+# from and to whom a task was given, or by which delegation, whose own entry names both
+ANSWERER_DATA = frozenset({"from_employee", "to_employee", "delegation_id"})
 
 
 @dataclass(frozen=True)
@@ -196,7 +196,7 @@ def answerer_rows(
     db: Session, rows: Sequence[AuditEvent], organisation_id: Optional[int]
 ) -> frozenset[int]:
     """The entries on a page whose names say who sent the response of a form
-    step: who took its task, and from and to whom it was given, once that form
+    step: who took its task or paused it, and from and to whom it was given, once that form
     is anonymous or gone (as workflow_tasks.service._names_answerer). At most
     two queries for the page."""
     from modules.forms import behaviour
@@ -204,7 +204,7 @@ def answerer_rows(
 
     about = {
         row.id: (row.data or {}).get("task_id") for row in rows
-        if row.action in ("workflow.task_claimed", "workflow.task_reassigned")
+        if row.action in (*audit_repository.FORM_TASK_ACTIONS, *audit_repository.MOVED_ACTIONS)
     }
     if organisation_id is None or not about:
         return frozenset(about)

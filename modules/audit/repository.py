@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Iterable, Optional, Sequence
 
-from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, not_, or_, select, text, tuple_
+from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, or_, select, text, tuple_
 from sqlalchemy.orm import Session
 
 from modules.employees.model import Employee
@@ -19,9 +19,19 @@ from .model import AuditEvent as AE
 # made by who sent a response: on an anonymous one, the actor is that person
 RESPONDENT_ACTIONS = ("submission.edited", "workflow.task_resubmitted")
 # made by whoever had the task, whose name can say who the sender is (_somebody_elses)
-TASK_ACTIONS = ("workflow.task_claimed", "workflow.task_decided")
+TASK_ACTIONS = (
+    "workflow.task_claimed", "workflow.task_decided", "workflow.deadline_paused", "workflow.deadline_resumed",
+)
+# of these, the ones also made on a form task, by who can be its answerer (access.answerer_rows)
+FORM_TASK_ACTIONS = ("workflow.task_claimed", "workflow.deadline_paused", "workflow.deadline_resumed")
+# from one person to another: the data names both
+MOVED_ACTIONS = ("workflow.task_reassigned", "workflow.task_delegated", "workflow.task_undelegated")
 # somebody filled in a form for a run: its time finds that response, and so who
 ANSWERED = "workflow.task_answered"
+# left out of the log for an anonymous response: besides ANSWERED, that a task
+# went to a delegate or came back. Next to the delegation's own entry it would
+# say whose task it was, and by that who the sender is
+UNTOLD = (ANSWERED, "workflow.task_delegated", "workflow.task_undelegated")
 
 
 def encode_cursor(row: AE) -> str:
@@ -43,29 +53,18 @@ def _escaped(prefix: str) -> str:
 
 
 def _somebody_elses() -> Any:
-    """Not a task whose name says who sent the response: the workflow gave it
-    to the sender, or to somebody it found by them (their manager, the head of
-    their unit), as in workflow_tasks.service._names_sender. After retention
-    nobody can tell, so then it is taken for one."""
+    """Not a task whose name says who sent an anonymous response: its
+    workflow never knew who that was, and didn't give it to them as the sender
+    (workflow_tasks.service._names_sender, in SQL). After retention nobody can
+    tell, so then it is taken for one."""
     trace = WorkflowTask.trace
     rule, moved = trace["kind"].as_string(), trace["reassigned"].as_string().is_not(None)
-    # who moved it last: nobody, when a deadline did ("escalated" says so too, since M3)
-    moved_by = func.jsonb_extract_path_text(trace, "reassigned", "-1", "by")
     unknown = (
         select(WorkflowInstance.id)
         .where(WorkflowInstance.id == WorkflowTask.instance_id, WorkflowInstance.requester_id.is_(None))
         .exists()
     )
-    return and_(
-        WorkflowTask.kind != "revision", rule.is_not(None), or_(rule != "requester", moved),
-        or_(
-            unknown,  # the workflow didn't know the sender, so nobody was found by them
-            and_(
-                trace["escalated"].as_string().is_(None), or_(not_(moved), moved_by.is_not(None)),
-                or_(trace["of"].as_string().is_distinct_from("requester"), moved),
-            ),
-        ),
-    )
+    return and_(WorkflowTask.kind != "revision", rule.is_not(None), or_(rule != "requester", moved), unknown)
 
 
 def tasks_of_others(db: Session, ids: Iterable[int], *, organisation_id: Optional[int]) -> set[int]:
@@ -149,7 +148,7 @@ def _sender_may_be_named() -> Any:
             AE.action.not_in((*RESPONDENT_ACTIONS, *TASK_ACTIONS)), _is_named(),
             and_(AE.action.in_(TASK_ACTIONS), task.where(_somebody_elses()).exists()),
         ),
-        or_(AE.action != "workflow.task_claimed", ~task.where(WorkflowTask.kind == "form").exists()),
+        or_(AE.action.not_in(FORM_TASK_ACTIONS), ~task.where(WorkflowTask.kind == "form").exists()),
     )
 
 
@@ -203,7 +202,7 @@ def list_events(
         stmt = stmt.where(AE.correlation_id == correlation_id)
     if kept is not None:
         stmt = stmt.where(or_(_response().is_(None), _response().not_in(kept)))
-    stmt = stmt.where(or_(AE.action != ANSWERED, _response().is_(None), _is_named()))
+    stmt = stmt.where(or_(AE.action.not_in(UNTOLD), _response().is_(None), _is_named()))
     if actor_id is not None or correlation_id is not None:
         # both would find what the entry itself doesn't say
         stmt = stmt.where(_sender_may_be_named())

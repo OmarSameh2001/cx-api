@@ -127,9 +127,14 @@ def _whose(step: Step, tasks: list[WorkflowTask]) -> list[Group]:
 # `tasks` are open ones of the same round, so with the same deadline
 
 
+def _due(task: WorkflowTask) -> Optional[datetime]:
+    """When it is due; None while its clock stands still, as that will move."""
+    return task.due_at if task.paused_at is None else None
+
+
 def _new_task(task: WorkflowTask) -> str:
     kind = task.kind if task.kind in ("approval", "form") else "task"
-    return f"workflow.{kind}_due" if task.due_at is not None else f"workflow.{kind}"
+    return f"workflow.{kind}_due" if _due(task) is not None else f"workflow.{kind}"
 
 
 def asked(step: Step, tasks: list[WorkflowTask]) -> None:
@@ -137,9 +142,9 @@ def asked(step: Step, tasks: list[WorkflowTask]) -> None:
 
 
 def handed_over(step: Step, task: WorkflowTask) -> None:
-    """An admin gave it to someone else: only they are told, as the
+    """An admin gave it to someone else, or it came back from a delegate: only they are told, as the
     organisation's channel heard of the step when it began."""
-    _tell(step, _new_task(task), _whose(step, [task]), due_at=task.due_at, only_direct=True)
+    _tell(step, _new_task(task), _whose(step, [task]), due_at=_due(task), only_direct=True)
 
 
 def returned(step: Step, task: WorkflowTask) -> None:

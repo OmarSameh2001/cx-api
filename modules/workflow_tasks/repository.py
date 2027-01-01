@@ -2,11 +2,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Literal, Optional
 
-from sqlalchemy import Row, and_, func, or_, select, update
+from sqlalchemy import Row, String, and_, case, cast, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from config import FormsEnv
 from modules.auth.dto import EmployeePrincipal
+from modules.delegations import repository as delegations_repository
+from modules.delegations.model import TaskDelegation
 from modules.forms.model import Form
 from modules.submissions.model import Submission
 from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
@@ -15,6 +17,9 @@ from modules.workflows.repository import subscribed
 from .model import WorkflowTask
 
 UNFINISHED = ("pending", "open")
+# in the trace of a task a delegate did, once whoever it was for is deleted:
+# the foreign keys then forget that it was done for somebody
+DELEGATION_GONE = "delegation_gone"
 
 
 # --- for the engine --------------------------------------------------------------
@@ -54,7 +59,7 @@ def cancel_unfinished(db: Session, instance_id: int, organisation_id: int) -> No
 
 def _timer_due(now: datetime) -> tuple[Any, ...]:
     return (
-        WorkflowTask.status == "open", WorkflowTask.timer_at <= now,
+        WorkflowTask.status == "open", WorkflowTask.timer_at <= now, WorkflowTask.paused_at.is_(None),
         WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
         subscribed(WorkflowTask.organisation_id, now),
     )
@@ -112,6 +117,38 @@ def postpone_timers(db: Session, instance_id: int, organisation_id: int, *, now:
     )
 
 
+def delegations_over(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
+    """The instances with an open task that somebody still has by a delegation
+    that is over or gone, as (instance id, organisation id), the organisations
+    taking turns. Each one's in no order, a new one every time, so those that
+    always fail can't keep the others from theirs. Also of one whose
+    subscription ended: this takes access away. Over every organisation: the caller passes a system session."""
+    over = (
+        select(
+            WorkflowTask.instance_id, WorkflowTask.organisation_id,
+            func.row_number().over(
+                partition_by=WorkflowTask.organisation_id, order_by=func.random(),
+            ).label("turn"),
+        )
+        .join(WorkflowInstance, WorkflowInstance.id == WorkflowTask.instance_id)
+        .outerjoin(TaskDelegation, TaskDelegation.id == WorkflowTask.delegation_id)
+        .where(
+            WorkflowTask.status == "open", WorkflowTask.delegated_from_id.is_not(None),
+            or_(TaskDelegation.id.is_(None), delegations_repository.is_over(now)),
+            WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
+        )
+        .group_by(WorkflowTask.instance_id, WorkflowTask.organisation_id)
+        .subquery("over_now")
+    )
+    stmt = (
+        select(over.c.instance_id, over.c.organisation_id)
+        .where(over.c.turn <= limit)
+        .order_by(over.c.turn, func.random())
+        .limit(limit)
+    )
+    return [(row.instance_id, row.organisation_id) for row in db.execute(stmt)]
+
+
 def open_form_tasks(db: Session, answer_submission_id: int, organisation_id: int) -> list[WorkflowTask]:
     """The open tasks that this response answers: one at most (service.answer)."""
     stmt = select(WorkflowTask).where(
@@ -121,7 +158,38 @@ def open_form_tasks(db: Session, answer_submission_id: int, organisation_id: int
     return list(db.scalars(stmt))
 
 
-def is_answering(db: Session, form_id: int, employee_id: int, organisation_id: int) -> bool:
+def is_forgotten(task: WorkflowTask) -> bool:
+    """Retention has taken out why it was whose, whatever was noted after."""
+    return not (task.trace or {}).keys() - {DELEGATION_GONE}
+
+
+def leave_delegates(db: Session, employee_id: int, organisation_id: int) -> None:
+    """Before this employee is deleted: the tasks that delegates have for them
+    give no more access. Open ones become nobody's, until an admin gives them
+    to someone; the trace of those that were done says it, as the foreign keys
+    leave nothing else that would."""
+    theirs = (WorkflowTask.organisation_id == organisation_id, WorkflowTask.delegated_from_id == employee_id)
+    for status, values in (
+        ("open", {"assignee_id": None, "claimed_at": None, "answer_submission_id": None}),
+        # in the database, so that what retention took out meanwhile stays out
+        ("done", {"trace": func.jsonb_set(WorkflowTask.trace, "{%s}" % DELEGATION_GONE, "true")}),
+    ):
+        db.execute(
+            update(WorkflowTask).where(*theirs, WorkflowTask.status == status).values(**values)
+            .execution_options(synchronize_session=False)
+        )
+
+
+def _is_over(now: datetime) -> Any:
+    """It is with somebody by a delegation that is over or gone: nobody's until
+    the job gives it back (service._is_over, in SQL)."""
+    held = select(TaskDelegation.id).where(
+        TaskDelegation.id == WorkflowTask.delegation_id, ~delegations_repository.is_over(now)
+    )
+    return and_(WorkflowTask.delegated_from_id.is_not(None), ~held.exists())
+
+
+def is_answering(db: Session, form_id: int, employee_id: int, organisation_id: int, now: datetime) -> bool:
     """A workflow asks this employee to fill in this form, and they have begun
     and not sent it yet."""
     stmt = (
@@ -130,7 +198,7 @@ def is_answering(db: Session, form_id: int, employee_id: int, organisation_id: i
         .join(Submission, Submission.id == WorkflowTask.answer_submission_id)
         .where(
             WorkflowTask.organisation_id == organisation_id, WorkflowTask.kind == "form",
-            WorkflowTask.status == "open", WorkflowTask.assignee_id == employee_id,
+            WorkflowTask.status == "open", WorkflowTask.assignee_id == employee_id, ~_is_over(now),
             WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
             Submission.form_id == form_id, Submission.user_id == employee_id, Submission.status == "in_progress",
         )
@@ -310,10 +378,10 @@ def submission_tasks(
     return [(task, instance) for task, instance in db.execute(stmt).all()]
 
 
-def _open_for(employee: EmployeePrincipal) -> Any:
+def _open_for(employee: EmployeePrincipal, now: datetime) -> Any:
     """Waiting for this person: theirs, or untaken and for their role in
     their unit, but then never the approval of a response they sent."""
-    mine = WorkflowTask.assignee_id == employee.id
+    mine = and_(WorkflowTask.assignee_id == employee.id, ~_is_over(now))
     if employee.role_id is not None and employee.unit_id is not None:
         mine = or_(mine, and_(
             WorkflowTask.assignee_id.is_(None), WorkflowTask.role_id == employee.role_id,
@@ -323,9 +391,24 @@ def _open_for(employee: EmployeePrincipal) -> Any:
     return and_(WorkflowTask.status == "open", mine)
 
 
+def _told_decided_at(employee: EmployeePrincipal) -> Any:
+    """When it was decided, as a list tells it (service._told): only the day
+    where the workflow knew who sent an anonymous response and the task isn't
+    the caller's, or its neighbours would tell the time. Within a day these go
+    by id, which is told anyway and says when they were made, not decided."""
+    flag = func.coalesce(func.lower(cast(Form.settings["anonymous"].as_string(), String)), "false")
+    anonymous = or_(Form.id.is_(None), and_(Form.type == "questionnaire", flag.in_(("true", "1"))))
+    of_others = and_(WorkflowTask.assignee_id.is_distinct_from(employee.id), or_(
+        WorkflowTask.assignee_id.is_not(None), WorkflowTask.role_id.is_(None),
+        WorkflowTask.role_id.is_distinct_from(employee.role_id), WorkflowTask.unit_id.is_distinct_from(employee.unit_id),
+    ))
+    by_day = and_(WorkflowInstance.requester_id.is_not(None), anonymous, of_others)
+    return case((by_day, func.date_trunc("day", WorkflowTask.decided_at)), else_=WorkflowTask.decided_at)
+
+
 def list_tasks(
     db: Session, employee: EmployeePrincipal, *, everyone: bool, done: bool, limit: int, offset: int,
-    kept: Optional[Any] = None,
+    now: datetime, kept: Optional[Any] = None,
 ) -> tuple[list[Row], int]:
     """A page of tasks and how many there are, each as (WorkflowTask,
     WorkflowInstance, workflow_name, form_name, type, settings): the form's
@@ -343,9 +426,9 @@ def list_tasks(
         where.append(WorkflowTask.status == "done")
         if not everyone:
             where.append(WorkflowTask.decided_by == employee.id)
-        order = (WorkflowTask.decided_at.desc(), WorkflowTask.id.desc())
+        order = ((_told_decided_at(employee) if everyone else WorkflowTask.decided_at).desc(), WorkflowTask.id.desc())
     else:
-        where.append(WorkflowTask.status == "open" if everyone else _open_for(employee))
+        where.append(WorkflowTask.status == "open" if everyone else _open_for(employee, now))
         order = (WorkflowTask.opened_at, WorkflowTask.id)
     stmt = (
         select(
@@ -366,6 +449,26 @@ def list_tasks(
     )
     rows = db.execute(stmt.order_by(*order).limit(limit).offset(offset)).all()
     return list(rows), db.scalar(count) or 0
+
+
+def workflows_that_asked(db: Session, employee_id: int, organisation_id: int) -> dict[int, str]:
+    """The names of the workflows that gave this employee a task which they saw
+    and have, or decided. Not by one they are kept from, as it is about them
+    (as in list_tasks)."""
+    stmt = (
+        select(Workflow.id, Workflow.name)
+        .join(WorkflowInstance, WorkflowInstance.workflow_id == Workflow.id)
+        .join(WorkflowTask, WorkflowTask.instance_id == WorkflowInstance.id)
+        .outerjoin(Submission, Submission.id == WorkflowInstance.submission_id)
+        .where(
+            Workflow.organisation_id == organisation_id, WorkflowTask.organisation_id == organisation_id,
+            WorkflowTask.opened_at.is_not(None),
+            or_(WorkflowTask.assignee_id == employee_id, WorkflowTask.decided_by == employee_id),
+            or_(Submission.subject_employee_id.is_distinct_from(employee_id), _is_senders()),
+        )
+        .distinct()
+    )
+    return {row.id: row.name for row in db.execute(stmt).all()}
 
 
 def workflow_name(db: Session, workflow_id: int, organisation_id: int) -> str:

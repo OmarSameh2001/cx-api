@@ -374,7 +374,7 @@ def test_who_was_found_by_the_sender_is_not_named_once_it_is_anonymous(desk, rul
     assert mine["assignee"]["id"] == mine["decided_by"]["id"] == who
 
 
-def test_nor_the_head_a_deadline_gave_it_to_until_an_admin_chooses(desk):  # noqa: F811
+def test_nor_the_head_a_deadline_gave_it_to_nor_whom_an_admin_chooses(desk):  # noqa: F811
     [task] = start(desk, asks(approval(someone(4), deadline=within(escalation=HEAD))))
     desk.later(hours=9)
     tick(desk)
@@ -383,8 +383,9 @@ def test_nor_the_head_a_deadline_gave_it_to_until_an_admin_chooses(desk):  # noq
     assert names_in(views(desk, task)) == set()
     assert reassign(desk, task.id, 6).status_code == 200
     one, listed, past = views(desk, task)
-    assert names_in((one, listed, past)) == {6} and one["why"]["reassigned"][0]["from_employee"] is None
-    assert "P3" not in str((one, listed, past))
+    assert names_in((one, listed, past)) == set() and one["why"]["reassigned"] == []
+    assert "P3" not in str((one, listed, past)) and "P6" not in str((one, listed, past))
+    assert call(desk, 6, "GET", f"/{task.id}").json()["assignee"]["id"] == 6  # who has it knows
 
 
 def test_reassigning_does_not_say_who_has_a_hidden_one(office):  # noqa: F811
@@ -392,7 +393,9 @@ def test_reassigning_does_not_say_who_has_a_hidden_one(office):  # noqa: F811
     make_anonymous(office)
     # to who has it (3) or to anyone else: the same answer
     for target in (3, 4):
-        assert reassign(office, task.id, target).json()["assignee"]["id"] == target
+        answer = reassign(office, task.id, target)
+        assert answer.status_code == 200 and answer.json()["assignee"] is None and "P3" not in answer.text
+        assert tasks(office)[0].assignee_id == target
 
 
 @pytest.mark.parametrize("mode, status", [("any", 200), ("all", 409)])

@@ -95,6 +95,25 @@ def resubmit(
     return controller.resubmit(db, task_id, payload, employee, i18n.request_locale(request))
 
 
+@router.post("/{task_id}/pause", response_model=TaskRead)
+def pause(
+    task_id: TaskId, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Stops the clock of the step's deadline, for whoever has the task, or has
+    workflows:read and workflows:publish (checked in the service). Paused already, nothing changes."""
+    return controller.pause(db, task_id, employee, i18n.request_locale(request))
+
+
+@router.post("/{task_id}/resume", response_model=TaskRead)
+def resume(
+    task_id: TaskId, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Lets the clock go on: the deadline moves by the time that passed on it."""
+    return controller.resume(db, task_id, employee, i18n.request_locale(request))
+
+
 @router.post("/{task_id}/reassign", response_model=TaskRead)
 @require_permission("workflows:publish")
 def reassign(

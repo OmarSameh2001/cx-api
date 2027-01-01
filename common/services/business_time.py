@@ -46,13 +46,18 @@ def add_business_minutes(calendar: Calendar, start: datetime, minutes: int) -> d
     """The moment (UTC) `minutes` of working time after `start`. A start outside
     working hours counts from the next opening; time that runs out exactly at
     closing ends at that closing. ValueError when it can't be reached."""
+    return add_working_time(calendar, start, timedelta(minutes=minutes))
+
+
+def add_working_time(calendar: Calendar, start: datetime, amount: timedelta) -> datetime:
+    """add_business_minutes for any length of working time."""
     if start.tzinfo is None:
         raise ValueError("start must be timezone-aware")
-    if minutes < 0:
+    if amount < timedelta(0):
         raise ValueError("working time can't be negative")
     zone = ZoneInfo(calendar.timezone)
     try:
-        remaining = timedelta(minutes=minutes)
+        remaining = amount
         start = start.astimezone(timezone.utc)
         day = start.astimezone(zone).date()
         for _ in range(MAX_WALK_DAYS):
@@ -68,6 +73,24 @@ def add_business_minutes(calendar: Calendar, start: datetime, minutes: int) -> d
     except OverflowError as exc:
         raise ValueError("the working time runs past the last date there is") from exc
     raise ValueError(f"the calendar doesn't hold that much working time within {MAX_WALK_DAYS} days")
+
+
+def working_time_between(calendar: Calendar, start: datetime, end: datetime) -> timedelta:
+    """The working time that passes from `start` to `end`; none when `end` is
+    earlier."""
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("start and end must be timezone-aware")
+    zone = ZoneInfo(calendar.timezone)
+    start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    day, last = start.astimezone(zone).date(), end.astimezone(zone).date()
+    passed = timedelta(0)
+    while day <= last:
+        if is_working_day(calendar, day):
+            opening = datetime.combine(day, calendar.work_start, zone).astimezone(timezone.utc)
+            closing = datetime.combine(day, calendar.work_end, zone).astimezone(timezone.utc)
+            passed += max(min(end, closing) - max(start, opening), timedelta(0))
+        day += timedelta(days=1)
+    return passed
 
 
 def add_business_time(calendar: Calendar, start: datetime, amount: int, unit: str) -> datetime:

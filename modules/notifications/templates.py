@@ -224,6 +224,32 @@ TEMPLATES: dict[str, dict[str, Text]] = {
             "توقفت إحدى مرات تشغيل سير العمل عند الخطوة \"{step}\" وتحتاج إلى من يراجعها. {run_error}.",
         ),
     },
+    # a delegation (E4.2): to who gets the tasks, and to whose they are when an
+    # admin set it. The times are in the organisation's timezone
+    "delegation.received": {
+        "en": Text(
+            "You have the tasks of {employee}",
+            "New workflow tasks of {employee} come to you from {from} until {until}. Some can stay with them. "
+            "Those you haven't finished by then go back.",
+        ),
+        "ar": Text(
+            "أُسندت إليك مهام {employee}",
+            "ستصلك مهام سير العمل الجديدة الخاصة بـ {employee} من {from} حتى {until}، وقد يبقى بعضها لديه. "
+            "وما لم يُنجز منها حتى ذلك الوقت يعود إلى صاحبه.",
+        ),
+    },
+    "delegation.set_for_you": {
+        "en": Text(
+            "{delegate} gets your tasks",
+            "An admin arranged that {delegate} gets your new workflow tasks from {from} until {until}. "
+            "You can end this earlier.",
+        ),
+        "ar": Text(
+            "ستصل مهامك إلى {delegate}",
+            "رتّب أحد المسؤولين أن تصل مهام سير العمل الجديدة الخاصة بك إلى {delegate} من {from} حتى {until}. "
+            "يمكنك إنهاء ذلك قبل موعده.",
+        ),
+    },
     "workflow.reminder": {
         "en": Text("Reminder: {step}", "A response to {form} is still waiting for this step. It is due by {due}."),
         "ar": Text("تذكير: {step}", "ما زال هناك رد على {form} بانتظار هذه الخطوة. آخر موعد: {due}."),

@@ -175,12 +175,35 @@ def test_a_returned_response_names_only_its_sender_to_themselves(office):  # noq
     assert call(office, SENDER, "GET", f"/{task.id}").json()["assignee"]["id"] == SENDER
 
 
-def test_a_name_that_doesn_t_mean_the_sender_stays(office):  # noqa: F811
-    """Emptied, it would say that this person is the sender, to anyone who
-    knows whom the step asks or whom they gave it to."""
-    [chosen] = start(office, errand(someone(SENDER)))
+@pytest.mark.parametrize("who", [SENDER, 3])
+def test_nobody_is_named_however_the_workflow_found_them(office, who):  # noqa: F811
+    """Only some emptied would say who is the sender, and a name that stays
+    that a delegation wasn't followed, as the delegate sent it (E4.2)."""
+    [chosen] = start(office, errand(someone(who)))
     make_anonymous(office)
-    assert names_in(views(office, chosen)) == {SENDER}
+    assert names_in(views(office, chosen)) == set() and all(v["assignee_hidden"] for v in views(office, chosen))
+    own = call(office, who, "GET", f"/{chosen.id}").json()
+    assert own["assignee"]["id"] == who and not own["assignee_hidden"]
+
+
+def test_others_read_only_the_day_it_was_decided(office):  # noqa: F811
+    """The time could be matched with what somebody did then, as in the log."""
+    [task] = start(office, errand(someone(3)))
+    office.later(minutes=5)
+    decide(office, 3, task.id, "done")
+    make_anonymous(office)
+    assert {v["decided_at"][11:19] for v in views(office, task)} == {"00:00:00"}
+    assert call(office, 3, "GET", f"/{task.id}").json()["decided_at"][11:19] != "00:00:00"
+
+
+def test_one_that_was_always_anonymous_keeps_its_names(office):  # noqa: F811
+    """Its workflow never knew who sent it, so no name can tell."""
+    office.submission.user_id = office.submission.employee = None
+    office.submission.respondent_key = "k"
+    make_anonymous(office)
+    [task] = start(office, errand(someone(3)))
+    assert office.instance.requester_id is None and names_in(views(office, task)) == {3}
+    assert not any(v["assignee_hidden"] for v in views(office, task))
 
 
 @pytest.mark.parametrize("rule", [THEIRS, someone(3)])
@@ -191,8 +214,8 @@ def test_giving_a_task_to_a_suspect_tells_nothing(office, rule):  # noqa: F811
         body = answer.json()
         one, listed, entry = views(office, task)
         seen = [answer.status_code, body["can_reassign"], *(
-            [v["assignee"]["id"] == suspect for v in (body, one, listed, entry)]
-        ), [(m["from_employee"] and m["from_employee"]["id"], m["to_employee"]["id"] == suspect) for m in one["why"]["reassigned"]]]
+            [v["assignee"] for v in (body, one, listed, entry)]
+        ), one["why"]["reassigned"]]
         return seen
 
     [task] = start(office, errand(rule))
@@ -204,7 +227,7 @@ def test_giving_a_task_to_a_suspect_tells_nothing(office, rule):  # noqa: F811
         with office.engine.begin() as connection:
             connection.exec_driver_sql("UPDATE workflow_tasks SET assignee_id = ?, trace = ?", tuple(before))
         answers.append(try_out(suspect))
-    assert answers[0] == answers[1] and answers[0][0] == 200
+    assert answers[0] == answers[1] == [200, True, None, None, None, None, []]
 
 
 def test_already_asked_doesn_t_tell_whose_the_other_task_is(office):  # noqa: F811
@@ -216,8 +239,8 @@ def test_already_asked_doesn_t_tell_whose_the_other_task_is(office):  # noqa: F8
     refused(reassign(office, other.id, SENDER), 422, "already_asked")
     make_anonymous(office)
     assert reassign(office, other.id, SENDER).status_code == 200
-    # somebody everyone can see is asked is still refused
-    refused(reassign(office, theirs.id, SENDER), 422, "already_asked")
+    # nor does it once an admin has chosen them: they have both now
+    assert reassign(office, theirs.id, SENDER).status_code == 200
 
 
 # --- the audit log ------------------------------------------------------------------
@@ -306,12 +329,25 @@ def test_what_the_sender_did_in_their_own_task_is_not_theirs_in_the_log(desk):
     assert events(desk, f"?actor_id={SENDER}") == events(desk, f"?correlation_id={request}") == []
 
 
-def test_what_others_did_keeps_its_actor(desk):
-    """Also a sender who did it as the person somebody chose: see
-    test_a_name_that_doesn_t_mean_the_sender_stays."""
-    [task] = start(desk, errand(THEIRS))
+@pytest.mark.parametrize("rule", [THEIRS, someone(3)])
+def test_what_others_did_loses_its_actor_too(desk, rule):
+    """As their name on the task: test_nobody_is_named_however_the_workflow_found_them."""
+    [task] = start(desk, errand(rule))
     make_anonymous(desk)
     assert reassign(desk, task.id, 3).status_code == 200 and decide(desk, 3, task.id, "done").status_code == 200
+    assert events(desk, "?actor_id=3") == []
+    for items in (events(desk), history(desk)):
+        [done] = [e for e in items if e["action"] == "workflow.task_decided"]
+        assert (done["actor_id"], done["ip"], done["correlation_id"]) == (None, None, None)
+
+
+def test_on_one_that_was_always_anonymous_others_keep_their_actor(desk):
+    desk.submission.user_id = desk.submission.employee = None
+    desk.submission.respondent_key = "k"
+    make_anonymous(desk)
+    sql(desk, "UPDATE submissions SET user_id = NULL, respondent_key = 'k' WHERE id = 500")
+    [task] = start(desk, errand(someone(3)))
+    assert decide(desk, 3, task.id, "done").status_code == 200
     [found] = [e for e in events(desk, "?actor_id=3")]
     assert (found["action"], found["actor_id"]) == ("workflow.task_decided", 3)
     # after retention nobody can tell whose it was
@@ -329,7 +365,7 @@ def test_a_page_asks_once_about_its_tasks(desk, monkeypatch):
     monkeypatch.setattr(audit_repo, "tasks_of_others",
                         lambda db, ids, **kw: asked.append((set(ids), kw)) or real(db, ids, **kw))
     actors = {e["actor_id"] for e in events(desk) if e["action"] == "workflow.task_decided"}
-    assert actors == {3, 4} and asked == [({first.id, second.id}, {"organisation_id": ORG})]
+    assert actors == {None} and asked == [({first.id, second.id}, {"organisation_id": ORG})]
 
 
 def test_a_page_asks_once_about_its_responses(desk, monkeypatch):
@@ -425,9 +461,10 @@ def test_the_filter_on_postgres_and_only_with_a_filter():
     plain, filtered = (" ".join(s.split()) for s in sent)
     # without a filter only who answered a form step is left out (E4.1)
     assert plain.count("EXISTS") == 1 and "submission.edited" not in plain
-    assert "audit_events.action != 'workflow.task_answered' OR CASE" in plain
+    assert "(audit_events.action NOT IN ('workflow.task_answered', 'workflow.task_delegated', " \
+           "'workflow.task_undelegated')) OR CASE" in plain
     assert "NOT IN ('submission.edited', 'workflow.task_resubmitted', 'workflow.task_claimed', " \
-           "'workflow.task_decided')) OR (EXISTS" in filtered
+           "'workflow.task_decided', 'workflow.deadline_paused', 'workflow.deadline_resumed')) OR (EXISTS" in filtered
     assert "workflow_tasks.organisation_id = audit_events.organisation_id" in filtered
     audit_repo.tasks_of_others(Asked(), {5}, organisation_id=ORG)
     assert "workflow_tasks.organisation_id = 10" in sent[-1]

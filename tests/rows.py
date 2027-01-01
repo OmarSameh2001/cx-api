@@ -23,6 +23,11 @@ def jsonb_extract_path_text(document, *path):
     return value if value is None or isinstance(value, str) else json.dumps(value)
 
 
+def jsonb_set(document, path, value):
+    """Postgres's own too, for a key at the top: "{name}"."""
+    return json.dumps({**json.loads(document), path.strip("{}"): json.loads(value)})
+
+
 class Rows:
     def __init__(self, engine):
         self.engine = engine

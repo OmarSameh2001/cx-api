@@ -17,5 +17,8 @@
   "not_a_form": "This task has no form to fill in",
   "already_answered": "This form was already sent",
   "answer_other_first": "You have this form open for another task. Send that one first",
-  "form_anonymous": "This form, or the one the task is about, is anonymous now, so it can't be filled in for a task"
+  "form_anonymous": "This form, or the one the task is about, is anonymous now, so it can't be filled in for a task",
+  "no_deadline": "This task has no deadline",
+  "deadline_passed": "The deadline of this task has passed, so it can't be paused",
+  "deadline_unreachable": "The business calendar has too little working time left for this deadline"
 }

@@ -156,6 +156,14 @@ def names_in_organisation(db: Session, ids: Iterable[int], organisation_id: int)
     return {row.id: row.name for row in db.execute(stmt).all()}
 
 
+def published_names(db: Session, organisation_id: int) -> dict[int, str]:
+    """The names of the workflows that run or have run."""
+    stmt = select(Workflow.id, Workflow.name).where(
+        Workflow.organisation_id == organisation_id, Workflow.status != "draft"
+    )
+    return {row.id: row.name for row in db.execute(stmt).all()}
+
+
 # --- instances -------------------------------------------------------------------
 
 

@@ -267,7 +267,8 @@ def staff(rows):  # noqa: F811
              dict(id=8, organisation_id=10, type="questionnaire", settings={"anonymous": True}))
     rows.add(Submission, dict(id=500, form_id=7), dict(id=501, form_id=8))
     rows.add(WorkflowInstance, dict(id=1, organisation_id=10, submission_id=500, requester_id=2),
-             dict(id=2, organisation_id=10, submission_id=501, requester_id=2))
+             dict(id=2, organisation_id=10, submission_id=501, requester_id=2),
+             dict(id=9, organisation_id=10, submission_id=501, requester_id=None))  # always was anonymous
     return rows
 
 
@@ -302,7 +303,10 @@ def test_the_number_does_not_tell_who_sent_an_anonymous_response(staff, task, em
     staff.add(WorkflowTask, _task(1, assignee_id=employee_id, instance_id=2, **task))
     assert _count(staff, employee_id) == 0
     staff.add(WorkflowTask, _task(2, assignee_id=employee_id, instance_id=1, **task))
-    staff.add(WorkflowTask, _task(3, assignee_id=employee_id, instance_id=2))  # asked by name
+    # asked by name: the number would say what the task doesn't (E4.2)
+    staff.add(WorkflowTask, _task(3, assignee_id=employee_id, instance_id=2))
+    assert _count(staff, employee_id) == 1
+    staff.add(WorkflowTask, _task(4, assignee_id=employee_id, instance_id=9))  # nobody knew who sent this one
     assert _count(staff, employee_id) == 2
 
 
@@ -328,18 +332,21 @@ def test_nor_does_the_number_say_that_a_colleague_sent_an_anonymous_one(staff, r
     staff.add(WorkflowInstance, dict(id=3, organisation_id=10, submission_id=502, requester_id=requester))
     staff.add(WorkflowTask, _task(1, instance_id=3, role_id=5, unit_id=40, trace={"kind": "role", "unit_id": 40}))
     assert _count(staff, 3) == 0
-    # that it is about 4 says nothing of who sent it
+    # that it is about 4 says nothing of who sent it, but whose tasks a known
+    # sender's response has isn't told at all (E4.2)
     with staff.engine.begin() as connection:
         connection.exec_driver_sql("UPDATE submissions SET subject_employee_id = 4 WHERE id = 502")
-    assert _count(staff, 3) == 1
+    assert _count(staff, 3) == (0 if requester else 1)
 
 
-def test_an_escalation_from_before_it_was_noted_is_not_counted_on_an_anonymous_response(staff):
+def test_an_escalation_is_not_counted_on_an_anonymous_response(staff):
     moved = {"kind": "employee", "reassigned": [{"from": 6, "to": 3, "by": None}]}
     staff.add(WorkflowTask, _task(1, assignee_id=3, instance_id=2, trace=moved), _task(2, assignee_id=3, trace=moved))
     assert _count(staff, 3) == 1
     staff.add(WorkflowTask, _task(3, assignee_id=3, instance_id=2, trace={
         **moved, "reassigned": [*moved["reassigned"], {"from": 3, "to": 3, "by": 9}]}))
+    assert _count(staff, 3) == 1
+    staff.add(WorkflowTask, _task(4, assignee_id=3, instance_id=9, trace=moved))
     assert _count(staff, 3) == 2
 
 
@@ -353,7 +360,7 @@ def test_the_count_as_postgres_reads_it():
     # every part looks at the task being counted, not at all of them
     assert sql.count("FROM workflow_tasks") == 1 and "FROM workflow_tasks," not in sql
     assert "submissions.subject_employee_id = employees.id" in sql
-    assert "jsonb_extract_path_text(workflow_tasks.trace, 'reassigned', '-1', 'by') IS NOT NULL" in sql
+    assert "workflow_instances.requester_id IS NULL" in sql
 
 
 def test_only_who_may_edit_the_account_is_told(client, monkeypatch):

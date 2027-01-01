@@ -24,6 +24,9 @@ from its first step: an approval given for the old answers doesn't stand.
 A form step is a task whose work is a response to another form. It is done once
 that is sent (handlers.py), and its rules read the answers from there.
 
+Who is away can have named somebody to do their tasks (E4.2): one that opens
+then goes to them instead (_delegate).
+
 A deadline (E3.6) counts from when a task opens, so in "sequential" each turn
 has its own. A returned response has none.
 """
@@ -34,6 +37,7 @@ from typing import Any, Optional, Sequence
 from sqlalchemy.orm import Session
 
 from common.services.business_time import add_business_minutes, business_minutes
+from modules.delegations import repository as delegations_repository
 from modules.employees import repository as employees_repository
 from modules.forms import behaviour
 from modules.forms import repository as forms_repository
@@ -43,7 +47,7 @@ from modules.workflow_tasks.model import WorkflowTask
 
 from . import context, messages, people
 from .document import Deadline
-from .steps import Go, Restart, Result, Step, StepFailed, Wait
+from .steps import Go, Restart, Result, Step, StepFailed, Wait, record
 
 # more than this is a mistake in the rule, not an approval
 MAX_ASKED = 100
@@ -152,24 +156,74 @@ def _open(step: Step, kind: str, seats: list[dict], *, one_at_a_time: bool = Fal
     return tasks
 
 
+def has_seat(task: WorkflowTask, employee_id: int) -> bool:
+    """This person is asked by it, themselves or through a delegate: nobody is
+    asked twice in a round, as each has one vote."""
+    return task.status != "cancelled" and employee_id in (task.assignee_id, task.delegated_from_id)
+
+
+def _delegate(step: Step, opening: list[WorkflowTask], tasks: list[WorkflowTask]) -> None:
+    """Gives each of these tasks, which open now, to whoever does its person's
+    tasks at the moment. One that can't go to them stays where it is, and nobody
+    is told why: it could be that the response is about the delegate. For that
+    nothing about an anonymous response goes to anybody: that it stayed would
+    say who sent it, as with an escalation (deadlines._head).
+
+    Not one that is its person's as the sender, nor one an admin gave them by
+    name, nor a role's, which others can take. A delegate's own delegate isn't
+    asked. `tasks`: the whole round."""
+    instance = step.instance
+    able = [
+        t for t in opening
+        if t.assignee_id is not None and not tasks_repository.is_senders(t)
+        and t.trace and not t.trace.get("reassigned")
+    ]
+    if not able or instance.submission_id is None or context.is_anonymous(step.submission):
+        return
+    found = delegations_repository.in_force(
+        step.db, {t.assignee_id for t in able}, instance.organisation_id, workflow_id=instance.workflow_id, now=_now(),
+    )
+    if not found:
+        return
+    for task in able:
+        delegation = found.get(task.assignee_id)
+        if delegation is None:
+            continue
+        to = delegation.delegate_id
+        if (
+            not _is_active(step, to) or to == step.data["subject"]["id"]
+            or (task.kind == "approval" and to == step.data["requester"]["id"])
+            or any(has_seat(t, to) for t in tasks)
+        ):
+            continue
+        task.delegated_from_id, task.delegation_id, task.assignee_id = task.assignee_id, delegation.id, to
+        record(
+            step.db, instance, "workflow.task_delegated", task_id=task.id, node=task.node_id,
+            from_employee=task.delegated_from_id, to_employee=to, delegation_id=delegation.id,
+        )
+
+
 def _ask(step: Step, kind: str, rules: list[Any], mode: str, *, excluded: Optional[int], code: str) -> Wait:
     seats, missing = _seats(step, rules, mode, excluded=excluded, code=code)
     tasks = _open(step, kind, seats, one_at_a_time=mode == "sequential")
-    _ask_now(step, [t for t in tasks if t.status == "open"])
+    opening = [t for t in tasks if t.status == "open"]
+    _delegate(step, opening, tasks)
+    _ask_now(step, opening)
     return Wait({"tasks": len(tasks), "mode": mode, **({"missing": missing} if missing else {})})
 
 
 def give(task: WorkflowTask, employee_id: int, *, by: Optional[int]) -> None:
-    """Makes it this person's alone, no longer anyone's with the role. Its
-    deadline stays. `by`: who gave it, None when its deadline did."""
+    """Makes it this person's alone, no longer anyone's with the role, nor done
+    for somebody else. Its deadline stays. `by`: who gave it, None when its deadline did."""
     trace = task.trace or {}
     move = {"from": task.assignee_id, "to": employee_id, "by": by, "at": _now().isoformat()}
     kept = {k: v for k, v in trace.items() if k != "escalated"}
-    # escalated: whose unit's head it is can say who sent it (_names_sender)
+    # escalated: to the head, by its deadline
     task.trace = {
         **kept, "reassigned": [*(trace.get("reassigned") or []), move], **({"escalated": True} if by is None else {}),
     }
     task.assignee_id, task.role_id, task.unit_id, task.claimed_at = employee_id, None, None, None
+    task.delegated_from_id = task.delegation_id = None
     task.answer_submission_id = None  # what somebody else began to write is theirs
 
 
@@ -232,6 +286,7 @@ def _next_in_line(step: Step, tasks: list[WorkflowTask]) -> Wait:
             "rule": turn.trace.get("rule") if turn is not None else None, "reason": reason,
         }]})
     turn.status, turn.opened_at = "open", _now()
+    _delegate(step, [turn], tasks)
     _ask_now(step, [turn])
     return Wait({"task_id": turn.id})
 

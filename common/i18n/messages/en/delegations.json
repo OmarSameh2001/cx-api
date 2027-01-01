@@ -1,0 +1,12 @@
+{
+  "not_found": "Delegation not found",
+  "admin_only": "Only an organisation admin can do this for someone else",
+  "not_yours_to_end": "Only the person whose tasks these are, or an admin, can end this",
+  "employee_invalid": "Choose an active employee of your organisation",
+  "delegate_invalid": "Choose another active employee whom you can find by name",
+  "ends_too_early": "The end must be in the future and after the start",
+  "starts_too_late": "It can start at most 366 days from now",
+  "too_long": "It can last at most 366 days",
+  "workflows_invalid": "Choose each workflow once, from those on offer",
+  "overlaps": "These tasks are already delegated for some of this time. End that first, or choose another time or other workflows"
+}

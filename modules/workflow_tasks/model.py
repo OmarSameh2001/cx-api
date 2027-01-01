@@ -6,9 +6,10 @@ from sqlalchemy import (
     UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
+from modules.delegations.model import TaskDelegation
 
 
 class WorkflowTask(Base):
@@ -39,8 +40,17 @@ class WorkflowTask(Base):
     assignee_id: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
     role_id: Mapped[Optional[int]] = mapped_column(ForeignKey("roles.id", ondelete="SET NULL"))
     unit_id: Mapped[Optional[int]] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"))
+    # while somebody else has it for them (E4.2): whose it is, and by which
+    # delegation. Kept once it is decided; cleared when it goes back or is given on
+    delegated_from_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("employees.id", ondelete="SET NULL", name="fk_workflow_tasks_delegated_from"),
+    )
+    delegation_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("task_delegations.id", ondelete="SET NULL", name="fk_workflow_tasks_delegation"),
+    )
     # why it is theirs (T3.5.5): {"rule", "kind", "path", ..., "route", "reassigned",
-    # "escalated" (while it is with the head its deadline gave it to)},
+    # "escalated" (while it is with the head its deadline gave it to),
+    # "delegation_gone" (repository.DELEGATION_GONE)},
     # ids and codes only
     trace: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
 
@@ -67,6 +77,13 @@ class WorkflowTask(Base):
     timer_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     reminded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     overdue_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # since when its clock stands still (E4.2): the job leaves it alone until
+    # somebody resumes it, which moves due_at and timer_at on
+    paused_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    # loaded with the task, so that a list asks no more: whether it still
+    # holds decides who has the task (service._is_over)
+    delegation: Mapped[Optional[TaskDelegation]] = relationship(viewonly=True, lazy="joined")
 
     __table_args__ = (
         # a step run twice can't ask twice
@@ -90,4 +107,10 @@ class WorkflowTask(Base):
         # the deadline job's queue
         Index("ix_workflow_tasks_timer", "timer_at", "id",
               postgresql_where=text("status = 'open' AND timer_at IS NOT NULL")),
+        # those that may have to go back (workflows/returns.py), and the two foreign keys
+        Index("ix_workflow_tasks_delegated_open", "delegation_id", "id",
+              postgresql_where=text("status = 'open' AND delegated_from_id IS NOT NULL")),
+        Index("ix_workflow_tasks_delegation", "delegation_id", postgresql_where=text("delegation_id IS NOT NULL")),
+        Index("ix_workflow_tasks_delegated_from", "delegated_from_id",
+              postgresql_where=text("delegated_from_id IS NOT NULL")),
     )

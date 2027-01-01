@@ -1,7 +1,8 @@
 """The deadline job (T3.6.4): reminders, and what happens when the time of a
 step is up.
 
-An open task's `timer_at` says when to look at it next: at its reminder, then
+While its clock is paused (E4.2) an open task is left alone. Otherwise its
+`timer_at` says when to look at it next: at its reminder, then
 at its deadline, then never. The job finds the instances with a timer that is
 due and handles each in one transaction: the tasks, the messages, the audit
 log and the event are saved together with the timer that is moved on, or none
@@ -53,7 +54,7 @@ def _why_not(step: Step, tasks: list[WorkflowTask], head: int) -> Optional[str]:
     if step.data["subject"]["id"] == head:
         # a task shows the answers: nobody is given those about themselves
         return "about_them"
-    if any(t.assignee_id == head and t.status != "cancelled" for t in tasks):
+    if any(approvals.has_seat(t, head) for t in tasks):
         return "already_asked"
     if step.data["requester"]["id"] == head:  # not known on an anonymous response, so nothing tells
         return "own_request"
@@ -71,7 +72,7 @@ def _head(step: Step, tasks: list[WorkflowTask]) -> tuple[Optional[int], Optiona
         # it was them, so here no head takes it over, whoever sent it
         return None, "anonymous_response"
     # retention takes out who has voted, so nobody can say whether a head did
-    if any(t.status == "done" and not t.trace for t in tasks):
+    if any(t.status == "done" and tasks_repository.is_forgotten(t) for t in tasks):
         return None, "votes_unknown"
     rule, organisation_id = step.node.config.deadline.escalation.to, step.instance.organisation_id
     first: Optional[str] = None
@@ -174,7 +175,10 @@ def _handle(db: Session, instance_id: int, organisation_id: int) -> str:
         tasks = tasks_repository.round_tasks(db, instance_id, organisation_id, instance.round)
     now = _now()
     # as it is now that nobody else can change it, whatever the queue said
-    due = [t for t in tasks if t.status == "open" and t.timer_at is not None and t.timer_at <= now]
+    due = [
+        t for t in tasks
+        if t.status == "open" and t.paused_at is None and t.timer_at is not None and t.timer_at <= now
+    ]
     if not due or _is_answered(db, due):
         db.rollback()
         return SKIPPED

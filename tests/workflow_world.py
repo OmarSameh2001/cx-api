@@ -24,6 +24,7 @@ import db as database
 from common.db_scope import SYSTEM, organisation_of
 from config import FormsEnv
 from modules.audit.model import AuditEvent
+from modules.delegations.model import TaskDelegation
 from modules.employees import repository as employees_repo
 from modules.employees.model import Employee
 from modules.events.model import OutboxEvent
@@ -35,10 +36,10 @@ from modules.submissions import repository as subs_repo
 from modules.units import repository as units_repo
 from modules.units.model import Unit
 from modules.workflow_tasks.model import WorkflowTask
-from modules.workflows import deadlines, engine, handlers, sub_workflows, waits
+from modules.workflows import deadlines, engine, handlers, returns, sub_workflows, waits
 from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
 from tests.conftest import make_form, make_submission, republish
-from tests.rows import jsonb_extract_path_text
+from tests.rows import jsonb_extract_path_text, jsonb_set
 
 ORG, OTHER = 10, 20
 # an answer that must never leave the response, but for the message it is put in
@@ -76,7 +77,13 @@ CREATE TABLE workflow_tasks (
     trace TEXT NOT NULL DEFAULT '{}', outcome TEXT, comment TEXT, decided_by INTEGER, decided_at DATETIME,
     decision_key TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, opened_at DATETIME, claimed_at DATETIME,
     due_at DATETIME, timer_at DATETIME, reminded_at DATETIME, overdue_at DATETIME, answer_submission_id INTEGER,
+    delegated_from_id INTEGER, delegation_id INTEGER, paused_at DATETIME,
     UNIQUE (instance_id, round, position)
+);
+CREATE TABLE task_delegations (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER NOT NULL, employee_id INTEGER NOT NULL, delegate_id INTEGER NOT NULL,
+    starts_at DATETIME NOT NULL, ends_at DATETIME NOT NULL, ended_at DATETIME, workflow_ids TEXT, created_by INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE business_calendars (
     id INTEGER PRIMARY KEY, organisation_id INTEGER, timezone TEXT, weekend_days TEXT, work_start TIME, work_end TIME,
@@ -307,6 +314,8 @@ def world(monkeypatch):
             raw.isolation_level = None  # BEGIN is sent below, so savepoints work
             raw.create_function("set_config", 3, set_config)
             raw.create_function("jsonb_extract_path_text", -1, jsonb_extract_path_text)
+            raw.create_function("jsonb_set", 3, jsonb_set)
+            raw.create_function("date_trunc", 2, lambda unit, at: f"{at[:10]} 00:00:00.000000")  # the day
 
         @event.listens_for(sql_engine, "begin")
         def begun(connection):
@@ -329,7 +338,7 @@ def world(monkeypatch):
         # its clock stands before the moment senders are told why
         monkeypatch.setattr(FormsEnv, "SENDER_READS_REASONS_FROM", datetime(2026, 12, 1, tzinfo=timezone.utc))
         monkeypatch.setattr(engine, "_now", lambda: world.now)
-        for module in (deadlines, sub_workflows, waits):
+        for module in (deadlines, returns, sub_workflows, waits):
             monkeypatch.setattr(module, "_now", lambda: world.now)
 
         def visible(db, row):
@@ -373,7 +382,7 @@ def world(monkeypatch):
             notifications_repo, "recipients",
             lambda db, *, organisation_id, employee_ids: active(db, employee_ids, organisation_id),
         )
-        kept = [(model, loaded) for model in (WorkflowTask, WorkflowInstance) for loaded in ("load", "refresh")]
+        kept = [(model, loaded) for model in (WorkflowTask, WorkflowInstance, TaskDelegation) for loaded in ("load", "refresh")]
         for model, loaded in kept:
             event.listen(model, loaded, _in_utc)
         yield world

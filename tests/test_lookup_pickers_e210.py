@@ -165,7 +165,7 @@ def test_only_people_who_may_answer_or_read_the_form_get_its_options(client, for
     assert client.get("/forms/7/lookup-options/4", headers=respondent).status_code == 403
     # unless a workflow asked them, and they are answering it (E4.1)
     assert client.get("/forms/7/lookup-options/4", headers=respondent).status_code == 200
-    assert asked == [(7, 5, 10)] * 2
+    assert [who[:3] for who in asked] == [(7, 5, 10)] * 2  # and the time
     # its readers still may (the builder's preview)
     assert client.get("/forms/7/lookup-options/4", headers=STAFF).status_code == 200
 

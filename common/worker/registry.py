@@ -30,6 +30,7 @@ from modules.retention import service as retention_service
 from modules.submissions import service as submissions_service
 from modules.workflows import deadlines as workflows_deadlines
 from modules.workflows import engine as workflows_engine
+from modules.workflows import returns as workflows_returns
 
 
 @dataclass(frozen=True)
@@ -76,8 +77,14 @@ def run_workflows() -> dict:
 
 
 def run_workflow_deadlines() -> dict:
-    """Sends the reminders and escalations that are due (E3.6). As with the
-    steps, the system session only finds them."""
+    """Gives back the tasks whose delegation is over (E4.2), then sends the
+    reminders and escalations that are due (E3.6). As with the steps, the
+    system session only finds them."""
+    with system_session() as db:
+        over = workflows_returns.due(db)
+    returned = workflows_returns.run(over)
+    if any(returned.values()):
+        logger.info("workflow delegations over: {}", returned)
     with system_session() as db:
         instances = workflows_deadlines.due(db)
     counts = workflows_deadlines.run(instances)

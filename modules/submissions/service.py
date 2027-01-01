@@ -980,7 +980,7 @@ def ensure_can_answer(db: Session, form: Form, employee: EmployeePrincipal) -> N
     try:
         _ensure_user_can_access_form(form, employee)
     except AppError:
-        if not tasks_repository.is_answering(db, form.id, employee.id, employee.organisation_id):
+        if not tasks_repository.is_answering(db, form.id, employee.id, employee.organisation_id, _now()):
             raise
 
 

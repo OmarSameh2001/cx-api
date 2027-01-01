@@ -180,6 +180,7 @@ def test_an_employee_in_use_is_refused(client, db, staff, monkeypatch):
         raise IntegrityError("delete", {}, Exception("still referenced"))
 
     monkeypatch.setattr(db, "commit", refuse)
+    monkeypatch.setattr(db, "execute", lambda *a, **kw: None)  # their tasks that a delegate has (E4.2)
     res = client.delete("/employees/5", headers=_editor())
     assert res.status_code == 409 and _code(res) == "employees.in_use"
     assert db.rollbacks == 1

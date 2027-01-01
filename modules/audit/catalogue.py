@@ -114,16 +114,25 @@ ACTIONS: dict[str, Action] = {
     "workflow.task_decided": Action(S.INFO, "Workflow task decided"),
     "workflow.task_resubmitted": Action(S.INFO, "Returned response sent again"),
     "workflow.task_reassigned": Action(S.NOTICE, "Workflow task given to someone else"),
+    # by a delegation (E4.2): to the delegate, and back once that is over
+    "workflow.task_delegated": Action(S.NOTICE, "Workflow task delegated"),
+    "workflow.task_undelegated": Action(S.NOTICE, "Delegated task returned to its owner"),
     # a form step (E4.1): by nobody, as the response says who sent it
     "workflow.task_answered": Action(S.INFO, "Workflow form filled in"),
     # a step's deadline (E3.6), by the deadline job
     "workflow.deadline_reminded": Action(S.INFO, "Workflow deadline reminder sent"),
     "workflow.deadline_passed": Action(S.NOTICE, "Workflow deadline passed"),
+    # its clock, by whoever has the task or looks after the workflows (E4.2)
+    "workflow.deadline_paused": Action(S.NOTICE, "Workflow deadline paused"),
+    "workflow.deadline_resumed": Action(S.NOTICE, "Workflow deadline resumed"),
     "workflow.instance_finished": Action(S.INFO, "Workflow finished"),
     "workflow.instance_failed": Action(S.WARNING, "Workflow stopped on an error"),
     # by hand (E4.1)
     "workflow.instance_retried": Action(S.NOTICE, "Stopped workflow started again"),
     "workflow.instance_cancelled": Action(S.NOTICE, "Workflow cancelled"),
+    # who does whose tasks for a while (E4.2): ids and times only
+    "delegation.created": Action(S.NOTICE, "Delegation set up"),
+    "delegation.ended": Action(S.NOTICE, "Delegation ended"),
     # data tables (T3.4.5); rows are logged with column keys, never values
     "data_table.created": Action(S.NOTICE, "Data table created"),
     "data_table.updated": Action(S.NOTICE, "Data table changed"),
