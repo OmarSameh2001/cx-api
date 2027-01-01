@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from common.services.business_time import Calendar
 from common.services.rules import evaluate
 from modules.audit import service as audit
+from modules.audit import chain
 from modules.audit.model import AuditEvent
 from modules.calendars import service as calendars_service
 from modules.data_tables import repository as data_tables_repository
@@ -231,7 +232,7 @@ def record(
     actor unless a person did it (E3.5: a decision, a reassignment); it then
     has the address of their request too."""
     who = {"actor_id": actor_id} if actor_id is not None else {"actor_id": None, "ip": None}
-    return audit.record(
+    event = audit.record(
         db, action, entity_type="workflow_instance", entity_id=instance.id,
         organisation_id=instance.organisation_id, **who,
         data={
@@ -239,3 +240,6 @@ def record(
             "submission_id": instance.submission_id, **{k: v for k, v in data.items() if v is not None},
         },
     )
+    # every caller holds the instance's row, or has just made it
+    chain.link(event, instance)
+    return event

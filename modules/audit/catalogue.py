@@ -206,6 +206,10 @@ ACTIONS: dict[str, Action] = {
     "submission.score_overridden": Action(S.WARNING, "Score overridden by hand"),
     "submission.review_changed": Action(S.INFO, "Response review changed"),
     # --- the audit log itself --------------------------------------------------
+    # the filters used, never what was in the file (E4.4)
+    "audit.exported": Action(S.NOTICE, "Audit log exported"),
+    # the nightly check of a workflow's history found it altered: ids only
+    "audit.tampering_found": Action(S.CRITICAL, "Audit log changed outside the app"),
     "audit.purged": Action(S.INFO, "Old audit entries removed"),
 }
 

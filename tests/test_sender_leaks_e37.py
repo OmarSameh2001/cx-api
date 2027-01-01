@@ -281,6 +281,14 @@ def history(world, permissions=AUDITOR):  # noqa: F811
 OWN = {"submission.edited", "workflow.task_resubmitted"}
 
 
+def request_id(world, action):  # noqa: F811
+    """Of the request that wrote this entry. Only admins are shown it (E4.4)."""
+    with world.engine.connect() as connection:
+        return connection.exec_driver_sql(
+            f"SELECT correlation_id FROM audit_events WHERE action = '{action}'"
+        ).scalars().first()
+
+
 def sent_again(world):  # noqa: F811
     """The sender resubmits by name, in one request that writes both entries."""
     task = returned(world)
@@ -292,7 +300,8 @@ def test_the_log_stops_naming_the_sender_once_the_form_is_anonymous(desk):
     sent_again(desk)
     named = {e["action"]: e for e in events(desk) if e["action"] in OWN}
     assert set(named) == OWN and {e["actor_id"] for e in named.values()} == {SENDER}
-    [request] = {e["correlation_id"] for e in named.values()}
+    assert {e["correlation_id"] for e in named.values()} == {None}
+    request = request_id(desk, "workflow.task_resubmitted")
     assert request and {e["action"] for e in events(desk, f"?actor_id={SENDER}")} == OWN
 
     make_anonymous(desk)
@@ -319,7 +328,8 @@ def test_what_the_sender_did_in_their_own_task_is_not_theirs_in_the_log(desk):
         [found] = [e for e in items if e["action"] == "workflow.task_decided"]
         return found["actor_id"], found["ip"], found["correlation_id"]
 
-    actor, _, request = decided(events(desk))
+    actor = decided(events(desk))[0]
+    request = request_id(desk, "workflow.task_decided")
     assert actor == SENDER and decided(events(desk, f"?actor_id={SENDER}"))[0] == SENDER
     assert decided(events(desk, f"?correlation_id={request}"))[0] == SENDER
     make_anonymous(desk)

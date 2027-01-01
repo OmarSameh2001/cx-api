@@ -34,3 +34,10 @@ AUDIT_RETENTION_DAYS = {
 AUDIT_PURGE_SECONDS = _int("AUDIT_PURGE_SECONDS", "86400")
 # rows deleted per statement, so one purge never holds a long lock
 AUDIT_PURGE_BATCH_SIZE = _int("AUDIT_PURGE_BATCH_SIZE", "5000")
+
+# --- the hash chain of workflow histories (chain.py) ------------------------------
+# how often it is checked, how many instances a transaction takes, and how many
+# a run takes at most (the next run goes on with those checked longest ago)
+AUDIT_VERIFY_SECONDS = _int("AUDIT_VERIFY_SECONDS", "86400")
+AUDIT_VERIFY_BATCH_SIZE = _int("AUDIT_VERIFY_BATCH_SIZE", "200")
+AUDIT_VERIFY_MAX_INSTANCES = _int("AUDIT_VERIFY_MAX_INSTANCES", "20000")

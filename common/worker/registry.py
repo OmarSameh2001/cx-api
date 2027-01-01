@@ -20,6 +20,7 @@ from config import (
     AuditEnv, ConnectorsEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv, RetentionEnv, WorkflowsEnv,
 )
 from db import system_session
+from modules.audit import chain as audit_chain
 from modules.audit import service as audit_service
 from modules.connectors import service as connectors_service
 from modules.events import service as events_service
@@ -118,6 +119,15 @@ def purge_audit_log() -> dict:
     return counts
 
 
+def verify_audit_chain() -> dict:
+    """Recomputes the hash chain of workflow histories (E4.4)."""
+    with system_session() as db:
+        counts = audit_chain.verify(db)
+    if counts["found"]:
+        logger.error("audit chain check: {}", counts)
+    return counts
+
+
 def deliver_notifications() -> dict:
     """Sends due email, SMS, WhatsApp and Slack deliveries (E1.9)."""
     with system_session() as db:
@@ -202,6 +212,7 @@ JOBS: dict[str, Job] = {
         Job("events.purge", purge_old_events, EventsEnv.EVENTS_PURGE_SECONDS),
         Job("files.cleanup", cleanup_files, FilesEnv.FILES_CLEANUP_SECONDS),
         Job("audit.purge", purge_audit_log, AuditEnv.AUDIT_PURGE_SECONDS),
+        Job("audit.verify_chain", verify_audit_chain, AuditEnv.AUDIT_VERIFY_SECONDS),
         Job("notifications.deliver", deliver_notifications, NotificationsEnv.NOTIFICATIONS_DELIVER_SECONDS),
         Job("notifications.purge", purge_notifications, NotificationsEnv.NOTIFICATIONS_PURGE_SECONDS),
         Job("connectors.deliver", deliver_connectors, ConnectorsEnv.CONNECTORS_DELIVER_SECONDS),

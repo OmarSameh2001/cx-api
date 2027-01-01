@@ -80,7 +80,8 @@ def filled(key, **ids):
 
 @pytest.mark.parametrize("locale", ["en", "ar"])
 def test_each_template_is_a_valid_document(locale):
-    assert [t.key for t in templates.templates(locale)] == ["leave_request", "corrective_action"]
+    assert [t.key for t in templates.templates(locale)] == [
+        "leave_request", "corrective_action", "complaint", "expense", "hiring", "onboarding"]
     for one in templates.templates(locale):
         parsed = WorkflowDocument.model_validate(one.document)
         assert parsed.to_json() == one.document
@@ -420,7 +421,8 @@ def test_the_endpoint_needs_workflows_read(client):
     res = client.get("/workflows/templates", headers=READ)
     assert res.status_code == 200
     body = res.json()
-    assert [t["key"] for t in body] == ["leave_request", "corrective_action"]
+    assert [t["key"] for t in body] == [
+        "leave_request", "corrective_action", "complaint", "expense", "hiring", "onboarding"]
     assert set(body[0]) == {"key", "name", "description", "document", "choose"}
     assert body[0]["choose"][0] == {"node_id": "start", "field": "config.form_id", "kind": "form"}
     WorkflowDocument.model_validate(body[1]["document"])
@@ -516,3 +518,23 @@ def test_a_caller_without_units_asks_nothing_about_decisions(client, shop, decid
     nobody = who(91, "dashboards:read", "submissions:read")
     assert "Average time to a decision (hours)" not in titles(client, nobody)
     assert not [s for s in shop.statements if " AS d0" not in str(s)]
+
+
+NEW_TEMPLATES = ["complaint", "expense", "hiring", "onboarding"]
+
+
+@pytest.mark.parametrize("locale", ["en", "ar"])
+@pytest.mark.parametrize("key", NEW_TEMPLATES)
+def test_a_new_template_can_be_published_once_chosen(rows, key, locale):
+    one = template(key, locale)
+    document = one.document
+    assert WorkflowDocument.model_validate(document).to_json() == document
+    for c in one.choose:
+        assert at(document, f"{c.node_id}:{c.field}") == (True, None), c
+        *path, last = c.field.split(".")
+        spot = next(n for n in document["nodes"] if n["id"] == c.node_id)
+        for part in path:
+            spot = spot[int(part)] if isinstance(spot, list) else spot[part]
+        spot[last] = {"form": 7, "role": 3, "unit": 4}[c.kind]
+    assert issues(document) == []
+

@@ -3,7 +3,8 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
-from common.dto import BAD_TEXT_MESSAGE, is_clean_text
+from common.dto import BAD_TEXT_MESSAGE, _walk, is_clean_text
+from modules.schemas.fields import RowId
 
 WorkflowStatus = Literal["draft", "live", "retired"]
 
@@ -144,3 +145,80 @@ class AffectedRead(BaseModel):
     workflows: list[AffectedWorkflow]
     # empty without dashboards:read
     dashboards: list[AffectedDashboard]
+
+
+# --- the simulator (E4.4) ---------------------------------------------------------
+
+
+def _clean_answers(answers: dict[str, Any]) -> dict[str, Any]:
+    _walk(answers)
+    return answers
+
+
+class SimulationRequest(BaseModel):
+    """What a response would be, and what people would decide. Nothing is saved."""
+    model_config = ConfigDict(extra="forbid")
+
+    # the draft as it is in the editor; without it, as it was saved
+    document: Optional[dict[str, Any]] = None
+    # by question key or id
+    answers: Annotated[dict[str, Any], Field(max_length=500), AfterValidator(_clean_answers)] = {}
+    # who sends it. null: nobody the workflow knows, such as a customer
+    requester_id: Optional[RowId] = None
+    # the employee it is about, such as the one evaluated
+    subject_id: Optional[RowId] = None
+    # the unit it is about. null: the subject's, else it counts for the requester's
+    unit_id: Optional[RowId] = None
+    # instead of what the answers score
+    score: Optional[float] = Field(default=None, ge=0, le=100)
+    # by node id, one for each time the walk comes there; the last one repeats.
+    # approval: approved, rejected, returned (on_reject "return"). wait: next,
+    # timeout. sub_workflow: next, or how it ends (completed, approved, rejected)
+    decisions: dict[str, Annotated[list[Annotated[str, Field(max_length=40)]], Field(max_length=50)]] = Field(
+        default={}, max_length=200
+    )
+
+
+class SimulatedPerson(BaseModel):
+    id: int
+    name: str
+
+
+class SimulatedStep(BaseModel):
+    n: int
+    node_id: str
+    type: str
+    title: str
+    # null at an end, and where it stopped. "returned": back to the requester, and from the start again
+    port: Optional[str] = None
+    # assumed: people, time or another workflow decide it
+    status: Literal["done", "assumed", "stopped"] = "done"
+    # whom it asks or tells, those the caller may look up; the others are only counted
+    people: list[SimulatedPerson] = []
+    hidden_people: int = 0
+    flags: list[Literal["no_approver", "requester_excluded", "not_written", "not_sent", "lookup_hidden"]] = []
+    # the branch's label, the other workflow's name, or what happens to a row
+    detail: Optional[str] = None
+
+
+class StoppedRead(BaseModel):
+    code: str
+    message: str
+
+
+class FormProblem(BaseModel):
+    """What a submit would refuse."""
+    field: str  # the question's key
+    message: str
+
+
+class SimulatedForm(BaseModel):
+    problems: list[FormProblem]
+
+
+class SimulationRead(BaseModel):
+    steps: list[SimulatedStep]
+    outcome: Optional[Literal["completed", "approved", "rejected"]]
+    stopped: Optional[StoppedRead]
+    score: Optional[float]
+    form: SimulatedForm

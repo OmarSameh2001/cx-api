@@ -146,7 +146,135 @@ def _corrective_action(locale: str) -> tuple[dict[str, Any], list[dict[str, Any]
     ]
 
 
-_TEMPLATES = {"leave_request": _leave_request, "corrective_action": _corrective_action}
+def _words(prefix: str, locale: str):
+    return lambda name: i18n.t(f"workflow_templates.{prefix}_{name}", locale)
+
+
+def _role_in_unit() -> dict[str, Any]:
+    return {"kind": "role", "of": "requester", "role_id": None, "unit_id": None}
+
+
+def _to_unit_head() -> dict[str, Any]:
+    """The head of a unit that is chosen: a sender may be unknown."""
+    return _reassign({"kind": "unit_head", "of": "requester", "unit_id": None})
+
+
+def _task(id: str, name: str, x: int, row: int, assignee: dict[str, Any], instructions: str) -> dict[str, Any]:
+    return _node(
+        id, "task", name, x, row, assignees=[assignee], instructions=instructions,
+        channels=["in_app", "email"], deadline=_deadline(_to_unit_head()),
+    )
+
+
+def _start(t) -> dict[str, Any]:
+    return _node("start", "trigger", t("start"), 0, 0, events=["submission.submitted"], form_id=None)
+
+
+_FORM = {"node_id": "start", "field": "config.form_id", "kind": "form"}
+
+
+def _choose_role(node_id: str, rules: str) -> list[dict[str, Any]]:
+    """The role and unit of a step's first rule, and the unit whose head the
+    step moves to when it is late."""
+    return [
+        {"node_id": node_id, "field": f"config.{rules}.0.role_id", "kind": "role"},
+        {"node_id": node_id, "field": f"config.{rules}.0.unit_id", "kind": "unit"},
+        {"node_id": node_id, "field": "config.deadline.escalation.to.unit_id", "kind": "unit"},
+    ]
+
+
+def _complaint(locale: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    t = _words("complaint", locale)
+    nodes = [
+        _start(t),
+        _task("triage", t("triage"), 0, 1, _role_in_unit(), t("triage_instructions")),
+        _task("resolve", t("resolve"), 0, 2, _role_in_unit(), t("resolve_instructions")),
+        _approval("check", t("check"), 0, 3, _role_in_unit(), _to_unit_head()),
+        _task("rework", t("rework"), _SIDE, 4, _role_in_unit(), t("rework_instructions")),
+        # nobody is told when the response is anonymous: it has no requester
+        _node(
+            "tell", "notify", t("tell"), 0, 5, recipients=[{"kind": "requester"}], template="system.message",
+            params={"title": t("message_title"), "body": t("message_body")}, channels=["in_app", "email"],
+        ),
+        _node("done", "end", t("done"), 0, 6, outcome="completed"),
+    ]
+    edges = _edges(
+        ("start", "next", "triage"), ("triage", "next", "resolve"), ("resolve", "next", "check"),
+        ("check", "approved", "tell"), ("check", "rejected", "rework"), ("rework", "next", "tell"),
+        ("tell", "next", "done"),
+    )
+    return {"schema": "workflow/1.0", "nodes": nodes, "edges": edges}, [
+        _FORM, *_choose_role("triage", "assignees"), *_choose_role("resolve", "assignees"),
+        *_choose_role("check", "approvers"), *_choose_role("rework", "assignees"),
+    ]
+
+
+def _approval_chain(t, steps: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    """Approvals one after another; a rejection by any of them ends it."""
+    last = len(steps)
+    nodes = [_start(t)]
+    links = [("start", "next", steps[0][0])]
+    for row, (id, approver, escalation) in enumerate(steps, 1):
+        nodes.append(_approval(id, t(id), 0, row, approver, escalation))
+        after = steps[row][0] if row < last else "mark_approved"
+        links += [(id, "approved", after), (id, "rejected", "mark_rejected")]
+    nodes += [
+        _review("mark_approved", t("mark_approved"), 0, last + 1, "approved"),
+        _review("mark_rejected", t("mark_rejected"), _SIDE, last + 1, "rejected"),
+        _node("approved", "end", t("approved"), 0, last + 2, outcome="approved"),
+        _node("rejected", "end", t("rejected"), _SIDE, last + 2, outcome="rejected"),
+    ]
+    links += [("mark_approved", "next", "approved"), ("mark_rejected", "next", "rejected")]
+    return {"schema": "workflow/1.0", "nodes": nodes, "edges": _edges(*links)}
+
+
+def _manager() -> dict[str, Any]:
+    return {"kind": "manager", "of": "requester", "levels": 1}
+
+
+def _above() -> dict[str, Any]:
+    return _reassign({"kind": "unit_head", "of": "requester", "unit_id": None})
+
+
+def _expense(locale: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Finance is always asked: which question holds the amount isn't known here."""
+    document = _approval_chain(_words("expense", locale), [
+        ("manager", _manager(), _above()), ("finance", _role_in_unit(), _to_unit_head()),
+    ])
+    return document, [_FORM, *_choose_role("finance", "approvers")]
+
+
+def _hiring(locale: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    document = _approval_chain(_words("hiring", locale), [
+        ("screening", _role_in_unit(), _to_unit_head()), ("manager", _manager(), _above()),
+        ("final", _role_in_unit(), _to_unit_head()),
+    ])
+    return document, [_FORM, *_choose_role("screening", "approvers"), *_choose_role("final", "approvers")]
+
+
+def _onboarding(locale: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One task after another: steps can't run side by side."""
+    t = _words("onboarding", locale)
+    nodes = [
+        _start(t),
+        _task("hr", t("hr"), 0, 1, _role_in_unit(), t("hr_instructions")),
+        _task("it", t("it"), 0, 2, _role_in_unit(), t("it_instructions")),
+        _node(
+            "manager", "task", t("manager"), 0, 3, assignees=[_manager()], instructions=t("manager_instructions"),
+            channels=["in_app", "email"], deadline=_deadline(_above()),
+        ),
+        _node("done", "end", t("done"), 0, 4, outcome="completed"),
+    ]
+    edges = _edges(("start", "next", "hr"), ("hr", "next", "it"), ("it", "next", "manager"), ("manager", "next", "done"))
+    return {"schema": "workflow/1.0", "nodes": nodes, "edges": edges}, [
+        _FORM, *_choose_role("hr", "assignees"), *_choose_role("it", "assignees"),
+    ]
+
+
+_TEMPLATES = {
+    "leave_request": _leave_request, "corrective_action": _corrective_action, "complaint": _complaint,
+    "expense": _expense, "hiring": _hiring, "onboarding": _onboarding,
+}
 
 
 def templates(locale: str) -> list[TemplateRead]:

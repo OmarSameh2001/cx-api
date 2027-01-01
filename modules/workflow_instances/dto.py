@@ -65,3 +65,49 @@ class InstanceRead(InstanceSummary):
     # what the caller may do with it now
     can_cancel: bool
     can_retry: bool
+
+
+class PathNode(CleanModel):
+    """Where a node is on the canvas. Never its settings."""
+    id: str
+    type: str
+    name: str
+    position: dict[str, float]
+
+
+class PathEdge(CleanModel):
+    id: str
+    source: str
+    port: str
+    target: str
+
+
+class PathDocument(CleanModel):
+    nodes: list[PathNode]
+    edges: list[PathEdge]
+
+
+class VisitedStep(CleanModel):
+    n: int
+    node_id: str
+    # null where it ended or still waits, and where the caller may not know
+    # which way a condition went
+    port: Optional[str]
+    at: Optional[datetime]
+
+
+class InstancePath(CleanModel):
+    """The way a run has gone, since it last began: a response that was sent
+    back and sent again starts it over."""
+    id: int
+    workflow_id: int
+    workflow_name: str
+    version: int
+    status: InstanceStatus
+    document: PathDocument
+    visited: list[VisitedStep]
+    current_node_id: Optional[str]
+    error_node_id: Optional[str]
+    # the way isn't told: it could say who sent an anonymous response, or what
+    # is in a data table the caller can't read
+    hidden: bool

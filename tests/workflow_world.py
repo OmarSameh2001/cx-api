@@ -56,7 +56,7 @@ CREATE TABLE workflow_versions (
     id INTEGER PRIMARY KEY, workflow_id INTEGER, number INTEGER, document TEXT,
     published_at DATETIME DEFAULT CURRENT_TIMESTAMP, published_by INTEGER
 );
-CREATE TABLE workflow_instances (
+CREATE TABLE workflow_instances ( chain_seq INTEGER, chain_hash TEXT, chain_checked_at TIMESTAMP,
     id INTEGER PRIMARY KEY, organisation_id INTEGER NOT NULL, workflow_id INTEGER NOT NULL,
     version_id INTEGER NOT NULL, submission_id INTEGER, requester_id INTEGER, unit_id INTEGER, event_id INTEGER,
     status TEXT NOT NULL DEFAULT 'running', outcome TEXT, current_node_id TEXT NOT NULL,
@@ -90,7 +90,7 @@ CREATE TABLE business_calendars (
     work_start TIME, work_end TIME, holidays TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE (unit_id)
 );
-CREATE TABLE audit_events (
+CREATE TABLE audit_events ( chain_seq INTEGER, prev_hash TEXT, hash TEXT,
     id INTEGER PRIMARY KEY, occurred_at DATETIME, organisation_id INTEGER, severity INTEGER, action TEXT,
     entity_type TEXT, entity_id INTEGER, actor_id INTEGER, ip TEXT, correlation_id TEXT, changes TEXT, data TEXT
 );

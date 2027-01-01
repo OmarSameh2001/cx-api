@@ -14,14 +14,15 @@ the order in which they are locked doesn't matter.
 """
 
 from datetime import datetime, timezone
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
 from modules.workflow_tasks import repository as tasks_repository
 
 from . import repository, table_repository, tables
-from .document import MAX_DEPTH, WorkflowDocument
-from .model import WorkflowInstance
+from .document import MAX_DEPTH, Edge, WorkflowDocument
+from .model import WorkflowInstance, WorkflowVersion
 from .steps import Go, Result, Step, StepFailed, Wait, record, take, wake
 
 
@@ -29,22 +30,31 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _start(step: Step) -> WorkflowInstance:
-    """What the check before publishing saw may have changed since: the version
-    that is live now is what runs."""
-    parent, config = step.instance, step.node.config
-    if parent.depth >= MAX_DEPTH:
-        raise StepFailed("too_deep")
-    version = repository.live_version(step.db, config.workflow_id, parent.organisation_id)
+def startable(
+    db: Session, workflow_id: Optional[int], organisation_id: int, *, form_id: Optional[int]
+) -> tuple[WorkflowVersion, Edge, dict[str, int]]:
+    """What runs for a response to this form, and its first edge, taken. What
+    the check before publishing saw may have changed since: the version that is
+    live now is what runs."""
+    version = repository.live_version(db, workflow_id, organisation_id)
     if version is None:
         raise StepFailed("workflow_not_live")
     document = WorkflowDocument.model_validate(version.document)
     trigger = next(n for n in document.nodes if n.type == "trigger")
     if trigger.config.events:
         raise StepFailed("workflow_has_events")
-    if trigger.config.form_id not in (None, step.submission.form_id):
+    if trigger.config.form_id not in (None, form_id):
         raise StepFailed("workflow_other_form")
-    edge, passes = take(document, trigger.id, "next", {})
+    return version, *take(document, trigger.id, "next", {})
+
+
+def _start(step: Step) -> WorkflowInstance:
+    parent, config = step.instance, step.node.config
+    if parent.depth >= MAX_DEPTH:
+        raise StepFailed("too_deep")
+    version, edge, passes = startable(
+        step.db, config.workflow_id, parent.organisation_id, form_id=step.submission.form_id
+    )
     # before a row is read: none is erased between that and the child having what it said
     table_repository.hold_table_work(step.db, parent.organisation_id)
     child = repository.add_child(
@@ -60,10 +70,14 @@ def _start(step: Step) -> WorkflowInstance:
             step.db, child.organisation_id, name, tables.behind(step, rule), instance_id=child.id
         )
     record(
-        step.db, child, "workflow.instance_started", node=trigger.id, node_type="trigger",
+        step.db, child, "workflow.instance_started", node=_trigger_id(version), node_type="trigger",
         parent_instance_id=parent.id,
     )
     return child
+
+
+def _trigger_id(version: WorkflowVersion) -> str:
+    return next(n["id"] for n in version.document["nodes"] if n["type"] == "trigger")
 
 
 def sub_workflow(step: Step) -> Result:

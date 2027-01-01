@@ -82,6 +82,8 @@ EXCEPTIONS = {
     # and turning one on or off is a permission of its own
     ("POST", "/workflows"): "workflows:update",
     ("POST", "/workflows/{workflow_id}/check"): "workflows:read",
+    # a simulation tries the draft out, for who edits it (E4.4)
+    ("POST", "/workflows/{workflow_id}/simulate"): "workflows:update",
     ("POST", "/workflows/{workflow_id}/publish"): "workflows:publish",
     ("POST", "/workflows/{workflow_id}/retire"): "workflows:publish",
     # who may decide what runs may also hand its tasks to someone else (E3.5),
@@ -90,6 +92,7 @@ EXCEPTIONS = {
     ("GET", "/workflow-instances"): "workflows:read",
     ("GET", "/workflow-instances/stuck"): "workflows:read",
     ("GET", "/workflow-instances/{instance_id}"): "workflows:read",
+    ("GET", "/workflow-instances/{instance_id}/path"): "workflows:read",
     ("POST", "/workflow-instances/{instance_id}/cancel"): ("workflows:read", "workflows:publish"),
     ("POST", "/workflow-instances/{instance_id}/retry"): ("workflows:read", "workflows:publish"),
     # a new pairing code changes the kiosk: the old tablet stops working (T2.10.18)

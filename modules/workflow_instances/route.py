@@ -11,7 +11,7 @@ from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
 from . import controller
-from .dto import InstanceRead, InstanceStatus, InstanceSummary, StuckInstance
+from .dto import InstancePath, InstanceRead, InstanceStatus, InstanceSummary, StuckInstance
 
 # The organisation is always the caller's, from the token.
 router = APIRouter(prefix="/workflow-instances", tags=["workflow-instances"])
@@ -55,6 +55,15 @@ def get_instance(
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.get_instance(db, instance_id, employee, i18n.request_locale(request))
+
+
+@router.get("/{instance_id}/path", response_model=InstancePath)
+@require_permission("workflows:read")
+def get_path(
+    instance_id: InstanceId, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The way a run has gone through its version of the workflow, to draw on the canvas."""
+    return controller.get_path(db, instance_id, employee)
 
 
 @router.post("/{instance_id}/cancel", response_model=InstanceRead)

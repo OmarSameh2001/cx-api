@@ -4,6 +4,7 @@ from typing import Any, Optional
 from sqlalchemy import Row, String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
+from modules.audit.model import AuditEvent
 from modules.employees.model import Employee
 from modules.forms.model import Form
 from modules.submissions.model import Submission
@@ -12,6 +13,8 @@ from modules.workflows.model import Workflow, WorkflowInstance
 
 # those somebody can still stop
 UNFINISHED = ("running", "waiting", "failed")
+# of a run's way, how much is read
+MAX_STEPS = 1000
 
 
 def _runs(organisation_id: int, *more: Any) -> Any:
@@ -151,3 +154,16 @@ def lock_unfinished_below(db: Session, instance_id: int, organisation_id: int) -
         found += below
         level = [i.id for i in below]
     return found
+
+
+def steps_taken(db: Session, instance_id: int, organisation_id: int) -> list[AuditEvent]:
+    """The audit log's entries of its steps, oldest first: the last MAX_STEPS."""
+    stmt = (
+        select(AuditEvent)
+        .where(
+            AuditEvent.organisation_id == organisation_id, AuditEvent.entity_type == "workflow_instance",
+            AuditEvent.entity_id == instance_id, AuditEvent.action == "workflow.step",
+        )
+        .order_by(AuditEvent.id.desc()).limit(MAX_STEPS)
+    )
+    return list(db.scalars(stmt))[::-1]

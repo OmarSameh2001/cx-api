@@ -17,6 +17,8 @@ admins may also read platform-level entries (no organisation).
 """
 
 import copy
+import csv
+import io
 import json
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -32,9 +34,10 @@ from config import AuditEnv
 from modules.auth.dto import EmployeePrincipal
 
 from . import repository
-from .catalogue import ACTIONS, ENTITY_TYPES, Severity, Tracked, action as get_action, tracked_for
+from .catalogue import ACTIONS, ENTITY_TYPES, TRACKED, Severity, Tracked, action as get_action, tracked_for
 from .dto import (
-    ActionInfo, AuditCatalogue, AuditEventRead, AuditPage, AuditQuery, Change, EntityInfo, SeverityInfo,
+    ActionInfo, AuditCatalogue, AuditEventRead, AuditExportQuery, AuditPage, AuditQuery, Change, EntityInfo,
+    SeverityInfo,
 )
 from .model import AuditEvent
 
@@ -354,6 +357,10 @@ def query(
 
     from . import access
 
+    if payload.workflow_id is not None and (
+        organisation_id is None or not repository.has_workflow(db, payload.workflow_id, organisation_id)
+    ):
+        raise AppError(404, "workflows.not_found")
     kept = submissions_service.kept_from_subject(reader) if reader is not None else None
     try:
         rows, next_cursor = _list(db, organisation_id, payload, kept)
@@ -365,10 +372,11 @@ def query(
 
 def _page(
     db: Session, organisation_id: Optional[int], rows: list[AuditEvent], next_cursor: Optional[str],
-    anonymous: frozenset[int] = frozenset(), *, reader: Optional[EmployeePrincipal], names_in_data: bool = False,
+    anonymous: frozenset[int] = frozenset(), *, reader: Optional[EmployeePrincipal], names_in_data: bool = False, opened: bool = False,
 ) -> AuditPage:
     """`anonymous`: the ids of the entries about a response that is anonymous
-    now. `names_in_data`: also names the people in DATA_REFS."""
+    now. `names_in_data`: also names the people in DATA_REFS. `opened`: they are
+    one record's history, which the reader may open (access.py)."""
     from .access import (
         ANONYMOUS_RUN_DATA, ANSWERER_DATA, CONDITION_DATA, REASON_DATA, TABLE_DATA, answerer_rows, dated_rows,
         other_answers_rows, passed_condition, readable_table_rows, sender_rows, unreviewed_rows,
@@ -410,6 +418,10 @@ def _page(
             item.occurred_at = by_day(item.occurred_at)
         if item.id in anonymous and item.entity_type == "workflow_instance":
             item.data = {k: v for k, v in (item.data or {}).items() if k in ANONYMOUS_RUN_DATA} or None
+    # the platform's own log has no reader here: only platform admins read it
+    if reader is not None and not (reader.is_admin or reader.is_platform_admin):
+        for item in items:
+            _mask(item, opened)
     wanted = _refs_wanted(rows, by_sender)
     if names_in_data:
         wanted["employee"] |= _people_in(items)
@@ -419,6 +431,80 @@ def _page(
         next_cursor=next_cursor,
         names={kind: {str(k): v for k, v in found.items()} for kind, found in names.items() if found},
     )
+
+
+def _is_sensitive(item: AuditEventRead, field: str, opened: bool) -> bool:
+    # the answer key, and what a response scored or was overridden to. A record's
+    # own history has its own rule for both: whoever may open it there may
+    if not opened and (item.action == "form.answer_key_changed" or item.entity_type == "submission"):
+        return True
+    # personal data is stored as "hidden"; this also covers entries that aren't
+    root = field.split(".", 1)[0]
+    return any(root in spec.hidden for spec in TRACKED.values() if spec.entity_type == item.entity_type)
+
+
+def _mask(item: AuditEventRead, opened: bool) -> None:
+    """Takes out what only an organisation admin may see (E4.4)."""
+    masked = item.ip is not None or item.correlation_id is not None
+    item.ip = item.correlation_id = None
+    changes = []
+    for change in item.changes:
+        if change.kind != "hidden" and _is_sensitive(item, change.field, opened):
+            change, masked = Change(field=change.field, kind="hidden"), True
+        changes.append(change)
+    if item.data and not opened:
+        # a reviewer's own words tell the score, and a request id is masked above
+        secret = {"submission": "reason"}.get(item.entity_type or "") or (
+            "correlation_id" if item.action == "audit.exported" else None
+        )
+        if secret is not None and item.data.get(secret) is not None:
+            item.data = {k: v for k, v in item.data.items() if k != secret} or None
+            masked = True
+    item.changes, item.masked = changes, masked
+
+
+# --- export ---------------------------------------------------------------------
+
+EXPORT_MAX_ROWS = 10_000
+_EXPORT_BATCH = 500
+_COLUMNS = (
+    "id", "occurred_at", "severity", "action", "action_label", "entity_type", "entity_id", "actor_id",
+    "actor_name", "ip", "correlation_id", "changes", "data", "masked",
+)
+
+
+def export(db: Session, *, employee: EmployeePrincipal, payload: AuditExportQuery) -> tuple[bytes, bool]:
+    """The log as the list shows it to this reader, as CSV, newest first, and
+    whether rows were left out. It is read page by page through `query`, so it
+    can't show what the list wouldn't. The export is logged."""
+    from modules.results.export import _safe_csv
+
+    out = io.StringIO(newline="")
+    writer = csv.writer(out)
+    writer.writerow(_COLUMNS)
+    cursor, count = None, 0
+    while True:
+        limit = min(_EXPORT_BATCH, EXPORT_MAX_ROWS - count)
+        page = query(
+            db, organisation_id=employee.organisation_id, reader=employee,
+            payload=payload.model_copy(update={"cursor": cursor, "limit": limit}),
+        )
+        for item in page.items:
+            row = item.model_dump(mode="json")
+            row["actor_name"] = page.names.get("employee", {}).get(str(item.actor_id))
+            for name in ("changes", "data"):
+                row[name] = json.dumps(row[name], ensure_ascii=False) if row[name] else None
+            writer.writerow([_safe_csv(row[name]) for name in _COLUMNS])
+        count += len(page.items)
+        cursor = page.next_cursor
+        if cursor is None or count >= EXPORT_MAX_ROWS:
+            break
+    filters = payload.model_dump(mode="json", exclude_none=True, exclude={"cursor", "limit", "format", "correlation_id"})
+    record(
+        db, "audit.exported", organisation_id=employee.organisation_id, actor_id=employee.id, data=filters or None,
+    )
+    db.commit()
+    return out.getvalue().encode("utf-8-sig"), cursor is not None
 
 
 # Sign-ins and sign-outs are activity, not changes to the record: they stay
@@ -445,7 +531,7 @@ def record_history(
     except ValueError as exc:
         raise AppError(422, "audit.invalid_cursor") from exc
     anonymous = frozenset(r.id for r in rows) if allowed.anonymous else frozenset()
-    page = _page(db, organisation_id, rows, next_cursor, anonymous, reader=employee)
+    page = _page(db, organisation_id, rows, next_cursor, anonymous, reader=employee, opened=True)
     for item in page.items:
         if item.action in allowed.masked_actions:
             item.changes = [Change(field=c.field, kind="hidden") for c in item.changes]
@@ -467,6 +553,7 @@ def _list(db: Session, organisation_id: Optional[int], payload: AuditQuery, kept
         entity_type=payload.entity_type,
         entity_id=payload.entity_id,
         actor_id=payload.actor_id,
+        workflow_id=payload.workflow_id,
         correlation_id=payload.correlation_id,
         occurred_from=payload.occurred_from,
         occurred_to=payload.occurred_to,

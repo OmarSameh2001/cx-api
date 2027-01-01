@@ -62,8 +62,8 @@ def is_read_only_request(method: str, path: str) -> bool:
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "notifications" and parts[1].isdigit() and parts[2] in ("read", "unread"):
             return True
-        # /workflows/{id}/check: what a draft still needs, changes nothing
-        if len(parts) == 3 and parts[0] == "workflows" and parts[1].isdigit() and parts[2] == "check":
+        # /workflows/{id}/check and /simulate: what a draft still needs or would do, change nothing
+        if len(parts) == 3 and parts[0] == "workflows" and parts[1].isdigit() and parts[2] in ("check", "simulate"):
             return True
     return False
 

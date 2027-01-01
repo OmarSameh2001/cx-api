@@ -31,7 +31,7 @@ paths may be written in them.
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from sqlalchemy.orm import Session
 
@@ -211,19 +211,23 @@ def by_day(at: Optional[datetime]) -> Optional[datetime]:
     return at.replace(hour=0, minute=0, second=0, microsecond=0) if at is not None else None
 
 
-def reads_other_answers(node: dict[str, Any], *, child: bool) -> bool:
+def reads_other_answers(node: dict[str, Any], *, child: bool, tables: bool = True) -> bool:
     """A condition node (as stored) goes by more than the response its run is
     about: the answers of a form step, a row of a data table or, in a run that
-    another workflow started, what that gave it."""
+    another workflow started, what that gave it. Without `tables`, rows don't count."""
     branches = (node.get("config") or {}).get("branches") or []
-    roots = tuple(["forms.", "rows.", *(["fields."] if child else [])])
+    roots = tuple(["forms.", *(["rows."] if tables else []), *(["fields."] if child else [])])
     return any(path is None or path.startswith(roots) for branch in branches for path in paths(branch.get("when")))
 
 
 def answers_of(submission: Any) -> dict[str, Any]:
     """Its answers by question key, as rules see them."""
-    answers = submission.answers or {}
-    return {f.key: logic.answer_value(f, answers.get(str(f.id))) for f in as_answered(submission).fields if f.key}
+    return read_answers(as_answered(submission).fields, submission.answers or {})
+
+
+def read_answers(fields: Iterable[Any], answers: dict[str, Any]) -> dict[str, Any]:
+    """These answers by question id, by key and as rules see them."""
+    return {f.key: logic.answer_value(f, answers.get(str(f.id))) for f in fields if f.key}
 
 
 def _score(submission: Any) -> Optional[float]:

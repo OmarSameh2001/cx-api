@@ -32,7 +32,7 @@ has its own. A returned response has none.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
@@ -78,16 +78,31 @@ def settle(mode: str, outcomes: Sequence[Optional[str]]) -> Optional[str]:
 # --- asking ----------------------------------------------------------------------
 
 
+def able(found: people.Found, rule: Any, *, excluded: Optional[int], subject: Optional[int]) -> list[int]:
+    """Those a rule found who may be asked."""
+    return [i for i in found.employees if i != excluded and (i != subject or rule.kind == "requester")]
+
+
 def _seats(step: Step, rules: list[Any], mode: str, *, excluded: Optional[int], code: str) -> tuple[list[dict], list[dict]]:
-    """Who to ask, each with why, and the rules that found nobody."""
+    return seats_of(
+        lambda rule: people.find(step.db, rule, step.data, organisation_id=step.instance.organisation_id),
+        rules, mode, excluded=excluded, subject=step.data["subject"]["id"], code=code,
+    )
+
+
+def seats_of(
+    find: Callable[[Any], people.Found], rules: list[Any], mode: str, *, excluded: Optional[int],
+    subject: Optional[int], code: str,
+) -> tuple[list[dict], list[dict]]:
+    """Who to ask, each with why, and the rules that found nobody. `find`:
+    who a rule means (the simulator has its own)."""
     seats: list[dict] = []
     missing: list[dict] = []
     taken: set[int] = set()
-    subject = step.data["subject"]["id"]
     for index, rule in enumerate(rules):
-        found = people.find(step.db, rule, step.data, organisation_id=step.instance.organisation_id)
-        able = [i for i in found.employees if i != excluded and (i != subject or rule.kind == "requester")]
-        if not able:
+        found = find(rule)
+        asked = able(found, rule, excluded=excluded, subject=subject)
+        if not asked:
             reason = found.reason or ("own_request" if excluded in found.employees else "about_them")
             missing.append({"rule": index, "kind": rule.kind, "reason": reason})
             continue
@@ -98,7 +113,7 @@ def _seats(step: Step, rules: list[Any], mode: str, *, excluded: Optional[int], 
         if rule.kind == "role" and mode == "any":
             seats.append({"role_id": rule.role_id, "unit_id": found.unit_id, "trace": trace})
             continue
-        for employee_id in able:
+        for employee_id in asked:
             if employee_id not in taken:  # two rules can mean the same person
                 taken.add(employee_id)
                 seats.append({"assignee_id": employee_id, "trace": trace})
@@ -339,12 +354,21 @@ def can_ask_by_name(
     workflow knows who sent it. Both stay so until the transaction ends
     (forms.service._ensure_may_be_anonymous)."""
     held = forms_repository.hold_forms(db, {i for i in (form_id, about_form_id) if i is not None}, organisation_id)
-    form, about = held.get(form_id), held.get(about_form_id)
+    return may_tie(held.get(form_id), held.get(about_form_id), requester_id=requester_id)
+
+
+def may_tie(form: Any, about: Any, *, requester_id: Optional[int]) -> bool:
+    """can_ask_by_name for these two forms, None for one that is gone."""
     if form is not None and behaviour.is_anonymous(form):  # one that is gone fails for that
         return False
     return not context.hides_sender(
         anonymous=about is None or behaviour.is_anonymous(about), requester_id=requester_id
     )
+
+
+def can_be_answered(form: Any) -> bool:
+    """By an employee. `form`: of published_snapshots, None when it isn't there."""
+    return form is not None and form.is_active and "employee" in (form.submitter_type or [])
 
 
 def _ensure_form(step: Step) -> None:
@@ -356,7 +380,7 @@ def _ensure_form(step: Step) -> None:
     ):
         raise StepFailed("form_anonymous")  # the task would say who sent it
     form = forms_repository.published_snapshots(step.db, [form_id], organisation_id).get(form_id)
-    if form is None or not form.is_active or "employee" not in (form.submitter_type or []):
+    if not can_be_answered(form):
         raise StepFailed("form_unavailable")
 
 

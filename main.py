@@ -109,7 +109,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "Content-Language"],
+    expose_headers=["X-Request-ID", "Content-Language", "Content-Disposition", "X-Truncated"],
 )
 # respondent pages on an organisation's own domain (T2.10.17): public paths,
 # no cookies

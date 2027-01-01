@@ -38,10 +38,11 @@ from modules.roles import repository as roles_repository
 from modules.shared.lookup import scope
 from modules.units import repository as units_repository
 
-from . import checks, context, repository
+from . import checks, context, repository, simulator
 from .document import WorkflowDocument
 from .dto import (
-    AffectedDashboard, AffectedRead, AffectedWorkflow, FormFieldsRead, HiddenFieldRead, InputsRead, IssueRead, QuestionRead, ReferencesRead, VersionRead, VersionSummary,
+    AffectedDashboard, AffectedRead, AffectedWorkflow, FormFieldsRead, HiddenFieldRead, InputsRead, IssueRead, QuestionRead, ReferencesRead,
+    SimulationRead, SimulationRequest, VersionRead, VersionSummary,
     WorkflowCreate, WorkflowRead, WorkflowSummary, WorkflowUpdate,
 )
 from .model import Workflow, WorkflowVersion
@@ -398,6 +399,16 @@ def _issues(
 def check_workflow(db: Session, workflow_id: int, employee: EmployeePrincipal, locale: str) -> list[IssueRead]:
     """What the saved draft still needs before it can be published."""
     return _issues(db, _get(db, workflow_id, employee), locale, publisher=employee)
+
+
+def simulate_workflow(
+    db: Session, workflow_id: int, payload: SimulationRequest, employee: EmployeePrincipal, locale: str
+) -> SimulationRead:
+    """Where a response would go by the draft, or by `document` in its place.
+    Changes nothing (simulator.py)."""
+    row = _get(db, workflow_id, employee)
+    document = _document(payload.document, locale) if payload.document is not None else row.draft
+    return simulator.simulate(db, WorkflowDocument.model_validate(document), payload, employee, locale)
 
 
 def affected_by_form(db: Session, form_id: int, employee: EmployeePrincipal, locale: str) -> AffectedRead:

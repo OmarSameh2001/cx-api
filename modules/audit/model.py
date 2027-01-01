@@ -48,6 +48,11 @@ class AuditEvent(Base):
     correlation_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
     changes: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB)
     data: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB)
+    # the hash chain of a workflow instance's entries (chain.py); null on the
+    # others and on those from before it
+    chain_seq: Mapped[Optional[int]] = mapped_column(Integer)
+    prev_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    hash: Mapped[Optional[str]] = mapped_column(String(64))
 
     __table_args__ = (
         # the audit screen: newest first within an organisation

@@ -9,7 +9,8 @@ from . import catalogue, service, templates as workflow_templates
 from .catalogue import NodeTypeRead
 from .templates import TemplateRead
 from .dto import (
-    AffectedRead, CheckRead, FormFieldsRead, InputsRead, ReferencesRead, VersionRead, VersionSummary, WorkflowCreate, WorkflowRead,
+    AffectedRead, CheckRead, FormFieldsRead, InputsRead, ReferencesRead,
+    SimulationRead, SimulationRequest, VersionRead, VersionSummary, WorkflowCreate, WorkflowRead,
     WorkflowSummary, WorkflowUpdate,
 )
 
@@ -49,6 +50,12 @@ def check_workflow(db: Session, workflow_id: int, employee: EmployeePrincipal, l
 
 def affected_by_form(db: Session, form_id: int, employee: EmployeePrincipal, locale: str) -> AffectedRead:
     return service.affected_by_form(db, form_id, employee, locale)
+
+
+def simulate_workflow(
+    db: Session, workflow_id: int, payload: SimulationRequest, employee: EmployeePrincipal, locale: str
+) -> SimulationRead:
+    return service.simulate_workflow(db, workflow_id, payload, employee, locale)
 
 
 def publish_workflow(

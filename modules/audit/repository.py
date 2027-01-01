@@ -1,9 +1,9 @@
 import base64
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterable, Optional, Sequence
 
-from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, or_, select, text, tuple_
+from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, or_, select, text, tuple_, update
 from sqlalchemy.orm import Session
 
 from modules.employees.model import Employee
@@ -12,7 +12,7 @@ from modules.roles.model import Role
 from modules.submissions.model import Submission
 from modules.units.model import Unit
 from modules.workflow_tasks.model import WorkflowTask
-from modules.workflows.model import WorkflowInstance, WorkflowVersion
+from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
 
 from .model import AuditEvent as AE
 
@@ -35,17 +35,19 @@ UNTOLD = (ANSWERED, "workflow.task_delegated", "workflow.task_undelegated")
 
 
 def encode_cursor(row: AE) -> str:
-    raw = f"{row.occurred_at.isoformat()}|{row.id}"
-    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+    """Only the entry's id, which the page shows: its exact time may be one the
+    reader isn't told (access.dated_rows)."""
+    return base64.urlsafe_b64encode(str(row.id).encode()).decode().rstrip("=")
 
 
-def decode_cursor(cursor: str) -> tuple[datetime, int]:
+def decode_cursor(cursor: str) -> int:
     try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        when, _, row_id = base64.urlsafe_b64decode(padded.encode()).decode().partition("|")
-        return datetime.fromisoformat(when), int(row_id)
-    except (ValueError, UnicodeDecodeError) as exc:
+        row_id = int(base64.urlsafe_b64decode((cursor + "=" * (-len(cursor) % 4)).encode()).decode())
+    except (ValueError, UnicodeError) as exc:
         raise ValueError("invalid cursor") from exc
+    if not 0 < row_id < 2**63:
+        raise ValueError("invalid cursor")
+    return row_id
 
 
 def _escaped(prefix: str) -> str:
@@ -164,6 +166,7 @@ def list_events(
     entity_type: Optional[str] = None,
     entity_id: Optional[int] = None,
     actor_id: Optional[int] = None,
+    workflow_id: Optional[int] = None,
     correlation_id: Optional[uuid.UUID] = None,
     occurred_from: Optional[datetime] = None,
     occurred_to: Optional[datetime] = None,
@@ -198,6 +201,12 @@ def list_events(
         stmt = stmt.where(AE.entity_id == entity_id)
     if actor_id is not None:
         stmt = stmt.where(AE.actor_id == actor_id)
+    if workflow_id is not None:
+        # the workflow itself (and its versions), and what its runs did
+        stmt = stmt.where(or_(
+            and_(AE.entity_type == "workflow", AE.entity_id == workflow_id),
+            and_(AE.entity_type == "workflow_instance", AE.data["workflow_id"].as_integer() == workflow_id),
+        ))
     if correlation_id is not None:
         stmt = stmt.where(AE.correlation_id == correlation_id)
     if kept is not None:
@@ -206,18 +215,93 @@ def list_events(
     if actor_id is not None or correlation_id is not None:
         # both would find what the entry itself doesn't say
         stmt = stmt.where(_sender_may_be_named())
+    # an entry that may say only its day is found by that day, or narrowing these
+    # down would give its time. The plain bounds are for the index
+    senderless = select(WorkflowInstance.id).where(
+        WorkflowInstance.id == AE.entity_id, WorkflowInstance.organisation_id == AE.organisation_id,
+        WorkflowInstance.requester_id.is_(None),
+    )
+    dated = and_(
+        AE.entity_type == "workflow_instance", _response().is_not(None), ~_is_named(), ~senderless.exists(),
+    )
+    shown = case((dated, func.date_trunc("day", AE.occurred_at, "UTC")), else_=AE.occurred_at)
     if occurred_from is not None:
-        stmt = stmt.where(AE.occurred_at >= occurred_from)
+        stmt = stmt.where(AE.occurred_at >= occurred_from, shown >= occurred_from)
     if occurred_to is not None:
-        stmt = stmt.where(AE.occurred_at < occurred_to)
+        stmt = stmt.where(AE.occurred_at < occurred_to + timedelta(days=1), shown < occurred_to)
     if cursor:
-        when, row_id = decode_cursor(cursor)
+        row_id = decode_cursor(cursor)
+        mine = AE.organisation_id.is_(None) if organisation_id is None else AE.organisation_id == organisation_id
+        when = db.scalar(select(AE.occurred_at).where(AE.id == row_id, mine))
+        if when is None:
+            raise ValueError("invalid cursor")
         stmt = stmt.where(tuple_(AE.occurred_at, AE.id) < tuple_(when, row_id))
     stmt = stmt.order_by(AE.occurred_at.desc(), AE.id.desc()).limit(limit + 1)
     rows = list(db.execute(stmt).scalars().all())
     more = len(rows) > limit
     rows = rows[:limit]
     return rows, encode_cursor(rows[-1]) if more and rows else None
+
+
+def has_workflow(db: Session, workflow_id: int, organisation_id: int) -> bool:
+    stmt = select(Workflow.id).where(Workflow.id == workflow_id, Workflow.organisation_id == organisation_id)
+    return db.scalar(stmt) is not None
+
+
+def lock_unchecked_runs(db: Session, *, before: datetime, limit: int) -> list[Row]:
+    """Runs with a chain not checked since `before`, the longest ago first,
+    held until the commit. Only for the nightly check's system session."""
+    stmt = (
+        select(
+            WorkflowInstance.id, WorkflowInstance.organisation_id, WorkflowInstance.chain_seq,
+            WorkflowInstance.chain_hash, WorkflowInstance.started_at,
+        )
+        .where(
+            WorkflowInstance.chain_seq.is_not(None),
+            or_(WorkflowInstance.chain_checked_at.is_(None), WorkflowInstance.chain_checked_at < before),
+        )
+        .order_by(WorkflowInstance.chain_checked_at.asc().nulls_first(), WorkflowInstance.id)
+        .limit(limit)
+        .with_for_update(skip_locked=True, key_share=True)
+    )
+    return list(db.execute(stmt).all())
+
+
+def chained_events(db: Session, instance_ids: Sequence[int], *, organisation_ids: set[int]) -> list[AE]:
+    """Everything about these runs, also entries outside the chain."""
+    stmt = select(AE).where(
+        AE.organisation_id.in_(organisation_ids), AE.entity_type == "workflow_instance",
+        AE.entity_id.in_(instance_ids),
+    )
+    return list(db.scalars(stmt))
+
+
+def chained_since(db: Session) -> Optional[datetime]:
+    """When the first entry that is still there was chained."""
+    return db.scalar(select(func.min(AE.occurred_at)).where(
+        AE.entity_type == "workflow_instance", AE.hash.is_not(None)
+    ))
+
+
+def recorded_findings(
+    db: Session, instance_ids: Sequence[int], *, organisation_ids: set[int]
+) -> set[tuple[int, int, str, int]]:
+    """What the check has already recorded about these runs, as (organisation,
+    instance, what, number)."""
+    instance = AE.data["instance_id"].as_integer()
+    stmt = select(AE.organisation_id, AE.data).where(
+        AE.organisation_id.in_(organisation_ids), AE.action == "audit.tampering_found", instance.in_(instance_ids),
+    )
+    return {(org, data["instance_id"], data["problem"], data["seq"]) for org, data in db.execute(stmt)}
+
+
+def mark_checked(db: Session, instance_ids: Sequence[int], *, at: datetime) -> None:
+    # updated_at is when the run last moved, which this doesn't
+    db.execute(
+        update(WorkflowInstance)
+        .where(WorkflowInstance.id.in_(instance_ids))
+        .values(chain_checked_at=at, updated_at=WorkflowInstance.updated_at)
+    )
 
 
 def responses(db: Session, ids: Iterable[int], *, organisation_id: Optional[int]) -> list[Row]:

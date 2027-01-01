@@ -89,23 +89,34 @@ def _table(step: Step, table_id: Optional[int]) -> DataTable:
     return table
 
 
-def _value(step: Step, table: DataTable, key: str, rule: Any) -> Filled:
+def _column(table: DataTable, key: str) -> dict[str, Any]:
     column = column_of(table.definition, key)
     if column is None:
         raise _failed("column_missing", table, key)
-    others = behind(step, rule)
-    # a field another workflow gave this one can outlive the response it came from
-    if not table_repository.are_kept(step.db, others, step.instance.organisation_id):
-        return None, set()
+    return column
+
+
+def fitted(step: Step, table: DataTable, key: str, rule: Any) -> Any:
+    """What a rule gives for a column, as it is stored. None: empty."""
+    column = _column(table, key)
     value = _readable(step, rule, step.value(rule))
     if column["type"] == "text":
         value = as_text(value)
     if values.is_empty(value) or (column["type"] == "number" and value == NOT_APPLICABLE):  # a scale's "N/A"
-        return None, others
+        return None
     try:
-        return values.stored(column["type"], value), others
+        return values.stored(column["type"], value)
     except values.Invalid:
         raise _failed("row_value_invalid", table, key) from None
+
+
+def _value(step: Step, table: DataTable, key: str, rule: Any) -> Filled:
+    _column(table, key)
+    others = behind(step, rule)
+    # a field another workflow gave this one can outlive the response it came from
+    if not table_repository.are_kept(step.db, others, step.instance.organisation_id):
+        return None, set()
+    return fitted(step, table, key, rule), others
 
 
 def _filled(step: Step, table: DataTable, rules: dict[str, Any]) -> dict[str, Filled]:
@@ -175,18 +186,24 @@ def _ensure_links_lead(step: Step, table: DataTable, before: dict[str, Any], aft
             raise _failed("row_link_missing", table, key)
 
 
+def merged(table: DataTable, before: Optional[dict[str, Any]], filled: dict[str, Any]) -> dict[str, Any]:
+    """The row with these columns filled. `before`: what it held, None for a new one."""
+    data = {key: value for key, value in (before or {}).items() if key not in filled}
+    data |= {key: value for key, value in filled.items() if value is not None}
+    for column in table.definition["columns"]:
+        # a row somebody else left without one isn't this step's to refuse
+        if column["required"] and column["key"] not in data and (before is None or column["key"] in filled):
+            raise _failed("row_value_missing", table, column["key"])
+    return data
+
+
 def _save(
     step: Step, table: DataTable, row: Optional[DataTableRow], filled: dict[str, Filled], *, anonymous: bool,
 ) -> DataTableRow:
     """A row nobody is named on: a workflow wrote it. One from an anonymous
     response has only the day, as its time could say who was there then."""
     before = row.data if row is not None else {}
-    data = {key: value for key, value in before.items() if key not in filled}
-    data |= {key: value for key, (value, _) in filled.items() if value is not None}
-    for column in table.definition["columns"]:
-        # a row somebody else left without one isn't this step's to refuse
-        if column["required"] and column["key"] not in data and (row is None or column["key"] in filled):
-            raise _failed("row_value_missing", table, column["key"])
+    data = merged(table, row.data if row is not None else None, {key: value for key, (value, _) in filled.items()})
     _ensure_links_lead(step, table, before, data)
     day = context.by_day(_now()) if anonymous else None
     if row is None:

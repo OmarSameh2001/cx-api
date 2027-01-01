@@ -59,7 +59,7 @@ def test_status_counts_days_down_to_the_last_day():
     ("POST", "/auth/refresh"), ("POST", "/auth/logout"), ("PUT", "/auth/me/preferences"),
     ("POST", "/auth/sso/google/link"), ("POST", "/passwords/forgot"), ("POST", "/passwords/reset"),
     ("POST", "/results/summary"), ("POST", "/results/export"), ("POST", "/results/query"),
-    ("POST", "/results/overview"), ("POST", "/forms/7/dry-run"), ("POST", "/workflows/7/check"),
+    ("POST", "/results/overview"), ("POST", "/forms/7/dry-run"), ("POST", "/workflows/7/check"), ("POST", "/workflows/7/simulate"),
     ("POST", "/notifications/read-all"), ("POST", "/notifications/5/read"), ("POST", "/notifications/5/unread"),
 ])
 def test_what_an_expired_organisation_can_still_do(method, path):

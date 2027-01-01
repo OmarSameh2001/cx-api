@@ -10,7 +10,7 @@ from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
 
 from . import controller
-from .dto import AuditCatalogue, AuditPage, AuditQuery
+from .dto import AuditCatalogue, AuditExportQuery, AuditPage, AuditQuery
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
@@ -24,6 +24,17 @@ def list_events(
 ):
     """The caller's organisation's log, newest first."""
     return controller.list_events(db, payload, employee)
+
+
+@router.get("/export")
+@require_permission("audit:read")
+def export_events(
+    payload: Annotated[AuditExportQuery, Query()],
+    db: Session = Depends(get_db),
+    employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The list's entries as a CSV file, at most 10000."""
+    return controller.export_events(db, payload, employee)
 
 
 @router.get("/catalogue", response_model=AuditCatalogue)

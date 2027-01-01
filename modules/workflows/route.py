@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 from common import i18n
 from common.decorator.permission import require_permission
 from common.dto import CleanStr, Page
+from common.rate_limit import enforce
+from config import FormsEnv
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -18,6 +20,8 @@ from .dto import (
     FormFieldsRead,
     InputsRead,
     ReferencesRead,
+    SimulationRead,
+    SimulationRequest,
     VersionRead,
     VersionSummary,
     WorkflowCreate,
@@ -123,6 +127,19 @@ def check_workflow(
 ):
     """What the saved draft still needs before it can be published."""
     return controller.check_workflow(db, workflow_id, employee, i18n.request_locale(request))
+
+
+@router.post("/{workflow_id}/simulate", response_model=SimulationRead)
+@require_permission("workflows:update")
+def simulate_workflow(
+    workflow_id: int, payload: SimulationRequest, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Walks the draft, or `document` in its place, as a response with these
+    answers would: the steps, whom they ask and where it ends. Nothing is
+    saved, sent or logged."""
+    enforce(f"workflow-simulate:{employee.id}", FormsEnv.DRY_RUNS_PER_MINUTE, 60)
+    return controller.simulate_workflow(db, workflow_id, payload, employee, i18n.request_locale(request))
 
 
 @router.post("/{workflow_id}/publish", response_model=WorkflowRead)

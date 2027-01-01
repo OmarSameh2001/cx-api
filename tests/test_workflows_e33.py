@@ -150,6 +150,7 @@ ROUTES = [
     ("GET", "/workflows/1/inputs", "read", None),
     ("PATCH", "/workflows/1", "update", {"name": "Taken"}),
     ("POST", "/workflows/1/check", "read", None),
+    ("POST", "/workflows/1/simulate", "update", {}),
     ("POST", "/workflows/1/publish", "publish", None),
     ("POST", "/workflows/1/retire", "publish", None),
     ("GET", "/workflows/1/versions", "read", None),

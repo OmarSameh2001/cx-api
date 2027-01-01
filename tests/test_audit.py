@@ -295,7 +295,7 @@ def test_a_bad_cursor_is_a_422(client):
 
 def test_cursors_round_trip():
     row = stored(id=41)
-    assert audit_repo.decode_cursor(audit_repo.encode_cursor(row)) == (row.occurred_at, 41)
+    assert audit_repo.decode_cursor(audit_repo.encode_cursor(row)) == 41
 
 
 def test_platform_entries_are_for_platform_admins_only(client, monkeypatch):
@@ -367,7 +367,10 @@ def test_anyone_who_may_open_a_role_sees_its_history_without_ips(client, history
 def test_auditors_also_see_the_ip(client, history, monkeypatch):
     monkeypatch.setattr(roles_repo, "get_role", lambda db, rid, org: ROLE)
     res = client.get("/audit/records/role/1", headers=employee_token(permissions=["roles:read", "audit:read"]))
-    assert res.json()["items"][0]["ip"] == "10.0.0.1"
+    assert res.json()["items"][0]["ip"] is None and res.json()["items"][0]["masked"] is True
+    # addresses are only for organisation admins (E4.4)
+    admin = employee_token(permissions=["roles:read", "audit:read"], is_admin=True)
+    assert client.get("/audit/records/role/1", headers=admin).json()["items"][0]["ip"] == "10.0.0.1"
 
 
 def test_a_record_the_caller_cannot_open_has_no_history_for_them(client, history, monkeypatch):

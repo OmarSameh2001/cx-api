@@ -421,7 +421,7 @@ def test_a_step_that_should_have_been_taken_is_late(runs, values):
 # --- who may see it ---
 
 
-PATHS = [("GET", "/1"), ("POST", "/1/cancel"), ("POST", "/1/retry")]
+PATHS = [("GET", "/1"), ("GET", "/1/path"), ("POST", "/1/cancel"), ("POST", "/1/retry")]
 
 
 @pytest.mark.parametrize("method, path", PATHS)

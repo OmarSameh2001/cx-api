@@ -130,6 +130,12 @@ class WorkflowInstance(Base):
     error: Mapped[Optional[str]] = mapped_column(String(64))
     error_node_id: Mapped[Optional[str]] = mapped_column(String(40))
 
+    # the head of its history's hash chain, and when that was last checked
+    # (modules/audit/chain.py)
+    chain_seq: Mapped[Optional[int]] = mapped_column(Integer)
+    chain_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    chain_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
@@ -142,6 +148,9 @@ class WorkflowInstance(Base):
         # one per workflow, not per version: a response that is submitted and
         # then graded, or an event replayed after a new version, starts no
         # second. Another workflow may run it again for the same response
+        # those the nightly check takes next
+        Index("ix_workflow_instances_chain_checked", "chain_checked_at", "id",
+              postgresql_where=text("chain_seq IS NOT NULL")),
         Index("uq_workflow_instances_workflow_submission", "workflow_id", "submission_id", unique=True,
               postgresql_where=text("parent_id IS NULL")),
         # a step run twice starts one; also the index that finds the children

@@ -6,7 +6,7 @@ from common.dto import Page
 from modules.auth.dto import EmployeePrincipal
 
 from . import service
-from .dto import InstanceRead, InstanceSummary, StuckInstance
+from .dto import InstancePath, InstanceRead, InstanceSummary, StuckInstance
 
 
 def list_instances(
@@ -26,6 +26,10 @@ def list_stuck(
 
 def get_instance(db: Session, instance_id: int, employee: EmployeePrincipal, locale: str) -> InstanceRead:
     return service.get_instance(db, instance_id, employee, locale)
+
+
+def get_path(db: Session, instance_id: int, employee: EmployeePrincipal) -> InstancePath:
+    return service.get_path(db, instance_id, employee)
 
 
 def cancel(db: Session, instance_id: int, employee: EmployeePrincipal, locale: str) -> InstanceRead:

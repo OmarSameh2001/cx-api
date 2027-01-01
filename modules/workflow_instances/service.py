@@ -19,7 +19,10 @@ from sqlalchemy.orm import Session
 from common import i18n
 from common.dto import Page
 from common.errors import AppError
+from modules.audit import access as audit_access
+from modules.audit.model import AuditEvent
 from modules.auth.dto import EmployeePrincipal
+from modules.data_tables import repository as data_tables_repository
 from modules.data_tables import service as data_tables_service
 from modules.forms import behaviour
 from modules.submissions import repository as submissions_repository
@@ -32,7 +35,10 @@ from modules.workflows.model import WorkflowInstance, WorkflowVersion
 from modules.workflows.steps import record, wake
 
 from . import repository
-from .dto import ChildInstance, InstanceRead, InstanceStep, InstanceSummary, StuckInstance
+from .dto import (
+    ChildInstance, InstancePath, InstanceRead, InstanceStep, InstanceSummary, PathDocument, PathEdge, PathNode, StuckInstance,
+    VisitedStep,
+)
 
 READ, CHANGE = "workflows:read", "workflows:publish"
 # why a run stopped, when the same step can only stop for it again
@@ -186,6 +192,98 @@ def _read(
 def get_instance(db: Session, instance_id: int, employee: EmployeePrincipal, locale: str) -> InstanceRead:
     instance, submission = _get(db, instance_id, employee)
     return _read(db, instance, submission, employee, locale)
+
+
+def _tables_behind(
+    db: Session, conditions: list[dict[str, Any]], nodes: dict[str, dict[str, Any]], organisation_id: int
+) -> set[Optional[int]]:
+    """The data tables whose rows these condition nodes went by. None among
+    them: one that can't be told any more."""
+    paths = [
+        path for node in conditions for branch in (node.get("config") or {}).get("branches") or []
+        for path in context.paths(branch.get("when"))
+    ]
+    refs = [context.parse_ref(path) if path is not None else None for path in paths]
+    behind: set[Optional[int]] = {None} if None in paths else set()
+    linked = []
+    for ref in refs:
+        if ref is None or ref.root != "rows":
+            continue
+        run = (nodes.get(ref.name, {}).get("config") or {}).get("run") or {}
+        behind.add(run.get("table_id"))
+        if ref.linked is not None:
+            linked.append((run.get("table_id"), ref.key))
+    if linked:
+        found = data_tables_repository.get_tables(db, sorted({i for i, _ in linked if i is not None}), organisation_id)
+        for table_id, key in linked:
+            columns = found[table_id].definition["columns"] if table_id in found else []
+            behind.add(next((c.get("table_id") for c in columns if c["key"] == key), None))
+    return behind
+
+
+def _since_restart(entries: list[AuditEvent]) -> list[AuditEvent]:
+    """One entry for each time it came to a node: a step that waited has others
+    before the one it left by."""
+    last = max((i for i, e in enumerate(entries) if (e.data or {}).get("resubmitted")), default=-1)
+    left: list[AuditEvent] = []
+    for entry in entries[last + 1:]:
+        before = left[-1].data if left else None
+        if before is not None and before.get("port") is None and before.get("node") == entry.data.get("node"):
+            left.pop()
+        left.append(entry)
+    return left
+
+
+def get_path(db: Session, instance_id: int, employee: EmployeePrincipal) -> InstancePath:
+    """Nothing of the way where the step is blank (_summary), on any anonymous
+    response (audit.access: every turn narrows down who sent it), or when a
+    condition went by a data table the caller can't read, as the next step says
+    which way, or by another response's answers or one they may not review."""
+    instance, submission = _get(db, instance_id, employee)
+    organisation_id = employee.organisation_id
+    run = repository.get_run(db, instance.id, organisation_id)
+    document = instance.version.document
+    nodes = {n["id"]: n for n in document.get("nodes", [])}
+    hidden = context.hides_sender(**_about(run)) or (submission is not None and context.is_anonymous(submission))
+    entries = [] if hidden else _since_restart(repository.steps_taken(db, instance.id, organisation_id))
+    if not hidden:
+        passed = {e.data["node"] for e in entries if audit_access.passed_condition(e)}
+        tables = _tables_behind(db, [nodes[i] for i in sorted(passed) if i in nodes], nodes, organisation_id)
+        hidden = bool(tables) and (
+            None in tables or not tables <= data_tables_service.readable_ids(db, tables, employee)
+        )
+    if not hidden:
+        # the next step says which way a condition went, so leaving out its port
+        # isn't enough. Data tables were looked at above
+        hidden = any(
+            i not in nodes or context.reads_other_answers(nodes[i], child=instance.parent_id is not None, tables=False)
+            for i in passed
+        ) or not audit_access.unreviewed_rows(db, entries, employee).isdisjoint(
+            e.id for e in entries if audit_access.passed_condition(e)
+        )
+    return InstancePath(
+        id=instance.id, workflow_id=instance.workflow_id, workflow_name=run.workflow_name,
+        version=instance.version.number, status=instance.status,
+        document=PathDocument(
+            nodes=[
+                PathNode(id=n["id"], type=n["type"], name=n.get("name") or "", position=n.get("position") or {"x": 0, "y": 0})
+                for n in nodes.values()
+            ],
+            edges=[
+                PathEdge(id=e["id"], source=e["source"], port=e.get("port") or "next", target=e["target"])
+                for e in document.get("edges", [])
+            ],
+        ),
+        visited=[] if hidden else [
+            VisitedStep(
+                n=n, node_id=e.data["node"], at=e.occurred_at,
+                port=e.data.get("port"),
+            )
+            for n, e in enumerate(entries, start=1)
+        ],
+        current_node_id=instance.current_node_id if not hidden and instance.status in ("running", "waiting", "failed") else None,
+        error_node_id=None if hidden else instance.error_node_id, hidden=hidden,
+    )
 
 
 # --- changing --------------------------------------------------------------------

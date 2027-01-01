@@ -20,6 +20,8 @@ class AuditQuery(BaseModel):
     entity_type: Optional[str] = Field(default=None, max_length=24)
     entity_id: Optional[int] = None
     actor_id: Optional[int] = None
+    # events of this workflow, its versions and its runs
+    workflow_id: Optional[int] = None
     correlation_id: Optional[uuid.UUID] = None
     # occurred_from <= occurred_at < occurred_to
     occurred_from: Optional[datetime] = None
@@ -41,6 +43,12 @@ class AuditQuery(BaseModel):
         if self.occurred_from and self.occurred_to and self.occurred_from >= self.occurred_to:
             raise ValueError("occurred_from must be before occurred_to")
         return self
+
+
+class AuditExportQuery(AuditQuery):
+    """The list's filters; `cursor` and `limit` are ignored."""
+
+    format: Literal["csv"] = "csv"
 
 
 class Change(BaseModel):
@@ -69,6 +77,8 @@ class AuditEventRead(BaseModel):
     correlation_id: Optional[uuid.UUID]
     changes: list[Change]
     data: Optional[dict[str, Any]]
+    # values were kept from this reader, who isn't an organisation admin
+    masked: bool = False
 
 
 class AuditPage(BaseModel):
