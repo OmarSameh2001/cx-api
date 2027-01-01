@@ -151,6 +151,11 @@ ACTIONS: dict[str, Action] = {
     "dashboard.created": Action(S.INFO, "Dashboard created"),
     "dashboard.updated": Action(S.INFO, "Dashboard changed"),
     "dashboard.deleted": Action(S.NOTICE, "Dashboard deleted"),
+    # data from outside (E4.6): never where it comes from, nor its rows
+    "dataset.created": Action(S.NOTICE, "Dataset created"),
+    "dataset.updated": Action(S.NOTICE, "Dataset changed"),
+    "dataset.refreshed": Action(S.INFO, "Dataset read again"),
+    "dataset.deleted": Action(S.WARNING, "Dataset deleted"),
     "saved_query.created": Action(S.INFO, "Chart query saved"),
     "saved_query.deleted": Action(S.INFO, "Saved chart query deleted"),
     "customer.created": Action(S.INFO, "Customer added"),
@@ -307,6 +312,9 @@ TRACKED: dict[str, Tracked] = {
     # a dashboard (E3.8): that its charts changed is recorded by the service,
     # never what they ask
     "Dashboard": Tracked("dashboard", fields=("name",), title_attr="name"),
+    "Dataset": Tracked(
+        "dataset", fields=("name", "kind", "role_ids"), sets=frozenset({"role_ids"}), title_attr="name",
+    ),
     "SavedQuery": Tracked("saved_query", fields=("name",), title_attr="name"),
     "Form": Tracked(
         "form",

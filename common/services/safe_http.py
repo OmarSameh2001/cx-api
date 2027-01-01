@@ -226,16 +226,15 @@ def _session() -> requests.Session:
     return session
 
 
-def post_json(url: str, payload: Any, *, timeout: float | None = None, text_reply: bool = False) -> Any:
-    """POSTs JSON and returns the decoded JSON reply (or, with text_reply,
-    the reply as text: Slack webhooks answer "ok"). `timeout` is for the whole
-    call. Raises UnsafeUrl or HttpFailure."""
+def _call(method: str, url: str, *, timeout: float | None, text_reply: bool = False, max_bytes: int, **sent: Any) -> Any:
+    """The decoded JSON reply, or with `text_reply` the reply as text.
+    `timeout` is for the whole call. Raises UnsafeUrl or HttpFailure."""
     check_url(url)
     timeout = timeout or Env.CONNECTORS_TIMEOUT_SECONDS
     session, limit = _session(), _TimeLimit(timeout)
     token = _limit.set(limit)
     try:
-        with session.post(url, json=payload, timeout=timeout, allow_redirects=False, stream=True) as response:
+        with session.request(method, url, **sent, timeout=timeout, allow_redirects=False, stream=True) as response:
             if 300 <= response.status_code < 400:
                 raise HttpFailure("redirect", retryable=False, status=response.status_code)
             if response.status_code >= 500 or response.status_code == 429:
@@ -245,7 +244,7 @@ def post_json(url: str, payload: Any, *, timeout: float | None = None, text_repl
             body = bytearray()
             for chunk in response.raw.stream(65536, decode_content=False):
                 body.extend(chunk)
-                if len(body) > MAX_RESPONSE_BYTES:
+                if len(body) > max_bytes:
                     raise HttpFailure("too_large", retryable=False, status=response.status_code)
             if limit.expired:  # what was cut off can look like the end
                 raise HttpFailure("timeout", retryable=True)
@@ -265,3 +264,12 @@ def post_json(url: str, payload: Any, *, timeout: float | None = None, text_repl
         _limit.reset(token)
         limit.stop()
         session.close()
+
+
+def post_json(url: str, payload: Any, *, timeout: float | None = None, text_reply: bool = False) -> Any:
+    """POSTs JSON. With `text_reply` the reply is text: Slack webhooks answer "ok"."""
+    return _call("POST", url, timeout=timeout, text_reply=text_reply, max_bytes=MAX_RESPONSE_BYTES, json=payload)
+
+
+def get_json(url: str, *, timeout: float | None = None, max_bytes: int | None = None) -> Any:
+    return _call("GET", url, timeout=timeout, max_bytes=max_bytes or MAX_RESPONSE_BYTES)

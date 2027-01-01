@@ -171,7 +171,8 @@ def read_rows(kind: str, data: bytes) -> tuple[list[Row], list[Problem]]:
 
 
 def read_columns(
-    wanted: Sequence[Column], data: bytes, *, header_key: Callable[[Any], Optional[str]] = _header_key
+    wanted: Sequence[Column], data: bytes, *, header_key: Callable[[Any], Optional[str]] = _header_key,
+    max_rows: Optional[int] = None,
 ) -> tuple[list[Row], list[Problem]]:
     """The data rows with their cells checked one by one (required, length,
     email, yes/no), and the problems found. Raises when the file can't be read."""
@@ -204,8 +205,8 @@ def read_columns(
             cells = {k: _cell(v) for k, v in zip(keys, line) if k is not None}
             if not any(cells.values()):
                 continue
-            if len(rows) >= MAX_ROWS:
-                raise AppError(422, "imports.too_many_rows", max=MAX_ROWS)
+            if len(rows) >= (max_rows or MAX_ROWS):
+                raise AppError(422, "imports.too_many_rows", max=max_rows or MAX_ROWS)
             values: dict[str, Any] = {}
             for key, column in columns.items():
                 value = cells.get(key)

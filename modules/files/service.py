@@ -523,6 +523,8 @@ def add(
             if not _can_manage_org(actor, organisation_id):
                 raise AppError(403, "files.logo_admin_only")
             form_id = field_id = None
+        elif purpose == "dataset":
+            raise AppError(403, "files.kind_not_allowed")  # only through /datasets
 
     limits = _limits(db, organisation_id=organisation_id, purpose=purpose, field=question_field)
     _check_limits(limits, content_type=content_type, size=size)

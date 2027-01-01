@@ -70,8 +70,16 @@ class SourceRef(BaseModel):
     name: str
 
 
+class OtherSource(BaseModel):
+    # as a query names it: {"type": "table", "table_id": 4}
+    source: dict[str, Any]
+    name: str
+
+
 class SourceList(BaseModel):
     items: list[SourceRef]
+    # workflows, data tables and datasets (E4.6)
+    others: list[OtherSource] = []
 
 
 class Option(BaseModel):
@@ -79,7 +87,7 @@ class Option(BaseModel):
     label: str
 
 
-FieldKind = Literal["date", "unit", "branch", "employee", "status", "choice", "boolean", "number"]
+FieldKind = Literal["date", "unit", "branch", "employee", "status", "choice", "boolean", "number", "text"]
 
 
 class SourceField(BaseModel):
@@ -97,6 +105,31 @@ class SourceField(BaseModel):
 
 class SourceRead(SourceRef):
     fields: list[SourceField]
+
+
+class OtherSourceRead(OtherSource):
+    fields: list[SourceField]
+
+
+class LostField(BaseModel):
+    field: str
+    # what it was called, when that is known
+    label: str
+
+
+class BrokenWidget(BaseModel):
+    """A chart that can't be drawn from its source as it is now (T4.6.7)."""
+    dashboard_id: int
+    dashboard: str
+    widget_id: str
+    title: str
+    source_name: str
+    # what it asks for that is gone; empty when a field is of another type now
+    missing: list[LostField]
+
+
+class BrokenWidgets(BaseModel):
+    items: list[BrokenWidget]
 
 
 # --- queries -----------------------------------------------------------------------
@@ -160,7 +193,8 @@ class SavedQueryCreate(_Body):
 class SavedQueryRead(BaseModel):
     id: int
     name: str
-    form_id: int
+    # None: of another source, which the definition names
+    form_id: Optional[int]
     definition: dict[str, Any]
     created_by_me: bool
     can_delete: bool

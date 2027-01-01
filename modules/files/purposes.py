@@ -86,6 +86,13 @@ PURPOSES: dict[str, Purpose] = {
             # logos are shown on every page; a longer link saves refetching
             link_ttl_seconds=3600,
         ),
+        # what a dataset was made from (E4.6): stored by the server, and given to nobody
+        Purpose(
+            "dataset", max_mb=2, attach_types=("dataset",),
+            allowed_types=(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "application/json",
+            ),
+        ),
     )
 }
 

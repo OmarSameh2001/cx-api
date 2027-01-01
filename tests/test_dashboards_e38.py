@@ -94,12 +94,12 @@ def world(monkeypatch):
         return [r for r in rows if r.organisation_id == organisation_id and (
             everything or r.created_by == employee_id or made_by(None, forms_of(r), organisation_id, employee_id))]
 
-    def list_dashboards(db, organisation_id, *, employee_id, everything, q, limit, offset):
+    def list_dashboards(db, organisation_id, *, employee_id, everything, q, limit, offset, keys=()):
         w.listed.append((organisation_id, employee_id, everything, q, limit, offset))
         rows = mine(w.dashboards.values(), organisation_id, employee_id, everything, lambda r: r.form_ids)
         return rows, len(rows)
 
-    def list_queries(db, organisation_id, *, employee_id, everything, form_id):
+    def list_queries(db, organisation_id, *, employee_id, everything, form_id, keys=(), source_key=None):
         rows = mine(w.queries.values(), organisation_id, employee_id, everything, lambda r: [r.form_id])
         return [r for r in rows if form_id in (None, r.form_id)]
 
@@ -296,7 +296,8 @@ def test_the_sources_are_the_forms_the_caller_can_see(client, monkeypatch, world
     asked = []
     monkeypatch.setattr(repository, "list_forms", lambda db, org, **kw: asked.append((org, kw)) or [(7, "Visit")])
     for token in (ADMIN, REVIEWER, AUTHOR):
-        assert client.get("/dashboards/sources", headers=token).json() == {"items": [{"form_id": 7, "name": "Visit"}]}
+        assert client.get("/dashboards/sources", headers=token).json() == {
+            "items": [{"form_id": 7, "name": "Visit"}], "others": []}
     assert asked == [(MINE, {"created_by": None}), (MINE, {"created_by": None}), (MINE, {"created_by": 1})]
 
 
@@ -671,7 +672,9 @@ def test_the_lists_are_filtered_in_sql(which):
         assert ("ANY (dashboards.form_ids)" if which == "dashboards" else "saved_queries.form_id IN (SELECT forms.id") in sql
     ran.clear()
     list_(Db(), MINE, employee_id=5, everything=True)
-    assert all("created_by" not in str(s).split("WHERE")[1] and MINE in held(s) for s in ran)
+    # every form's, and not those on other sources alone (E4.6)
+    everything = "cardinality(dashboards.form_ids) > " if which == "dashboards" else "saved_queries.form_id IS NOT NULL"
+    assert all("forms.created_by" not in str(s) and everything in str(s) and MINE in held(s) for s in ran)
 
 
 # --- saving ------------------------------------------------------------------------

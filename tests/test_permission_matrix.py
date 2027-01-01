@@ -57,6 +57,14 @@ EXCEPTIONS = {
         ("GET", "/data-tables/{table_id}/export"),
     )},
     ("POST", "/data-tables"): "data_tables:update",
+    # datasets (E4.6): the same, with the dataset's own list of roles. Making
+    # one and reading it again are editing
+    ("GET", "/datasets"): ("datasets:read", "datasets:update"),
+    ("GET", "/datasets/{dataset_id}"): ("datasets:read", "datasets:update"),
+    ("POST", "/datasets/file"): "datasets:update",
+    ("POST", "/datasets/url"): "datasets:update",
+    ("POST", "/datasets/database"): "datasets:update",
+    ("POST", "/datasets/{dataset_id}/refresh"): "datasets:update",
     # asked before changing or deleting a table, by whoever may (E4.3)
     ("GET", "/data-tables/{table_id}/versions"): "data_tables:update",
     ("GET", "/data-tables/{table_id}/usage"): ("data_tables:update", "data_tables:delete"),
@@ -143,7 +151,8 @@ SAMPLE = {"uuid": "00000000-0000-0000-0000-000000000001", "int": "1"}
 
 def _fill(path):
     return re.sub(r"\{(\w+)\}", lambda m: SAMPLE["uuid"] if m.group(1) in {
-        "keyword_id", "mention_id", "rule_id", "delivery_id", "config_id", "tenant_id"} else SAMPLE["int"], path)
+        "keyword_id", "mention_id", "rule_id", "delivery_id", "config_id", "tenant_id"} else SAMPLE["int"],
+        path.replace("{kind}", "table"))
 
 
 RUNTIME = [(m, p, n) for m, p, n in GUARDED if m in ("GET", "DELETE")]

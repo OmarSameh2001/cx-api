@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, Query, Request, status
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, status
 from sqlalchemy.orm import Session
 
 from common import i18n
@@ -13,6 +13,7 @@ from modules.auth.route import current_employee
 
 from . import controller
 from .dto import (
+    BrokenWidgets, OtherSourceRead,
     DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, QueryResult, QueryRun, ReadyMade,
     SavedQueryCreate, SavedQueryList, SavedQueryRead, SourceList, SourceRead,
 )
@@ -22,6 +23,9 @@ from .dto import (
 router = APIRouter(prefix="/dashboards", tags=["dashboards"])
 
 QUERIES_PER_MINUTE = 300
+
+OtherKind = Literal["workflow", "workflow_tasks", "table", "dataset"]
+SourceId = Annotated[int, Path(ge=1, le=2_147_483_647)]
 
 
 @router.get("", response_model=Page[DashboardSummary])
@@ -60,6 +64,26 @@ def get_source(
     return controller.get_source(db, form_id, employee, i18n.request_locale(request))
 
 
+@router.get("/sources/{kind}/{source_id}", response_model=OtherSourceRead)
+@require_permission("dashboards:read")
+def get_other_source(
+    kind: OtherKind, source_id: SourceId, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.get_other_source(db, kind, source_id, employee, i18n.request_locale(request))
+
+
+@router.get("/sources/{kind}/{source_id}/broken", response_model=BrokenWidgets)
+@require_permission("dashboards:read")
+def broken_by_source(
+    kind: OtherKind, source_id: SourceId,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The charts, on dashboards the caller can open, that ask for a column the
+    source no longer has."""
+    return controller.broken_by_source(db, kind, source_id, employee)
+
+
 # POST, not GET: the query is a JSON document. It reads only.
 @router.post("/query", response_model=QueryResult)
 @require_permission("dashboards:read")
@@ -86,9 +110,11 @@ def get_ready_made(
 @require_permission("dashboards:read")
 def list_queries(
     form_id: Optional[int] = Query(default=None, ge=1),
+    # another source than a form: "table:4"
+    source: Optional[str] = Query(default=None, pattern=r"^(workflow|workflow_tasks|table|dataset):[1-9][0-9]{0,9}$"),
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.list_queries(db, employee, form_id=form_id)
+    return controller.list_queries(db, employee, form_id=form_id, source=source)
 
 
 @router.post("/queries", response_model=SavedQueryRead, status_code=status.HTTP_201_CREATED)
@@ -114,6 +140,15 @@ def get_dashboard(
     dashboard_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.get_dashboard(db, dashboard_id, employee)
+
+
+@router.get("/{dashboard_id}/broken", response_model=BrokenWidgets)
+@require_permission("dashboards:read")
+def broken_widgets(
+    dashboard_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The dashboard's charts that can't be drawn from their sources any more."""
+    return controller.broken_widgets(db, dashboard_id, employee)
 
 
 @router.patch("/{dashboard_id}", response_model=DashboardRead)

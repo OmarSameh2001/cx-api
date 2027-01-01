@@ -6,7 +6,7 @@ hold only what the plan names. A 1.x change can add optional fields, never
 remove one.
 """
 
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 from pydantic_core import PydanticCustomError
@@ -31,6 +31,35 @@ class FormSource(Part):
     """A form's responses."""
     type: Literal["form"]
     form_id: RowId
+
+
+class WorkflowSource(Part):
+    """The runs of a workflow (E4.6)."""
+    type: Literal["workflow"]
+    workflow_id: RowId
+
+
+class WorkflowTasksSource(Part):
+    """What a workflow asked people to do: its steps with a person and a deadline."""
+    type: Literal["workflow_tasks"]
+    workflow_id: RowId
+
+
+class TableSource(Part):
+    """The rows of a data table."""
+    type: Literal["table"]
+    table_id: RowId
+
+
+class DatasetSource(Part):
+    """Data from outside: a file, a URL or a database (modules/datasets)."""
+    type: Literal["dataset"]
+    dataset_id: RowId
+
+
+Source = Annotated[
+    Union[FormSource, WorkflowSource, WorkflowTasksSource, TableSource, DatasetSource], Field(discriminator="type"),
+]
 
 
 class Measure(Part):
@@ -61,7 +90,7 @@ class Sort(Part):
 
 class Query(Document):
     schema_: Literal["query/1.0"] = Field(default="query/1.0", alias="schema")
-    source: FormSource
+    source: Source
     measures: list[Measure] = Field(min_length=1, max_length=20)
     dimensions: list[Dimension] = Field(default=[], max_length=5)
     filters: Optional[Rule] = None

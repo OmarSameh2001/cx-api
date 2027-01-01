@@ -165,6 +165,10 @@ def _hides_sender():
     return or_(nobody_kept, Submission.anonymised_at.is_not(None), not_(sender_may_be_told()))
 
 
+# for charts of workflows (E4.6)
+hides_sender = _hides_sender
+
+
 def shown_unit():
     """The unit a submission may be said to be from: what anyone sees, groups
     by or filters on. The counted unit, but when its sender may not be told

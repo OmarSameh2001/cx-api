@@ -25,6 +25,9 @@ class PermissionKey:
         "data_tables",
         # dashboards (E3.8); whose responses a chart shows is the results rule
         "dashboards",
+        # data from outside for dashboards (E4.6); only the admin role holds
+        # them until the admin grants them to another
+        "datasets",
     ]
 
     ACTIONS = [
@@ -45,6 +48,8 @@ class PermissionKey:
         "data_tables": ["read", "update", "delete"],
         # creating one needs update
         "dashboards": ["read", "update", "delete"],
+        # creating one needs update
+        "datasets": ["read", "update", "delete"],
     }
 
     # Resources that used to be role permissions and must not be any more.

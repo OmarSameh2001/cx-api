@@ -235,6 +235,13 @@ def scope_of(
     return form, _visible_units(employee), "units"
 
 
+def units_of(employee: EmployeePrincipal) -> tuple[Optional[set[int]], str]:
+    """scope_of for what isn't a form's: the caller's units (None: no limit) and what they cover."""
+    if reviews_whole_organisation(employee, None):
+        return None, "organisation"
+    return _visible_units(employee), "units"
+
+
 def _scope(
     db: Session, *, employee: EmployeePrincipal, form_id: Optional[int], filters: ResultsFilters
 ) -> tuple[Optional[Any], Units, str]:

@@ -83,6 +83,7 @@ def store(monkeypatch):
                  "existing_rows", "rows_with", "texts_of", "rows_after", "add_rows", "forget_sources"):
         monkeypatch.setattr(repository, name, getattr(store, name))
     monkeypatch.setattr(workflows_repository, "versions_in_use", lambda db, organisation_id: [])
+    monkeypatch.setattr("modules.dashboards.repository.forget_source", lambda db, organisation_id, key: None)
     monkeypatch.setattr(service.employees_repository, "names_in_organisation",
                         lambda db, ids, organisation_id: {1: "Mona Adel"} if organisation_id == MINE else {})
     roles = {MINE: {READER, WRITER, OUTSIDER}, OTHER: {THEIRS}}

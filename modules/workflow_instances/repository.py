@@ -53,7 +53,7 @@ def list_runs(
     """A page of them, last changed first, and how many there are in all. One
     that another run started isn't among them where that could say who sent the
     response (service._summary leaves out the same), unless it failed."""
-    stmt = _runs(organisation_id).where(_may_be_listed())
+    stmt = _runs(organisation_id).where(may_be_listed())
     if status is not None:
         stmt = stmt.where(WorkflowInstance.status == status)
     if workflow_id is not None:
@@ -90,7 +90,7 @@ def _step_may_be_told() -> Any:
     return or_(WorkflowInstance.requester_id.is_(None), named)
 
 
-def _may_be_listed() -> Any:
+def may_be_listed() -> Any:
     """Not one that another run started where that could say who sent the
     response, unless it failed: then somebody has to see it."""
     return or_(WorkflowInstance.parent_id.is_(None), WorkflowInstance.status == "failed", _step_may_be_told())
@@ -112,7 +112,7 @@ def list_stuck(
         _step_may_be_told(),
     )
     reason = case((failed, "failed"), (late, "late"), else_="nobody").label("reason")
-    stmt = _runs(organisation_id, reason).where(or_(failed, late, nobody), _may_be_listed())
+    stmt = _runs(organisation_id, reason).where(or_(failed, late, nobody), may_be_listed())
     return _page(db, stmt, kept=kept, limit=limit, offset=offset)
 
 

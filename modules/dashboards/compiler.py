@@ -81,7 +81,7 @@ def literal(f: SourceField, value: Any, path: str) -> Any:
         return value
     elif f.type == "boolean" and isinstance(value, bool):
         return value
-    elif f.type in ("choice", "status") and isinstance(value, str):
+    elif f.type in ("choice", "status", "text") and isinstance(value, str):
         return value
     elif f.type == "date" and isinstance(value, str) and _DAY.fullmatch(value):
         try:
@@ -96,6 +96,8 @@ def literals(f: SourceField, values: Sequence[Any], path: str) -> list[Any]:
 
 
 class _Compiler:
+    collation = "C"  # by code point, as the engine
+
     def __init__(self, fields: dict[str, SourceField], scope: Scope, responses):
         self.fields, self.scope, self.r = fields, scope, responses.c
         self.joins = _Joins(responses)
@@ -309,7 +311,7 @@ class _Compiler:
             raise _unsupported(path)
         value, column = literal(f, value, at), self._value(f)
         if isinstance(value, str):
-            column = cast(column, Text).collate("C")  # by code point, as the engine
+            column = cast(column, Text).collate(self.collation)
         op = op if left is not None else _FLIPPED[op]
         return _is_true({"<": column < value, "<=": column <= value, ">": column > value, ">=": column >= value}[op])
 

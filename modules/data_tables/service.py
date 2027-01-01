@@ -83,6 +83,10 @@ def _get(db: Session, table_id: int, employee: EmployeePrincipal) -> DataTable:
     return row
 
 
+# for charts (E4.6)
+get_readable = _get
+
+
 def _locked(db: Session, table_id: int, employee: EmployeePrincipal, *, shared: bool = False) -> DataTable:
     repository.lock_table(db, table_id, employee.organisation_id, shared=shared)
     return _get(db, table_id, employee)
@@ -101,6 +105,16 @@ def _readable(db: Session, table_ids: Iterable[int], employee: EmployeePrincipal
     """Those of the tables the caller may read."""
     found = repository.get_tables(db, sorted(set(table_ids)), employee.organisation_id)
     return {i: t for i, t in found.items() if _may(t, employee, "read")}
+
+
+def readable_tables(db: Session, employee: EmployeePrincipal) -> list[DataTable]:
+    """Every table the caller may read, by name."""
+    if not _manages(employee) and "data_tables:read" not in employee.permissions:
+        return []
+    rows, _ = repository.list_tables(
+        db, employee.organisation_id, role_id=employee.role_id, everything=_manages(employee), limit=1000,
+    )
+    return rows
 
 
 def readable_ids(db: Session, table_ids: Iterable[int], employee: EmployeePrincipal) -> set[int]:
@@ -356,6 +370,8 @@ def update_table(
 
 
 def delete_table(db: Session, table_id: int, employee: EmployeePrincipal, *, confirm: bool = False) -> None:
+    from modules.dashboards import repository as dashboards_repository
+
     row = _locked(db, table_id, employee)
     # its own links go with it
     if set(repository.linking_columns(db, row.id, employee.organisation_id)) - {row.id}:
@@ -367,6 +383,7 @@ def delete_table(db: Session, table_id: int, employee: EmployeePrincipal, *, con
     if users:
         data["workflows_affected"] = len(users)
     audit.record_deleted(db, row, data=data)
+    dashboards_repository.forget_source(db, row.organisation_id, f"table:{row.id}")
     # its rows go with it
     repository.delete(db, row)
     db.commit()
