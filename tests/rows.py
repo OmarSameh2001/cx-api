@@ -28,6 +28,11 @@ def jsonb_set(document, path, value):
     return json.dumps({**json.loads(document), path.strip("{}"): json.loads(value)})
 
 
+def jsonb_exists_any(document, texts):
+    """Whether a JSON list holds one of these texts; string_to_array leaves them as they are."""
+    return document is not None and not set(json.loads(document) or ()).isdisjoint(texts.split(","))
+
+
 class Rows:
     def __init__(self, engine):
         self.engine = engine
@@ -56,7 +61,12 @@ class Rows:
 @pytest.fixture
 def rows():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    event.listen(engine, "connect", lambda raw, record: raw.create_function(
-        "jsonb_extract_path_text", -1, jsonb_extract_path_text))
+
+    @event.listens_for(engine, "connect")
+    def connected(raw, record):
+        raw.create_function("jsonb_extract_path_text", -1, jsonb_extract_path_text)
+        raw.create_function("jsonb_exists_any", 2, jsonb_exists_any)
+        raw.create_function("string_to_array", 2, lambda text, between: text)
+
     yield Rows(engine)
     engine.dispose()

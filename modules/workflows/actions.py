@@ -17,7 +17,7 @@ from modules.notifications import service as notifications
 from modules.submissions import repository as submissions_repository
 from modules.submissions import service as submissions_service
 
-from . import context, people, repository
+from . import context, people, repository, table_repository
 from .checks import WORKFLOW_TEMPLATES
 from .document import NotifyConfig, SetReviewStatus
 from .steps import Step, StepFailed
@@ -124,7 +124,8 @@ def _asked_above(step: Step) -> set[Optional[int]]:
 
 
 def _quoted_about(step: Step, config: NotifyConfig) -> set[int]:
-    """Who the responses of the form steps that the message quotes are about."""
+    """Who the responses that the message quotes are about, besides its own: of
+    form steps, and those in the rows of data tables."""
     paths = [path for rule in config.params.values() for path in context.paths(rule)]
     refs = [context.parse_ref(path) for path in paths if path]
     steps = {ref.name for ref in refs if ref is not None and ref.root == "forms"}
@@ -133,6 +134,19 @@ def _quoted_about(step: Step, config: NotifyConfig) -> set[int]:
         about |= {sent.subject_employee_id for node_id, sent in step.form_submissions.items() if node_id in steps}
     if any(path is None or path.startswith("fields.") for path in paths):
         about |= _asked_above(step)
+    at = {step.row_of(ref) for ref in refs if ref is not None and ref.root == "rows"} - {None}
+    found_by = {ref.name for ref in refs if ref is not None and ref.root == "rows"} & step.table_rows.keys()
+    given = step.instance.parent_id is not None and any(path is None or path.startswith("fields.") for path in paths)
+    if found_by or given:
+        organisation_id = step.instance.organisation_id
+        about |= table_repository.subjects_behind(
+            step.db, organisation_id, row_ids={row_id for _, row_id in at},
+            fields_of=step.instance.id if given else None,
+            submission_ids={
+                i for node_id in found_by
+                for i in table_repository.found_by(step.db, step.table_rows[node_id].id, organisation_id)
+            } - {step.instance.submission_id},
+        )
     return about - {None}
 
 
@@ -144,6 +158,9 @@ def notify(step: Step, config: NotifyConfig) -> dict[str, Any]:
     if config.template not in WORKFLOW_TEMPLATES:
         raise StepFailed("template_unknown")
     organisation_id = step.instance.organisation_id
+    if any(path is not None and path.startswith("rows.") for rule in config.params.values() for path in context.paths(rule)):
+        # no row is erased between reading it here and the message having what it said
+        table_repository.hold_table_work(step.db, organisation_id)
     recipients = people.resolve_all(
         step.db, config.recipients, step.data, organisation_id=organisation_id, also_about=_quoted_about(step, config),
     )
@@ -154,6 +171,12 @@ def notify(step: Step, config: NotifyConfig) -> dict[str, Any]:
     # Last, so that no parameter of the node takes its place; no template shows it
     if step.instance.submission_id is not None:
         params["submission_id"] = step.instance.submission_id
+    # and by these, when it quotes other responses
+    from .tables import behind  # imports this module
+
+    quoted = {i for rule in config.params.values() for i in behind(step, rule)}
+    if quoted:
+        params["quoted_submission_ids"] = [str(i) for i in sorted(quoted)]
     in_app, deliveries = notifications.notify(
         step.db, organisation_id=organisation_id, recipient_ids=recipients, template=config.template,
         params=params, channels=config.channels,

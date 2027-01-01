@@ -39,7 +39,7 @@ from modules.workflow_tasks.model import WorkflowTask
 from modules.workflows import deadlines, engine, handlers, returns, sub_workflows, waits
 from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
 from tests.conftest import make_form, make_submission, republish
-from tests.rows import jsonb_extract_path_text, jsonb_set
+from tests.rows import jsonb_exists_any, jsonb_extract_path_text, jsonb_set
 
 ORG, OTHER = 10, 20
 # an answer that must never leave the response, but for the message it is put in
@@ -86,9 +86,9 @@ CREATE TABLE task_delegations (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE business_calendars (
-    id INTEGER PRIMARY KEY, organisation_id INTEGER, timezone TEXT, weekend_days TEXT, work_start TIME, work_end TIME,
-    holidays TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (organisation_id)
+    id INTEGER PRIMARY KEY, organisation_id INTEGER, unit_id INTEGER, timezone TEXT, weekend_days TEXT,
+    work_start TIME, work_end TIME, holidays TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE (unit_id)
 );
 CREATE TABLE audit_events (
     id INTEGER PRIMARY KEY, occurred_at DATETIME, organisation_id INTEGER, severity INTEGER, action TEXT,
@@ -109,6 +109,29 @@ CREATE TABLE notification_deliveries (
     address TEXT, template TEXT, params TEXT, link TEXT, locale TEXT, status TEXT, attempts INTEGER,
     next_attempt_at DATETIME, provider TEXT, provider_message_id TEXT, last_error TEXT, created_at DATETIME,
     sent_at DATETIME
+);
+CREATE TABLE data_tables (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER, name TEXT, description TEXT, definition TEXT, created_by INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE data_table_rows (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER, table_id INTEGER REFERENCES data_tables ON DELETE CASCADE,
+    data TEXT, created_by INTEGER, updated_by INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE workflow_table_rows (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER NOT NULL,
+    instance_id INTEGER NOT NULL REFERENCES workflow_instances ON DELETE CASCADE, node_id TEXT NOT NULL,
+    root_id INTEGER NOT NULL, path TEXT NOT NULL, table_id INTEGER NOT NULL REFERENCES data_tables ON DELETE CASCADE,
+    row_id INTEGER NOT NULL REFERENCES data_table_rows ON DELETE CASCADE, created BOOLEAN NOT NULL,
+    step_number INTEGER NOT NULL, is_current BOOLEAN NOT NULL, UNIQUE (root_id, path, row_id)
+);
+CREATE UNIQUE INDEX uq_workflow_table_rows_created ON workflow_table_rows (root_id, path, table_id) WHERE created;
+CREATE TABLE workflow_sources (
+    id INTEGER PRIMARY KEY, organisation_id INTEGER NOT NULL,
+    table_row_id INTEGER REFERENCES workflow_table_rows ON DELETE CASCADE,
+    instance_id INTEGER REFERENCES workflow_instances ON DELETE CASCADE, name TEXT, submission_id INTEGER NOT NULL,
+    CHECK ((table_row_id IS NULL) <> (instance_id IS NULL))
 );
 CREATE TABLE processed_events (
     event_id INTEGER, handler TEXT, processed_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (event_id, handler)
@@ -312,9 +335,14 @@ def world(monkeypatch):
         @event.listens_for(sql_engine, "connect")
         def connected(raw, record):
             raw.isolation_level = None  # BEGIN is sent below, so savepoints work
+            raw.execute("PRAGMA foreign_keys = ON")
             raw.create_function("set_config", 3, set_config)
+            for lock in ("pg_advisory_xact_lock", "pg_advisory_xact_lock_shared"):  # one writer at a time as it is
+                raw.create_function(lock, 1, lambda key: None)
             raw.create_function("jsonb_extract_path_text", -1, jsonb_extract_path_text)
             raw.create_function("jsonb_set", 3, jsonb_set)
+            raw.create_function("jsonb_exists_any", 2, jsonb_exists_any)
+            raw.create_function("string_to_array", 2, lambda text, between: text)
             raw.create_function("date_trunc", 2, lambda unit, at: f"{at[:10]} 00:00:00.000000")  # the day
 
         @event.listens_for(sql_engine, "begin")

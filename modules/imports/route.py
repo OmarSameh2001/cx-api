@@ -23,7 +23,7 @@ router = APIRouter(tags=["imports"])
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def _read(file: UploadFile) -> bytes:
+def read_upload(file: UploadFile) -> bytes:
     data = file.file.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise AppError(413, "imports.too_large", max_mb=MAX_FILE_BYTES // (1024 * 1024))
@@ -68,7 +68,7 @@ def import_employees(
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.run(
-        db, kind="employees", data=_read(file), actor=employee, commit=commit,
+        db, kind="employees", data=read_upload(file), actor=employee, commit=commit,
         password=password or None, locale=i18n.request_locale(request),
     )
 
@@ -83,7 +83,7 @@ def import_units(
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.run(
-        db, kind="units", data=_read(file), actor=employee, commit=commit,
+        db, kind="units", data=read_upload(file), actor=employee, commit=commit,
         password=None, locale=i18n.request_locale(request),
     )
 
@@ -98,6 +98,6 @@ def import_customers(
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     return controller.run(
-        db, kind="customers", data=_read(file), actor=employee, commit=commit,
+        db, kind="customers", data=read_upload(file), actor=employee, commit=commit,
         password=None, locale=i18n.request_locale(request),
     )

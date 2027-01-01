@@ -482,8 +482,9 @@ def test_retention_of_either_response_parts_the_two(desk, which):
     wait = node("w", "wait", duration={"amount": 1, "unit": "days"})
     send(desk, begun(desk, 3, begin(desk, then=(wait,))))
     desk.run()
-    assert desk.instance.decisions["fill"]["submission_id"] == 800
+    assert desk.instance.decisions["fill"]["submission_id"] == 800 and desk.instance.decisions["fill"]["by"] == 3
     retain(desk, which)
+    assert not {"submission_id", "by"} & set(desk.instance.decisions["fill"])
     assert "submission_id" not in desk.instance.decisions["fill"]
     assert tasks(desk)[0].answer_submission_id is None
 

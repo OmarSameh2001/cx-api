@@ -174,13 +174,13 @@ def test_every_reason_has_words():
     for path in [*here.glob("*.py"), here.parent / "workflow_instances" / "service.py", pathlib.Path(retention_repo.__file__)]:
         for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             name = getattr(call.func, "id", getattr(call.func, "attr", None)) if isinstance(call, ast.Call) else None
-            if name in ("StepFailed", "stop", "_ask", "_seats"):
+            if name in ("StepFailed", "_failed", "stop", "_ask", "_seats"):
                 given = [*call.args, *(k.value for k in call.keywords if k.arg == "code")]
                 codes |= {a.value for a in given if isinstance(a, ast.Constant) and isinstance(a.value, str)}
     codes -= {"approval", "task", "form", "any"}
     assert {"no_approver", "no_assignee", "worker_stopped", "sub_workflow_cancelled", "too_deep"} <= codes
     words = {c.removeprefix("workflow_errors.") for c in i18n.codes() if c.startswith("workflow_errors.")}
-    assert words == codes | {"not_told"} and context._ABOUT_PEOPLE <= codes
+    assert words == codes | {"not_told", "table_step_failed"} and context._ABOUT_PEOPLE <= codes
 
 
 class Recorder:

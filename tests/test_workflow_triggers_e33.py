@@ -74,6 +74,7 @@ def rows(monkeypatch, submission):
     monkeypatch.setattr(results_repo, "unit_of_values", lambda db, sid: 40)
     monkeypatch.setattr(subs_repo, "get_submission", lambda db, sid: submission if sid == submission.id else None)
     monkeypatch.setattr(calendars_repo, "get", lambda db, organisation_id: None)  # the default calendar
+    monkeypatch.setattr(calendars_repo, "get_for_unit", lambda db, organisation_id, unit_id: None)
     monkeypatch.setattr(workflows_repo, "live_versions", live_versions)
     live_versions.live, live_versions.asked = live, asked
     return live_versions

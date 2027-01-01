@@ -182,10 +182,57 @@ class SetReviewStatus(Part):
     status: Optional[Literal["in_review", "approved", "rejected"]] = None
 
 
+class RowMatch(Part):
+    """Which row of a table: the one whose `column` holds the value. "id" is
+    the row's own id, which rows.<node id>.id and a link hold."""
+    column: Optional[Name] = None
+    value: Optional[Rule] = None
+
+
+class _TableAction(Part):
+    table_id: Optional[RowId] = None
+
+
+# what goes into each column, by its key. "" empties one; null isn't chosen yet
+Values = Annotated[dict[Name, Rule], Field(max_length=100)]
+
+
+class InsertRow(_TableAction):
+    """Adds a row to a data table (E4.3). One for each run: coming here again
+    changes the row it made."""
+    action: Literal["table.insert_row"]
+    values: Values = {}
+
+
+class UpdateRow(_TableAction):
+    """Changes the row that matches. None does: nothing happens."""
+    action: Literal["table.update_row"]
+    match: RowMatch = Field(default_factory=RowMatch)
+    values: Values = {}
+
+
+class UpsertRow(_TableAction):
+    """Changes the row that matches, or adds one that will."""
+    action: Literal["table.upsert_row"]
+    match: RowMatch = Field(default_factory=RowMatch)
+    values: Values = {}
+
+
+class FindRow(_TableAction):
+    """Looks a row up and changes nothing. Later rules read it, like the row of
+    the other three, as rows.<node id>.<column>."""
+    action: Literal["table.find_row"]
+    match: RowMatch = Field(default_factory=RowMatch)
+
+
+TABLE_ACTIONS = (InsertRow, UpdateRow, UpsertRow, FindRow)
+
+
 class ActionConfig(Part):
-    """A change the app makes by itself. A new one joins `run` as a union
-    with `action` as its discriminator."""
-    run: Optional[SetReviewStatus] = None
+    """A change the app makes by itself. A new one joins the union."""
+    run: Optional[Annotated[
+        Union[SetReviewStatus, InsertRow, UpdateRow, UpsertRow, FindRow], Field(discriminator="action")
+    ]] = None
 
 
 class NotifyConfig(Part):

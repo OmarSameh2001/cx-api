@@ -16,6 +16,7 @@ from modules.data_tables.model import DataTable, DataTableRow
 from modules.organisations import repository as organisations_repository
 from modules.roles import repository as roles_repository
 from modules.roles.permissions import DEFAULT_ROLES, PermissionKey
+from modules.workflows import repository as workflows_repository
 from tests.conftest import employee_token
 from tests.test_rls import render
 
@@ -49,6 +50,7 @@ class Store:
 
     def __init__(self):
         self.tables, self.rows, self.calls, self.listed = {}, {}, [], []
+        self.versions, self.forgotten = [], []
 
     def lock_table(self, db, table_id, organisation_id, *, shared=False):
         self.calls.append(("lock", organisation_id, shared))
@@ -78,8 +80,25 @@ class Store:
     def delete(self, db, row):
         (self.tables if isinstance(row, DataTable) else self.rows).pop(row.id)
 
-    def get_row(self, db, table_id, row_id, organisation_id, *, lock=False):
-        self.calls.append(("row", organisation_id, lock))
+    def list_versions(self, db, table_id, organisation_id, *, limit, offset):
+        found = [v for v in self.versions if v[0] == table_id]
+        return found[:limit], len(found)
+
+    def add_version(self, db, table, changed_by, *, since=None):
+        self.versions.append((table.id, copy.deepcopy(table.definition), changed_by))
+        return sum(v[0] == table.id for v in self.versions)
+
+    def linking_columns(self, db, table_id, organisation_id):
+        links = {t.id: [c["key"] for c in t.definition["columns"] if c.get("table_id") == table_id]
+                 for t in self.tables.values() if t.organisation_id == organisation_id}
+        return {t: keys for t, keys in links.items() if keys}
+
+    def is_linked(self, db, row_id, links, organisation_id):
+        return any(r.data.get(key) == row_id for t, keys in links.items() for key in keys
+                   for r in self._of(t, organisation_id) if r.id != row_id)
+
+    def get_row(self, db, table_id, row_id, organisation_id, *, lock=False, delete=False):
+        self.calls.append(("row", organisation_id, "delete" if delete else lock))
         row = self.rows.get(row_id)
         ours = row is not None and (row.table_id, row.organisation_id) == (table_id, organisation_id)
         return row if ours else None
@@ -93,6 +112,9 @@ class Store:
     def any_row(self, db, table_id, organisation_id, key, *, with_value):
         return any((key in r.data) == with_value for r in self._of(table_id, organisation_id))
 
+    def forget_sources(self, db, organisation_id, row_ids, columns):
+        self.forgotten.append((organisation_id, list(row_ids), set(columns)))
+
     def list_rows(self, db, table_id, organisation_id, **asked):
         self.listed.append((table_id, organisation_id, asked))
         rows = self._of(table_id, organisation_id)
@@ -103,8 +125,10 @@ class Store:
 def store(monkeypatch):
     store = Store()
     for name in ("lock_table", "get_table", "get_by_name", "list_tables", "add", "delete", "get_row",
-                 "count_rows", "any_row", "list_rows"):
+                 "count_rows", "any_row", "list_rows", "add_version", "linking_columns", "is_linked",
+                 "forget_sources", "list_versions"):
         monkeypatch.setattr(repository, name, getattr(store, name))
+    monkeypatch.setattr(workflows_repository, "versions_in_use", lambda db, organisation_id: [])
     roles = {MINE: {READER, WRITER, OUTSIDER}, OTHER: {THEIRS}}
     monkeypatch.setattr(roles_repository, "ids_in_organisation",
                         lambda db, ids, organisation_id: set(ids) & roles[organisation_id])
@@ -158,13 +182,19 @@ ROUTES = [
     ("DELETE", "/data-tables/1/rows/1", None),
 ]
 OF_A_TABLE = [r for r in ROUTES if "/1" in r[1]]
+# tested in test_data_tables_e43.py
+LATER = {
+    ("GET", "/data-tables/{table_id}/versions"), ("GET", "/data-tables/{table_id}/usage"),
+    ("GET", "/data-tables/{table_id}/import/template"), ("POST", "/data-tables/{table_id}/import"),
+    ("GET", "/data-tables/{table_id}/export"),
+}
 
 
 def test_these_are_all_the_routes():
     import main
 
     paths = {(m, r.path) for r in main.app.routes if r.path.startswith("/data-tables") for m in r.methods}
-    assert paths == {(m, p.replace("/rows/1", "/rows/{row_id}").replace("/1", "/{table_id}")) for m, p, _ in ROUTES}
+    assert paths == {(m, p.replace("/rows/1", "/rows/{row_id}").replace("/1", "/{table_id}")) for m, p, _ in ROUTES} | LATER
 
 
 @pytest.mark.parametrize("method, path, body", ROUTES)

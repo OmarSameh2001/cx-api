@@ -5,6 +5,8 @@ response once it is older (retention_action):
 
 - delete: the response, its results rows, its uploaded files and the messages
   about it go. A customer left with no response goes too.
+- either way, what its workflows wrote into data tables goes
+  (workflows/table_erasure.py).
 - anonymise: the response stays for statistics, but who answered (customer,
   contact details, respondent key, prefilled values) and everything written
   or uploaded (text, email, phone and file answers, graders' comments, the
@@ -143,6 +145,7 @@ def _clean_grading(grading: Optional[dict]) -> Optional[dict]:
 
 def _anonymise(db: Session, organisation_id: int, submissions: list, now: datetime) -> None:
     from modules.files import service as files
+    from modules.workflows import table_erasure
 
     cache: dict = {}
     for s in submissions:
@@ -178,7 +181,9 @@ def _anonymise(db: Session, organisation_id: int, submissions: list, now: dateti
     files.delete_attached(db, attached_type="submission", attached_ids=ids)
     db.flush()
     # after the responses are written, so locked: a workflow's step takes the
-    # response first and its instance second too
+    # response first and its instance second too. The rows they wrote first:
+    # the next takes away which form steps they answered
+    table_erasure.erase(db, organisation_id=organisation_id, submission_ids=ids)
     repository.clear_workflow_data(db, organisation_id=organisation_id, submission_ids=ids)
     repository.delete_workflow_messages(db, organisation_id=organisation_id, submission_ids=ids)
     db.flush()
@@ -186,7 +191,10 @@ def _anonymise(db: Session, organisation_id: int, submissions: list, now: dateti
 
 def _delete(db: Session, organisation_id: int, ids: list[int]) -> None:
     from modules.files import service as files
+    from modules.workflows import table_erasure
 
+    # before them: what they wrote is known by their workflows, which go with them
+    table_erasure.erase(db, organisation_id=organisation_id, submission_ids=ids)
     files.delete_attached(db, attached_type="submission", attached_ids=ids)
     repository.delete_submissions(db, organisation_id=organisation_id, ids=ids)
     # after them: a workflow's step that was still writing one has been waited for

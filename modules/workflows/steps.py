@@ -15,12 +15,13 @@ from common.services.rules import evaluate
 from modules.audit import service as audit
 from modules.audit.model import AuditEvent
 from modules.calendars import service as calendars_service
+from modules.data_tables import repository as data_tables_repository
 from modules.submissions import repository as submissions_repository
 from modules.submissions.model import Submission
 
-from . import context
+from . import context, table_repository
 from .document import Edge, WorkflowDocument
-from .model import WorkflowInstance
+from .model import WorkflowInstance, WorkflowTableRow
 
 
 class StepFailed(Exception):
@@ -76,6 +77,8 @@ class Step:
     db: Session
     instance: WorkflowInstance
     node: Any  # one of document.Node
+    # what rules have read of data tables: (table, row) -> its values
+    _read_rows: dict[tuple[int, int], Optional[dict[str, Any]]] = dataclass_field(default_factory=dict, repr=False)
 
     @cached_property
     def submission(self) -> Submission:
@@ -116,21 +119,71 @@ class Step:
     def _form_answers(self) -> dict[str, dict[str, Any]]:
         return {node_id: context.answers_of(sent) for node_id, sent in self.form_submissions.items()}
 
+    @cached_property
+    def table_rows(self) -> dict[str, WorkflowTableRow]:
+        """Which row each of its table steps made, changed or found last."""
+        return table_repository.current_rows(self.db, self.instance.id, self.instance.organisation_id)
+
+    def _row(self, at: tuple[int, int]) -> Optional[dict[str, Any]]:
+        if at not in self._read_rows:
+            self._read_rows[at] = data_tables_repository.row_values(self.db, *at, self.instance.organisation_id)
+        return self._read_rows[at]
+
+    def row_of(self, ref: context.Ref) -> Optional[tuple[int, int]]:
+        """The row that a rows.* path reads, as (table, row): the step's own, or
+        the one its link names."""
+        kept = self.table_rows.get(ref.name)
+        if kept is None:
+            return None
+        if ref.linked is None:
+            return kept.table_id, kept.row_id
+        values = self._row((kept.table_id, kept.row_id))
+        table = data_tables_repository.get_table(self.db, kept.table_id, self.instance.organisation_id)
+        if values is None or table is None:
+            return None
+        link = next((c for c in table.definition["columns"] if c["key"] == ref.key and c["type"] == "link"), None)
+        return (link["table_id"], values[ref.key]) if link is not None and ref.key in values else None
+
+    def _table_values(self, refs: list[context.Ref]) -> dict[str, Any]:
+        """What the rows.* paths read, where the rules look for it (context.with_links)."""
+        rows: dict[str, Any] = {}
+        linked: dict[str, Any] = {}
+        for ref in refs:
+            at = self.row_of(ref)
+            values = self._row(at) if at is not None else None
+            if values is None:
+                continue
+            if ref.linked is None:
+                rows[ref.name] = {**values, "id": at[1]}
+            else:
+                linked.setdefault(ref.name, {})[ref.key] = {**values, "id": at[1]}
+        return {"rows": rows, "linked": linked}
+
     def data_for(self, *rules: Any) -> dict[str, Any]:
-        """`data`, with the answers of its form steps when one of these rules
-        reads them."""
-        if any(path is not None and path.startswith("forms.") for rule in rules for path in context.paths(rule)):
-            return {**self.data, "forms": self._form_answers}
-        return self.data
+        """`data`, with the answers of its form steps and the rows of its table
+        steps when one of these rules reads them."""
+        paths = [path for rule in rules for path in context.paths(rule) if path is not None]
+        data = self.data
+        if any(path.startswith("forms.") for path in paths):
+            data = {**data, "forms": self._form_answers}
+        refs = [ref for path in paths if path.startswith("rows.") and (ref := context.parse_ref(path)) is not None]
+        return {**data, **self._table_values(refs)} if refs else data
 
     @cached_property
     def calendar(self) -> Calendar:
-        return calendars_service.for_organisation(self.db, self.instance.organisation_id)
+        """The response's unit's (E4.2a), as data["calendar"]: deadlines,
+        waits and message times go by it. Without a response, or once it is
+        gone, the organisation's: asking for it must not fail a step."""
+        try:
+            unit = context.unit_of(self.db, self.submission, self.instance.organisation_id)
+        except StepFailed:
+            unit = None
+        return calendars_service.for_unit(self.db, self.instance.organisation_id, unit.id if unit else None)
 
     def value(self, rule: Any) -> Any:
         data = self.data_for(rule)  # outside the try: a database error is not the rule's
         try:
-            return evaluate(rule, data)
+            return evaluate(context.with_links(rule), data)
         except Exception:
             # the same rule on the same data fails the same way; its message
             # can quote an answer, so it isn't kept

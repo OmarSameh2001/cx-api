@@ -16,6 +16,7 @@ from .dto import (
     AffectedRead,
     CheckRead,
     FormFieldsRead,
+    InputsRead,
     ReferencesRead,
     VersionRead,
     VersionSummary,
@@ -155,8 +156,18 @@ def get_references(
     version: Optional[int] = Query(default=None),
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
-    """The names of the forms, roles, units, employees and workflows it refers to by id."""
+    """The names of the forms, roles, units, employees, workflows and data tables it refers to by id."""
     return controller.get_references(db, workflow_id, employee, version=version)
+
+
+@router.get("/{workflow_id}/inputs", response_model=InputsRead)
+@require_permission("workflows:read")
+def get_inputs(
+    workflow_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The fields that the live version reads, for the step of another workflow
+    that starts it. 409 when it isn't live."""
+    return controller.get_inputs(db, workflow_id, employee)
 
 
 @router.get("/{workflow_id}/versions", response_model=list[VersionSummary])

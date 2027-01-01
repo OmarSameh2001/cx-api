@@ -20,6 +20,7 @@ from common import i18n
 from common.dto import Page
 from common.errors import AppError
 from modules.auth.dto import EmployeePrincipal
+from modules.data_tables import service as data_tables_service
 from modules.forms import behaviour
 from modules.submissions import repository as submissions_repository
 from modules.submissions import service as submissions_service
@@ -68,11 +69,29 @@ def _wakes_at(instance: WorkflowInstance, node: dict[str, Any]) -> Optional[date
     return instance.wake_at if config.get("duration") or not context.paths(config.get("until")) else None
 
 
-def _summary(run: Row, version: Optional[WorkflowVersion], locale: str) -> dict[str, Any]:
+def _table_of(instance: WorkflowInstance, version: Optional[WorkflowVersion]) -> Optional[int]:
+    """The data table of the step it stopped at, when that stopped for its rows."""
+    if instance.error not in context.ABOUT_ROWS:
+        return None
+    config = _node(version, instance.error_node_id or "").get("config") or {}
+    return (config.get("run") or {}).get("table_id")
+
+
+def _read_tables(
+    db: Session, runs: list[tuple[WorkflowInstance, Optional[WorkflowVersion]]], employee: EmployeePrincipal
+) -> set[int]:
+    """Those of these tables that the caller may read: none is asked for
+    unless a run stopped for its rows."""
+    return data_tables_service.readable_ids(db, {_table_of(*run) for run in runs} - {None}, employee)
+
+
+def _summary(run: Row, version: Optional[WorkflowVersion], locale: str, tables: set[int]) -> dict[str, Any]:
     instance: WorkflowInstance = run.WorkflowInstance
     node, node_id = _node(version, instance.current_node_id), instance.current_node_id
     started_at, updated_at, finished_at = instance.started_at, instance.updated_at, instance.finished_at
-    error = context.told_error(instance.error, **_about(run)) if instance.error is not None else None
+    error = context.told_error(
+        instance.error, **_about(run), reads_table=_table_of(instance, version) in tables
+    ) if instance.error is not None else None
     if context.hides_sender(**_about(run)):
         # A form somebody filled in for it has the same time: only the day.
         # Another workflow started it at such a time too
@@ -90,6 +109,10 @@ def _summary(run: Row, version: Optional[WorkflowVersion], locale: str) -> dict[
     }
 
 
+def _with_versions(rows: list[Row], versions: dict[int, WorkflowVersion]) -> list[tuple]:
+    return [(r.WorkflowInstance, versions.get(r.WorkflowInstance.version_id)) for r in rows]
+
+
 def list_instances(
     db: Session, employee: EmployeePrincipal, locale: str, *, status: Optional[str], workflow_id: Optional[int],
     limit: int, offset: int,
@@ -99,7 +122,10 @@ def list_instances(
         kept=submissions_service.kept_from_subject(employee), limit=limit, offset=offset,
     )
     versions = workflows_repository.versions(db, (r.WorkflowInstance.version_id for r in rows))
-    items = [InstanceSummary(**_summary(r, versions.get(r.WorkflowInstance.version_id), locale)) for r in rows]
+    tables = _read_tables(db, _with_versions(rows, versions), employee)
+    items = [
+        InstanceSummary(**_summary(r, versions.get(r.WorkflowInstance.version_id), locale, tables)) for r in rows
+    ]
     return Page(items=items, total=total, limit=limit, offset=offset)
 
 
@@ -111,8 +137,9 @@ def list_stuck(
         kept=submissions_service.kept_from_subject(employee), limit=limit, offset=offset,
     )
     versions = workflows_repository.versions(db, (r.WorkflowInstance.version_id for r in rows))
+    tables = _read_tables(db, _with_versions(rows, versions), employee)
     items = [
-        StuckInstance(**_summary(r, versions.get(r.WorkflowInstance.version_id), locale), reason=r.reason)
+        StuckInstance(**_summary(r, versions.get(r.WorkflowInstance.version_id), locale, tables), reason=r.reason)
         for r in rows
     ]
     return Page(items=items, total=total, limit=limit, offset=offset)
@@ -141,7 +168,7 @@ def _read(
     run = repository.get_run(db, instance.id, organisation_id)
     hidden = context.hides_sender(**_about(run))
     return InstanceRead(
-        **_summary(run, instance.version, locale), steps_done=0 if hidden else instance.step_number,
+        **_summary(run, instance.version, locale, _read_tables(db, [(instance, instance.version)], employee)), steps_done=0 if hidden else instance.step_number,
         attempts=instance.attempts,
         open_tasks=0 if hidden else repository.open_tasks(db, instance.id, organisation_id),
         children=[] if hidden else [

@@ -104,7 +104,9 @@ def issues(monkeypatch):
     """What the checks find, and what they were asked."""
     found, asked = [], []
 
-    def check(db, document, *, organisation_id, workflow_id):
+    def check(db, document, *, organisation_id, workflow_id, publisher=None):
+        # only what runs already is checked for nobody
+        assert publisher is None or publisher.organisation_id == organisation_id
         asked.append((document, organisation_id, workflow_id))
         return list(found)
 
@@ -145,6 +147,7 @@ ROUTES = [
     ("GET", "/workflows/affected-by-form/7", "read", None),
     ("GET", "/workflows/1", "read", None),
     ("GET", "/workflows/1/references", "read", None),
+    ("GET", "/workflows/1/inputs", "read", None),
     ("PATCH", "/workflows/1", "update", {"name": "Taken"}),
     ("POST", "/workflows/1/check", "read", None),
     ("POST", "/workflows/1/publish", "publish", None),

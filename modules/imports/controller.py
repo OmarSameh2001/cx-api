@@ -9,19 +9,22 @@ from . import service
 from .dto import ImportKind, ImportResult, ImportRowError
 
 
+def row_errors(problems: list[service.Problem], locale: str) -> list[ImportRowError]:
+    """The problems in the caller's language. A code with its own category
+    (data_tables.not_number) keeps it; the others are this module's."""
+    found = []
+    for p in problems:
+        code = p.code if "." in p.code else f"imports.{p.code}"
+        found.append(ImportRowError(row=p.row, column=p.column, code=code, message=i18n.t(code, locale, **p.params)))
+    return found
+
+
 def run(
     db: Session, *, kind: ImportKind, data: bytes, actor: EmployeePrincipal, commit: bool,
     password: Optional[str], locale: str,
 ) -> ImportResult:
     result, problems = service.run(db, kind=kind, data=data, actor=actor, commit=commit, password=password)
-    errors = [
-        ImportRowError(
-            row=p.row, column=p.column, code=f"imports.{p.code}",
-            message=i18n.t(f"imports.{p.code}", locale, **p.params),
-        )
-        for p in problems
-    ]
-    return result.model_copy(update={"errors": errors})
+    return result.model_copy(update={"errors": row_errors(problems, locale)})
 
 
 def template(kind: ImportKind, locale: str) -> bytes:

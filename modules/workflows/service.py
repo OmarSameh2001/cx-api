@@ -26,6 +26,8 @@ from common.fingerprint import fingerprint, wanted_by
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.dashboards import service as dashboards_service
+from modules.data_tables import repository as data_tables_repository
+from modules.data_tables import service as data_tables_service
 from modules.employees import repository as employees_repository
 from modules.forms import access as form_access
 from modules.forms import behaviour, logic
@@ -36,10 +38,10 @@ from modules.roles import repository as roles_repository
 from modules.shared.lookup import scope
 from modules.units import repository as units_repository
 
-from . import checks, repository
+from . import checks, context, repository
 from .document import WorkflowDocument
 from .dto import (
-    AffectedDashboard, AffectedRead, AffectedWorkflow, FormFieldsRead, HiddenFieldRead, IssueRead, QuestionRead, ReferencesRead, VersionRead, VersionSummary,
+    AffectedDashboard, AffectedRead, AffectedWorkflow, FormFieldsRead, HiddenFieldRead, InputsRead, IssueRead, QuestionRead, ReferencesRead, VersionRead, VersionSummary,
     WorkflowCreate, WorkflowRead, WorkflowSummary, WorkflowUpdate,
 )
 from .model import Workflow, WorkflowVersion
@@ -163,6 +165,32 @@ def get_references(
         units=names("unit", units_repository, within=scope.visible_units(employee)),
         employees=names("employee", employees_repository, unit_ids=scope.employee_units(employee)),
         workflows=names("workflow", repository),
+        tables=_table_names(db, used.get("table", set()), employee),
+    )
+
+
+def _table_names(db: Session, ids: set[int], employee: EmployeePrincipal) -> dict[int, str]:
+    if not ids:
+        return {}
+    found = data_tables_repository.get_tables(db, sorted(ids), employee.organisation_id)
+    return {i: t.name for i, t in found.items() if data_tables_service.may_reach(t, employee)}
+
+
+def get_inputs(db: Session, workflow_id: int, employee: EmployeePrincipal) -> InputsRead:
+    """Of the version that runs, as that is what another workflow starts."""
+    row = _get(db, workflow_id, employee)
+    if row.status != "live" or row.current_version is None:
+        raise AppError(409, "workflows.not_live")
+    document = WorkflowDocument.model_validate(row.current_version.document)
+    trigger = next(n for n in document.nodes if n.type == "trigger").config
+    refs = [
+        context.parse_ref(path) for node in document.nodes for _, rule in checks._rules_of(node)
+        for path in context.paths(rule) if path is not None
+    ]
+    return InputsRead(
+        workflow_id=row.id, version=row.current_version.number, form_id=trigger.form_id,
+        starts_by_itself=bool(trigger.events),
+        inputs=sorted({*trigger.fields, *(ref.name for ref in refs if ref is not None and ref.root == "fields")}),
     )
 
 
@@ -351,12 +379,14 @@ def update_workflow(
 
 
 def _issues(
-    db: Session, row: Workflow, locale: str, document: Optional[WorkflowDocument] = None
+    db: Session, row: Workflow, locale: str, document: Optional[WorkflowDocument] = None, *,
+    publisher: Optional[EmployeePrincipal] = None,
 ) -> list[IssueRead]:
-    """Of the draft, or of another `document` of the workflow's."""
+    """Of the draft, or of another `document` of the workflow's. `publisher`:
+    whose access to data tables counts, None when it runs already."""
     if document is None:
         document = WorkflowDocument.model_validate(row.draft)
-    found = checks.check(db, document, organisation_id=row.organisation_id, workflow_id=row.id)
+    found = checks.check(db, document, organisation_id=row.organisation_id, workflow_id=row.id, publisher=publisher)
     return [
         IssueRead(
             code=i.code, node_id=i.node_id, edge_id=i.edge_id, field=i.field, message=i18n.t(i.code, locale, **i.params)
@@ -367,7 +397,7 @@ def _issues(
 
 def check_workflow(db: Session, workflow_id: int, employee: EmployeePrincipal, locale: str) -> list[IssueRead]:
     """What the saved draft still needs before it can be published."""
-    return _issues(db, _get(db, workflow_id, employee), locale)
+    return _issues(db, _get(db, workflow_id, employee), locale, publisher=employee)
 
 
 def affected_by_form(db: Session, form_id: int, employee: EmployeePrincipal, locale: str) -> AffectedRead:
@@ -383,10 +413,24 @@ def affected_by_form(db: Session, form_id: int, employee: EmployeePrincipal, loc
         if form_id not in checks.ids_used(document).get("form", ()):
             continue
         issues = _issues(db, row, locale, document)
+        of_table = {n.id: n.config.run.table_id for n in document.nodes if n.id in checks._table_nodes(document)}
+        unseen = set(of_table.values()) - _table_names(db, set(of_table.values()) - {None}, employee).keys()
+        # nothing of a table the caller can't read, not even that something is wrong with it
+        issues = [
+            i for i in issues
+            if not ((i.field or "").startswith("config.run.") and i.node_id in of_table and of_table[i.node_id] in unseen)
+        ]
         if issues:
             workflows.append(AffectedWorkflow(id=row.id, name=row.name, issues=issues))
     dashboards = dashboards_service.broken_by_form(db, form_id, employee)
     return AffectedRead(workflows=workflows, dashboards=[AffectedDashboard(id=i, name=name) for i, name in dashboards])
+
+
+def _hold_tables(db: Session, row: Workflow) -> None:
+    """Until it is published, so that whoever changes one of them after the
+    checks is told that this workflow uses it."""
+    for table_id in sorted(checks.ids_used(WorkflowDocument.model_validate(row.draft)).get("table", ())):
+        data_tables_repository.lock_table(db, table_id, row.organisation_id, shared=True)
 
 
 def publish_workflow(
@@ -398,7 +442,8 @@ def publish_workflow(
     if not changed and row.status == "live":
         raise AppError(409, "workflows.nothing_to_publish")
     # a retired one is checked again too: its form may be gone by now
-    issues = _issues(db, row, locale)
+    _hold_tables(db, row)
+    issues = _issues(db, row, locale, publisher=employee)
     if issues:
         raise CodedHTTPException(
             422, detail=[i.model_dump() for i in issues], code="workflows.not_publishable"

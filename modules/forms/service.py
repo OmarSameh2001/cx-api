@@ -921,6 +921,7 @@ def _ensure_may_be_anonymous(db: Session, form: Form, form_type: str, settings: 
     from types import SimpleNamespace
 
     from modules.workflow_tasks import repository as tasks_repository
+    from modules.workflows import table_repository
 
     from . import behaviour
 
@@ -929,6 +930,9 @@ def _ensure_may_be_anonymous(db: Session, form: Form, form_type: str, settings: 
         return
     if tasks_repository.is_tied_by_form_step(db, form.id, form.organisation_id):
         raise AppError(409, "forms.anonymous_after_form_step")
+    if table_repository.is_form_in_tables(db, form.id, form.organisation_id):
+        # a workflow wrote them into rows that say who it was about, and when
+        raise AppError(409, "forms.anonymous_after_table_rows")
 
 
 def _ensure_settings_people(db: Session, settings: dict, organisation_id: int) -> None:
@@ -1202,7 +1206,13 @@ def delete_form(db: Session, *, form_id: int, employee: EmployeePrincipal) -> No
     if repository.form_has_submissions(db, form.id):
         raise responses
     from modules.files import service as files
+    from modules.workflows import table_erasure, table_repository
 
+    # those that go with it (repository.delete_form)
+    table_erasure.erase(
+        db, organisation_id=form.organisation_id,
+        submission_ids=table_repository.submissions_in_tables(db, form.id, form.organisation_id),
+    )
     # the files cleanup job removes their stored bytes; this is rolled back
     # with everything else if the delete fails
     files.delete_for_form(db, form.id)

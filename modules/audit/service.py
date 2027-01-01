@@ -370,8 +370,8 @@ def _page(
     """`anonymous`: the ids of the entries about a response that is anonymous
     now. `names_in_data`: also names the people in DATA_REFS."""
     from .access import (
-        ANONYMOUS_RUN_DATA, ANSWERER_DATA, CONDITION_DATA, REASON_DATA, answerer_rows, dated_rows,
-        other_answers_rows, passed_condition, sender_rows, unreviewed_rows,
+        ANONYMOUS_RUN_DATA, ANSWERER_DATA, CONDITION_DATA, REASON_DATA, TABLE_DATA, answerer_rows, dated_rows,
+        other_answers_rows, passed_condition, readable_table_rows, sender_rows, unreviewed_rows,
     )
     from modules.workflows.context import by_day, told_error
 
@@ -381,6 +381,7 @@ def _page(
     by_others = other_answers_rows(db, [r for r in told if r.id not in unreviewed], organisation_id)
     by_answerer = answerer_rows(db, rows, organisation_id)
     dated = dated_rows(db, [r for r in rows if r.id in anonymous], organisation_id)
+    of_table = readable_table_rows(db, rows, reader, organisation_id)
     of_condition = {r.id for r in rows if passed_condition(r)}
     by_sender = sender_rows(db, rows, anonymous, organisation_id) | {
         r.id for r in rows if r.id in by_answerer and r.action in repository.FORM_TASK_ACTIONS
@@ -400,7 +401,11 @@ def _page(
             item.data = {k: v for k, v in (item.data or {}).items() if k not in ANSWERER_DATA} or None
         if item.entity_type == "workflow_instance" and (item.data or {}).get("error") is not None:
             # why it stopped, but for what the anonymous ones don't say at all
-            item.data = {**item.data, "error": told_error(item.data["error"], anonymous=False, requester_id=None)}
+            item.data = {**item.data, "error": told_error(
+                item.data["error"], anonymous=False, requester_id=None, reads_table=item.id in of_table,
+            )}
+        if item.entity_type == "workflow_instance" and item.id not in of_table:
+            item.data = {k: v for k, v in (item.data or {}).items() if k not in TABLE_DATA} or None
         if item.id in dated:
             item.occurred_at = by_day(item.occurred_at)
         if item.id in anonymous and item.entity_type == "workflow_instance":

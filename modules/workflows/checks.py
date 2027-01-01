@@ -13,6 +13,10 @@ from typing import Any, Iterable, Iterator, Optional
 
 from sqlalchemy.orm import Session
 
+from modules.auth.dto import EmployeePrincipal
+from modules.data_tables import repository as data_tables_repository
+from modules.data_tables import service as data_tables_service
+from modules.data_tables.model import DataTable
 from modules.employees import repository as employees_repository
 from modules.forms import behaviour
 from modules.forms import repository as forms_repository
@@ -21,8 +25,8 @@ from modules.notifications import templates
 from modules.roles import repository as roles_repository
 from modules.units import repository as units_repository
 
-from . import context, repository
-from .document import MAX_DEPTH, Edge, WorkflowDocument, output_ports
+from . import context, repository, table_use
+from .document import MAX_DEPTH, TABLE_ACTIONS, Edge, WorkflowDocument, output_ports
 
 # the messages a notify node may send. Never the security, password or link
 # ones: sent on purpose, those would pass for the app's own. The "workflow."
@@ -52,10 +56,13 @@ def _issue(
 
 
 def check(
-    db: Session, document: WorkflowDocument, *, organisation_id: int, workflow_id: Optional[int]
+    db: Session, document: WorkflowDocument, *, organisation_id: int, workflow_id: Optional[int],
+    publisher: Optional[EmployeePrincipal] = None,
 ) -> list[Issue]:
     """Every problem found; none means it may be published. `workflow_id` is
-    the workflow's own id (None before it is saved)."""
+    the workflow's own id (None before it is saved). `publisher`: who would
+    publish it, as it runs without a user and must not reach a data table they
+    can't (E4.3). None: what is published already, which goes on."""
     triggers = [n for n in document.nodes if n.type == "trigger"]
     form_ids = {n.config.form_id for n in document.nodes if n.type in ("trigger", "form")} - {None}
     # by id, only this organisation's published ones: all that is asked of a form in one query
@@ -64,14 +71,19 @@ def check(
     # None: it has none, or one that isn't there, which is reported by itself
     form = forms.get(trigger.config.form_id) if trigger is not None else None
     live = _live_below(db, document, organisation_id=organisation_id, workflow_id=workflow_id)
+    tables = _tables_of(db, document, organisation_id, publisher)
     return [
         *_graph(document, triggers),
         *(issue for node in document.nodes for issue in _settings(node)),
-        *_references(db, document, forms, live, organisation_id=organisation_id, workflow_id=workflow_id),
+        *_references(db, document, forms, live, tables, organisation_id=organisation_id, workflow_id=workflow_id),
         *_requester(document, form),
         *_waits(document, trigger, form),
-        *_sub_workflows(document, live, trigger, form, workflow_id=workflow_id),
-        *_rules(document, trigger, form, forms),
+        *_sub_workflows(
+            document, live, trigger, form, workflow_id=workflow_id,
+            denied=_out_of_reach(db, live, organisation_id, publisher),
+        ),
+        *_rules(document, trigger, form, forms, tables),
+        *_table_steps(document, trigger, form, forms, tables),
     ]
 
 
@@ -238,7 +250,13 @@ def _settings(node: Any) -> Iterator[Issue]:
         yield from required(config.assignee, "assignees_missing", "assignee")
     elif node.type == "action":
         yield from required(config.run, "action_missing", "run")
-        if config.run is not None:
+        if isinstance(config.run, TABLE_ACTIONS):
+            yield from required(config.run.table_id, "table_missing", "run.table_id")
+            if config.run.action != "table.find_row":
+                yield from required(list(config.run.values), "values_missing", "run.values")
+            if config.run.action != "table.insert_row":
+                yield from required(config.run.match.column, "match_missing", "run.match.column")
+        elif config.run is not None:
             yield from required(config.run.status, "status_missing", "run.status")
     elif node.type == "notify":
         yield from required(config.recipients, "recipients_missing", "recipients")
@@ -276,7 +294,9 @@ def _unfinished_rules(node: Any) -> Iterator[Issue]:
         asked_for = {f"config.params.{name}" for name in _placeholders(node.config.template)}
     for field, rule in _rules_of(node):
         _, part, *name = field.split(".")
-        if rule is None and part in ("fields", "params", "inputs") and field not in asked_for:
+        if part == "run":  # config.run.values.<column> or config.run.match.value
+            name = [name[1]] if name[0] == "values" else [node.config.run.match.column or ""]
+        if rule is None and part in ("fields", "params", "inputs", "run") and field not in asked_for and name[0]:
             yield _issue("value_missing", node, field, name=name[0])
         if context.has_date_not_chosen(rule):
             yield _issue("dates_missing", node, field)
@@ -305,6 +325,8 @@ def _used(document: WorkflowDocument) -> Iterator[tuple[str, Any, str, int]]:
             yield "form", node, "config.form_id", config.form_id
         if node.type == "sub_workflow" and config.workflow_id is not None:
             yield "workflow", node, "config.workflow_id", config.workflow_id
+        if node.type == "action" and isinstance(config.run, TABLE_ACTIONS) and config.run.table_id is not None:
+            yield "table", node, "config.run.table_id", config.run.table_id
         for field, rule in _people(node):
             for kind in ("role", "unit", "employee"):
                 value = getattr(rule, f"{kind}_id", None)
@@ -317,7 +339,7 @@ def _used(document: WorkflowDocument) -> Iterator[tuple[str, Any, str, int]]:
 
 def ids_used(document: WorkflowDocument) -> dict[str, set[int]]:
     """The ids of what a document refers to, by kind ("form", "role", "unit",
-    "employee", "workflow"). As written: nobody has checked that the
+    "employee", "workflow", "table"). As written: nobody has checked that the
     organisation has them."""
     found: dict[str, set[int]] = defaultdict(set)
     for kind, _, _, value in _used(document):
@@ -326,8 +348,8 @@ def ids_used(document: WorkflowDocument) -> dict[str, set[int]]:
 
 
 def _references(
-    db: Session, document: WorkflowDocument, forms: dict[int, Any], live: dict[int, WorkflowDocument], *,
-    organisation_id: int, workflow_id: Optional[int],
+    db: Session, document: WorkflowDocument, forms: dict[int, Any], live: dict[int, WorkflowDocument],
+    tables: "Tables", *, organisation_id: int, workflow_id: Optional[int],
 ) -> Iterator[Issue]:
     """A row of another organisation reads as one that doesn't exist. One
     query per kind, however many nodes there are."""
@@ -353,6 +375,7 @@ def _references(
     existing = {
         "form": lambda: forms.keys(),
         "workflow": lambda: live.keys(),
+        "table": lambda: tables.readable.keys(),
         "role": lambda: roles_repository.ids_in_organisation(db, ids("role"), organisation_id),
         "unit": lambda: units_repository.unit_ids_in_organisation(db, ids("unit"), organisation_id),
         "employee": lambda: employees_repository.active_ids_in_organisation(db, ids("employee"), organisation_id),
@@ -451,8 +474,9 @@ def _live_below(
 
 def _sub_workflows(
     document: WorkflowDocument, live: dict[int, WorkflowDocument], trigger: Any, form: Any, *,
-    workflow_id: Optional[int],
+    workflow_id: Optional[int], denied: set[int],
 ) -> Iterator[Issue]:
+    """`denied`: those among `live` that use a table the publisher can't (_out_of_reach)."""
     if trigger is not None and not trigger.config.events:
         for node in document.nodes:
             if node.type == "approval" and node.config.on_reject == "return":
@@ -488,6 +512,9 @@ def _sub_workflows(
                 yield _issue("workflow_needs_requester", node, "config.workflow_id")
             if any(_never_graded(d, form) for d in started):
                 yield _issue("wait_never_graded", node, "config.workflow_id")
+            if below & denied:
+                # which table, or which of them uses it, isn't theirs to know
+                yield _issue("workflow_tables_denied", node, "config.workflow_id")
 
 
 # --- what its rules read ------------------------------------------------------------------
@@ -506,6 +533,11 @@ def _rules_of(node: Any) -> Iterator[tuple[str, Any]]:
         yield "config.until", config.until
     elif node.type == "sub_workflow":
         yield from ((f"config.inputs.{name}", rule) for name, rule in config.inputs.items())
+    elif node.type == "action" and isinstance(config.run, TABLE_ACTIONS):
+        if config.run.action != "table.insert_row":
+            yield "config.run.match.value", config.run.match.value
+        if config.run.action != "table.find_row":
+            yield from ((f"config.run.values.{key}", rule) for key, rule in config.run.values.items())
 
 
 def _rows(question: dict) -> int:
@@ -522,7 +554,9 @@ def _questions(form: Any) -> dict[str, dict]:
     return {f.get("key"): f for f in fields if f.get("type") not in DISPLAY_TYPES}
 
 
-def _rules(document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int, Any]) -> Iterator[Issue]:
+def _rules(
+    document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int, Any], tables: "Tables"
+) -> Iterator[Issue]:
     """`form` is the trigger's; without it (not found) its questions and
     hidden fields can't be checked. The same goes for a form step's, in `forms`."""
     questions, hidden = {}, set()
@@ -533,11 +567,17 @@ def _rules(document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int,
     no_form = by_another_only and trigger.config.form_id is None
     mapped = set(trigger.config.fields) if trigger is not None else set()
     deciding = {n.id for n in document.nodes if n.type in ("approval", "task", "form", "sub_workflow")}
+    table_steps = _table_nodes(document)
     form_steps = {n.id: forms.get(n.config.form_id) for n in document.nodes if n.type == "form"}
     forward: dict[str, list[str]] = defaultdict(list)
     for edge in _followed(document):
         forward[edge.source].append(edge.target)
-    after: dict[str, set[str]] = {}  # a deciding node -> what comes after it
+    after: dict[str, set[str]] = {}  # a node that rules read -> what comes after it
+
+    def comes_after(node: Any, earlier: str) -> bool:
+        if earlier not in after:
+            after[earlier] = _reach(forward[earlier], forward)
+        return node.id in after[earlier]
 
     def asks(key: str, row: Optional[int], questions: dict[str, dict], path: str) -> Optional[tuple[str, dict[str, Any]]]:
         question = questions.get(key)
@@ -557,7 +597,7 @@ def _rules(document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int,
             return asks(ref.name, ref.row, questions, path)
         if ref.root == "hidden" and form is not None and ref.name not in hidden:
             return "rule_unknown_hidden", {"name": ref.name}
-        if node.type == "trigger" and ref.root in ("fields", "decisions", "forms"):
+        if node.type == "trigger" and ref.root in ("fields", "decisions", "forms", "rows"):
             return "rule_too_early", {"ref": path}
         # the workflow that starts it gives it fields nobody can list here
         if ref.root == "fields" and ref.name not in mapped and not by_another_only:
@@ -567,13 +607,17 @@ def _rules(document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int,
                 return "rule_unknown_form_step", {"node": ref.name}
             if ref.name not in deciding:
                 return "rule_unknown_decision", {"node": ref.name}
-            if ref.name not in after:
-                after[ref.name] = _reach(forward[ref.name], forward)
             # it needn't be on every way here: a step skipped reads as null
-            if node.id not in after[ref.name]:
+            if not comes_after(node, ref.name):
                 return "rule_later_decision", {"node": ref.name}
             if ref.root == "forms" and form_steps[ref.name] is not None:
                 return asks(ref.key, ref.row, _questions(form_steps[ref.name]), path)
+        if ref.root == "rows":
+            if ref.name not in table_steps:
+                return "rule_unknown_table_step", {"node": ref.name}
+            if not comes_after(node, ref.name):
+                return "rule_later_row", {"node": ref.name}
+            return tables.problem(table_steps[ref.name], ref)
         return None
 
     for node in document.nodes:
@@ -582,3 +626,136 @@ def _rules(document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int,
                 found = problem(path, node)
                 if found is not None:
                     yield _issue(found[0], node, field, **found[1])
+
+
+# --- data tables (E4.3) ---------------------------------------------------------------------
+
+
+def _table_nodes(document: WorkflowDocument) -> dict[str, Any]:
+    """The settings of its table steps, by node."""
+    return {
+        n.id: n.config.run for n in document.nodes if n.type == "action" and isinstance(n.config.run, TABLE_ACTIONS)
+    }
+
+
+@dataclass(frozen=True)
+class Tables:
+    """Those a document names and those their links lead to, as far as whoever
+    publishes it may reach them: another reads as one that isn't there."""
+    readable: dict[int, DataTable]
+    writable: frozenset[int]
+
+    def definition(self, table_id: Optional[int]) -> Optional[dict[str, Any]]:
+        table = self.readable.get(table_id)
+        return table.definition if table is not None else None
+
+    def problem(self, run: Any, ref: context.Ref) -> Optional[tuple[str, dict[str, Any]]]:
+        """Why a rows.* path of this step's row can't be read."""
+        definition = self.definition(run.table_id)
+        if definition is None:
+            return None  # said at the step itself
+        column = table_use.column_of(definition, ref.key)
+        if column is None:
+            return "rule_unknown_column", {"column": ref.key}
+        if ref.linked is None:
+            return None
+        if column.get("table_id") is None:  # no link, or the row's own id
+            return "rule_unknown_column", {"column": f"{ref.key}.{ref.linked}"}
+        linked = self.definition(column["table_id"])
+        if linked is None:
+            return "linked_table_not_found", {"column": ref.key}
+        if table_use.column_of(linked, ref.linked) is None:
+            return "rule_unknown_column", {"column": f"{ref.key}.{ref.linked}"}
+        return None
+
+
+def _tables_of(
+    db: Session, document: WorkflowDocument, organisation_id: int, publisher: Optional[EmployeePrincipal]
+) -> Tables:
+    ids = {run.table_id for run in _table_nodes(document).values()} - {None}
+    found = data_tables_repository.get_tables(db, sorted(ids), organisation_id) if ids else {}
+    linked = {c["table_id"] for t in found.values() for c in t.definition["columns"] if c["type"] == "link"}
+    if linked - found.keys():
+        found = {**found, **data_tables_repository.get_tables(db, sorted(linked - found.keys()), organisation_id)}
+
+    def allowed(write: bool) -> dict[int, DataTable]:
+        return {
+            i: t for i, t in found.items()
+            if publisher is None or data_tables_service.may_reach(t, publisher, write=write)
+        }
+
+    return Tables(allowed(False), frozenset(allowed(True)))
+
+
+# of a table that whoever publishes it can't use as it does
+_DENIED = frozenset(
+    f"workflow_checks.{name}" for name in ("table_not_found", "table_write_denied", "linked_table_not_found")
+)
+
+
+def _out_of_reach(
+    db: Session, live: dict[int, WorkflowDocument], organisation_id: int, publisher: Optional[EmployeePrincipal]
+) -> set[int]:
+    """The workflows it would start, or those would, that use a data table in a
+    way the publisher can't: started from here, they would do it for them."""
+    found = set()
+    for workflow_id, document in live.items() if publisher is not None else ():
+        steps = _table_nodes(document)
+        if not steps:
+            continue
+        tables = _tables_of(db, document, organisation_id, publisher)
+        trigger = next((n for n in document.nodes if n.type == "trigger"), None)
+        issues = (*_rules(document, trigger, None, {}, tables), *_table_steps(document, trigger, None, {}, tables))
+        if any(run.table_id not in tables.readable for run in steps.values()) or any(
+            issue.code in _DENIED for issue in issues
+        ):
+            found.add(workflow_id)
+    return found
+
+
+def _table_steps(
+    document: WorkflowDocument, trigger: Any, form: Any, forms: dict[int, Any], tables: Tables
+) -> Iterator[Issue]:
+    """What a table step does that its table, or whoever publishes it, doesn't
+    allow. One whose table isn't found has said so (_references)."""
+    steps = _table_nodes(document)
+    known = table_use.Known(
+        questions=_questions(form) if form is not None else {},
+        form_steps={
+            n.id: _questions(forms[n.config.form_id]) for n in document.nodes
+            if n.type == "form" and n.config.form_id in forms
+        },
+        # a workflow that only another one starts gets its fields from there
+        fields=trigger.config.fields if trigger is not None and trigger.config.events else {},
+        rows={node_id: d for node_id, run in steps.items() if (d := tables.definition(run.table_id)) is not None},
+        linked={i: t.definition for i, t in tables.readable.items()},
+    )
+    for node in document.nodes:
+        run, definition = steps.get(node.id), known.rows.get(node.id)
+        if run is None or definition is None:
+            continue
+        if run.action in table_use.WRITES and run.table_id not in tables.writable:
+            yield _issue("table_write_denied", node, "config.run.table_id")
+        named = [(key, f"config.run.values.{key}", f"config.run.values.{key}", rule)
+                 for key, rule in getattr(run, "values", {}).items()]
+        match = getattr(run, "match", None)
+        if match is not None and match.column is not None:
+            named.append((match.column, "config.run.match.column", "config.run.match.value", match.value))
+        for key, at_column, at_value, rule in named:
+            column = table_use.column_of(definition, key)
+            # the id of a row that is added is nobody's to choose, and none is ever written
+            if column is None or (key == "id" and (at_column != "config.run.match.column" or run.action in table_use.ADDS)):
+                yield _issue("column_not_found", node, at_column, column=key)
+                continue
+            # an upsert writes what it looked for into the row it adds
+            written = at_value != "config.run.match.value" or run.action in table_use.ADDS
+            if written and column["type"] == "link":
+                if tables.definition(column["table_id"]) is None:
+                    yield _issue("linked_table_not_found", node, at_column, column=key)
+            if not table_use.fits(rule, column, known):
+                yield _issue(f"column_not_{column['type']}", node, at_value, column=key)
+        if run.action in table_use.ADDS:
+            filled = {key for key, *_ in named}
+            for column in definition["columns"]:
+                if column["required"] and column["key"] not in filled:
+                    yield _issue("column_required", node, f"config.run.values.{column['key']}", column=column["key"])

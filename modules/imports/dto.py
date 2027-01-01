@@ -22,7 +22,8 @@ class ImportRowError(BaseModel):
 class ImportResult(BaseModel):
     """A checked spreadsheet (T2.5.5, T2.5.6). Nothing is saved unless the
     file has no errors and commit was asked for: all rows or none."""
-    kind: ImportKind
+    # data_table: rows of one of the organisation's own tables (E4.3)
+    kind: ImportKind | Literal["data_table"]
     rows: int = 0
     # rows that add a record, change one, or match one exactly
     created: int = 0

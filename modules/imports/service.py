@@ -24,7 +24,7 @@ import io
 import secrets
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
@@ -53,6 +53,18 @@ class Column:
     required: bool = False
     max_length: Optional[int] = None
     kind: str = "text"  # text, email, bool
+    # turns the cell's text into the value, or raises BadCell. For columns an
+    # organisation defines itself (modules/data_tables)
+    parse: Optional[Callable[[str], Any]] = None
+
+
+class BadCell(ValueError):
+    """What a column's own `parse` found wrong, as a Problem's code and params."""
+
+    def __init__(self, code: str, **params: Any):
+        super().__init__(code)
+        self.code = code
+        self.params = params
 
 
 COLUMNS: dict[str, list[Column]] = {
@@ -155,6 +167,12 @@ def _header_key(value: Any) -> Optional[str]:
 
 
 def read_rows(kind: str, data: bytes) -> tuple[list[Row], list[Problem]]:
+    return read_columns(COLUMNS[kind], data)
+
+
+def read_columns(
+    wanted: Sequence[Column], data: bytes, *, header_key: Callable[[Any], Optional[str]] = _header_key
+) -> tuple[list[Row], list[Problem]]:
     """The data rows with their cells checked one by one (required, length,
     email, yes/no), and the problems found. Raises when the file can't be read."""
     from openpyxl import load_workbook
@@ -169,13 +187,13 @@ def read_rows(kind: str, data: bytes) -> tuple[list[Row], list[Problem]]:
         sheet = workbook["data"] if "data" in workbook.sheetnames else workbook.worksheets[0]
         lines = sheet.iter_rows(values_only=True)
         header = next(lines, None)
-        columns = {c.key: c for c in COLUMNS[kind]}
+        columns = {c.key: c for c in wanted}
         problems: list[Problem] = []
-        keys = [_header_key(v) for v in (header or ())]
+        keys = [header_key(v) for v in (header or ())]
         for key in keys:
             if key is not None and key not in columns:
                 problems.append(Problem(1, key, "unknown_column", {"column": key}))
-        for column in COLUMNS[kind]:
+        for column in wanted:
             if column.required and column.key not in keys:
                 problems.append(Problem(1, column.key, "missing_column", {"column": column.key}))
         if problems:
@@ -210,6 +228,12 @@ def read_rows(kind: str, data: bytes) -> tuple[list[Row], list[Problem]]:
                         problems.append(Problem(number, key, "invalid_yes_no", {"value": value}))
                         continue
                     value = lowered in _TRUE
+                elif column.parse is not None:
+                    try:
+                        value = column.parse(value)
+                    except BadCell as exc:
+                        problems.append(Problem(number, key, exc.code, exc.params))
+                        continue
                 values[key] = value
             rows.append(Row(number, values))
         if not rows:

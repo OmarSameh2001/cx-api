@@ -303,6 +303,7 @@ def response(monkeypatch):
     monkeypatch.setattr(workflows_repo, "live_versions", lambda db, org: live if org == ORG else [])
     from modules.calendars import repository as calendars_repo
     monkeypatch.setattr(calendars_repo, "get", lambda db, organisation_id: None)
+    monkeypatch.setattr(calendars_repo, "get_for_unit", lambda db, organisation_id, unit_id: None)
     return submission
 
 

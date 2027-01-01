@@ -12,6 +12,7 @@ from modules.audit.model import AuditEvent
 from modules.customers.model import Customer
 from modules.files import service as files_service
 from modules.organisations.model import Organisation
+from modules.workflows import table_erasure
 from modules.retention import repository as repo
 from modules.retention import service
 from tests.conftest import employee_token
@@ -81,6 +82,7 @@ def world(monkeypatch):
     tracked("assignments_of", lambda **kw: [])
     tracked("files_of_submissions", lambda **kw: [])
     tracked("organisation_ids_with_retention", lambda: [i for i, o in w.orgs.items() if o.retention_days])
+    monkeypatch.setattr(table_erasure, "erase", lambda db, **kw: w.calls.append(("erase_rows", kw)))
     monkeypatch.setattr(files_service, "delete_attached",
                         lambda db, attached_type, attached_ids: w.deleted_files.extend(attached_ids))
     fields = [SimpleNamespace(id=1, type="long_text", question="Why"), SimpleNamespace(id=2, type="boolean", question="Ok"),
@@ -215,6 +217,9 @@ def test_erasing_a_customer_deletes_the_messages_that_quote_their_answers(client
     # after the response is written or deleted: a step still at it is waited for
     before = "delete_submissions" if mode == "delete" else "clear_workflow_data"
     assert names.index(before) < names.index("delete_workflow_messages")
+    # what it wrote into data tables goes first: that is known by what this removes
+    assert ("erase_rows", {"organisation_id": 10, "submission_ids": [1]}) in world.calls
+    assert names.index("erase_rows") < names.index(before)
 
 
 def test_job_continues_after_one_organisation_fails(db, world, monkeypatch):

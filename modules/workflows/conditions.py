@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from common.services.rules import evaluate, truthy
 
+from .context import with_links
 from .document import ConditionNode
 
 
@@ -18,6 +19,6 @@ def choose(node: ConditionNode, data: dict[str, Any]) -> Choice:
     """The first branch, in order, whose rule holds. A missing answer reads as
     null, so it never fails: the rule just doesn't hold, or tests for it."""
     for i, branch in enumerate(node.config.branches):
-        if branch.when is not None and truthy(evaluate(branch.when, data)):
+        if branch.when is not None and truthy(evaluate(with_links(branch.when), data)):
             return Choice(branch.id, i)
     return Choice("default")

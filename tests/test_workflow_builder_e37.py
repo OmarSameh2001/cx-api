@@ -89,7 +89,9 @@ def save(client, body, document):
 def references(client, query="", headers=READER):
     res = client.get(f"/workflows/1/references{query}", headers=headers)
     assert res.status_code == 200, res.text
-    return res.json()
+    found = res.json()
+    assert found.pop("tables") == {}  # test_workflow_tables_e43
+    return found
 
 
 # --- the names of what it refers to --------------------------------------------------

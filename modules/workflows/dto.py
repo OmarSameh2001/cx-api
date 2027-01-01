@@ -77,6 +77,19 @@ class ReferencesRead(BaseModel):
     units: dict[int, str]
     employees: dict[int, str]
     workflows: dict[int, str]
+    tables: dict[int, str]  # only those the caller may read
+
+
+class InputsRead(BaseModel):
+    """What another workflow can give this one when it starts it."""
+    workflow_id: int
+    version: int
+    # None: for the responses of any form
+    form_id: Optional[int]
+    # it has events of its own, so no other workflow can start it
+    starts_by_itself: bool
+    # the fields its rules read as fields.<name>, by name
+    inputs: list[str]
 
 
 class QuestionRead(BaseModel):

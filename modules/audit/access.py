@@ -34,6 +34,9 @@ CONDITION_DATA = frozenset({"port", "branch_index"})
 # why somebody wasn't asked: that the response is about them, or that they sent
 # it. Left out whatever it says, or its absence would say that
 REASON_DATA = frozenset({"missing", "reason"})
+# what came of a step on a data table: that it has such a row, or hasn't. Which
+# columns were filled, or wouldn't take a value, is only said when it had one
+TABLE_DATA = frozenset({"result", "columns", "column_count", "column"})
 # from and to whom a task was given, or by which delegation, whose own entry names both
 ANSWERER_DATA = frozenset({"from_employee", "to_employee", "delegation_id"})
 
@@ -263,6 +266,21 @@ def dated_rows(db: Session, rows: Sequence[AuditEvent], organisation_id: Optiona
         if not context.hides_sender(anonymous=True, requester_id=r.requester_id)
     }
     return frozenset(row_id for row_id, run in about.items() if run not in others)
+
+
+def readable_table_rows(
+    db: Session, rows: Sequence[AuditEvent], reader: Optional[EmployeePrincipal], organisation_id: Optional[int]
+) -> frozenset[int]:
+    """The entries on a page about a data table that the reader may read, in
+    their own organisation. One query for the page, and none without such entries."""
+    from modules.data_tables import service as data_tables
+
+    about = {row.id: (row.data or {}).get("table_id") for row in rows if row.entity_type == "workflow_instance"}
+    wanted = {i for i in about.values() if isinstance(i, int)}
+    if not wanted or reader is None or reader.organisation_id != organisation_id:
+        return frozenset()
+    readable = data_tables.readable_ids(db, wanted, reader)
+    return frozenset(row_id for row_id, table_id in about.items() if table_id in readable)
 
 
 def passed_condition(row: AuditEvent) -> bool:

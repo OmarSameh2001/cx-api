@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 
 from modules.files import repository as files_repo
 from modules.forms import repository as forms_repo
+from modules.workflows import table_repository
 from tests.conftest import FakeSession, employee_token, make_form
 
 
@@ -30,6 +31,7 @@ def test_form_with_responses_returns_409(client, monkeypatch, inactive_form):
 @pytest.fixture(autouse=True)
 def _no_file_queries(monkeypatch):
     monkeypatch.setattr(files_repo, "mark_deleted_for_form", lambda db, form_id, now: 0)
+    monkeypatch.setattr(table_repository, "submissions_in_tables", lambda db, form_id, organisation_id: [])
 
 
 def test_form_with_only_drafts_is_deleted(client, monkeypatch, inactive_form):

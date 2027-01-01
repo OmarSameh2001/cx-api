@@ -179,7 +179,9 @@ def _forget_form_answers(db: Session, *, organisation_id: int, submission_ids: l
     ).scalars()
     for instance in instances:
         instance.decisions = {
-            node: {k: v for k, v in decision.items() if k != "submission_id" or v not in submission_ids}
+            # who answered goes with the answer: a later step could still pass it on
+            node: {k: v for k, v in decision.items() if k not in ("by", "submission_id")}
+            if decision.get("submission_id") in submission_ids else decision
             for node, decision in (instance.decisions or {}).items()
         }
     db.execute(
@@ -191,7 +193,8 @@ def _forget_form_answers(db: Session, *, organisation_id: int, submission_ids: l
 def delete_workflow_messages(db: Session, *, organisation_id: int, submission_ids: list[int]) -> None:
     """The messages, sent or not, about these responses. They can quote the
     answers (their workflows', the copy to whoever sent it) or name who sent
-    it ("Sara answered X"). Each has the response's id in its parameters."""
+    it ("Sara answered X"). Each has the response's id in its parameters, and
+    those of the other responses it quotes (workflows.actions.notify)."""
     if not submission_ids:
         return
     wanted = [str(i) for i in submission_ids]
@@ -204,6 +207,9 @@ def delete_workflow_messages(db: Session, *, organisation_id: int, submission_id
                 or_(
                     # compared as text: a value that isn't a number would fail a cast to one
                     cast(model.params["submission_id"].as_string(), String).in_(wanted),
+                    func.jsonb_exists_any(
+                        model.params["quoted_submission_ids"], func.string_to_array(",".join(wanted), ","),
+                    ),
                     # made before the name's message had the id
                     and_(model.template == NAMES_SENDER, model.link.in_(links)),
                 ),

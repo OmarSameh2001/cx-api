@@ -1,6 +1,6 @@
 import datetime as dt
 import re
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 
 from pydantic import BeforeValidator, Field
 from pydantic_core import PydanticKnownError
@@ -38,3 +38,12 @@ class CalendarSet(CleanModel):
 
 class CalendarRead(CalendarSet):
     is_default: bool = False  # nothing saved yet
+    unit_id: Optional[int] = None  # whose was asked for; null: the organisation's
+    inherited: bool = False  # the unit has none of its own: this is the organisation's
+
+
+class CalendarUnit(CleanModel):
+    """A unit that has its own calendar."""
+
+    id: int
+    name: str

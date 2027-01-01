@@ -144,6 +144,29 @@ def live_version(db: Session, workflow_id: int, organisation_id: int) -> Optiona
     return db.execute(stmt).scalar_one_or_none()
 
 
+def versions_in_use(db: Session, organisation_id: int) -> list[tuple[int, str, dict]]:
+    """What runs of each workflow: its live version, and those with a run that
+    isn't over (a failed one can be tried again), as (workflow id, its name,
+    document)."""
+    unfinished = select(WorkflowInstance.version_id).where(
+        WorkflowInstance.organisation_id == organisation_id,
+        WorkflowInstance.status.in_(("running", "waiting", "failed")),
+    )
+    stmt = (
+        select(Workflow.id, Workflow.name, WorkflowVersion.document)
+        .join(WorkflowVersion, WorkflowVersion.workflow_id == Workflow.id)
+        .where(
+            Workflow.organisation_id == organisation_id,
+            or_(
+                and_(Workflow.status == "live", WorkflowVersion.id == Workflow.current_version_id),
+                WorkflowVersion.id.in_(unfinished),
+            ),
+        )
+        .order_by(Workflow.id, WorkflowVersion.id)
+    )
+    return [tuple(row) for row in db.execute(stmt)]
+
+
 def names_in_organisation(db: Session, ids: Iterable[int], organisation_id: int) -> dict[int, str]:
     """The names of those among these workflows that the organisation has,
     whatever their status."""

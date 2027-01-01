@@ -27,7 +27,7 @@ BODY = {
 }
 DEFAULT = {
     "timezone": "Africa/Cairo", "weekend_days": [5, 6], "work_start": "09:00", "work_end": "17:00",
-    "holidays": [], "is_default": True,
+    "holidays": [], "is_default": True, "unit_id": None, "inherited": False,
 }
 
 
@@ -69,7 +69,7 @@ def test_it_is_replaced_whole_sorted_and_audited(client, db, rows):
     r = client.put("/business-calendar", json=BODY, headers=ADMIN)
     assert r.status_code == 200
     assert r.json() == {
-        **BODY, "weekend_days": [5, 6], "is_default": False,
+        **BODY, "weekend_days": [5, 6], "is_default": False, "unit_id": None, "inherited": False,
         "holidays": [{"date": "2027-02-22", "name": ""}, {"date": "2027-09-23", "name": "National Day"}],
     }
     assert client.get("/business-calendar", headers=STAFF).json() == r.json()
@@ -155,4 +155,6 @@ def test_the_queries_are_scoped_to_the_organisation():
 
     read, write = (str(s.compile(dialect=postgresql.dialect())) for s in seen)
     assert "business_calendars.organisation_id = " in read
-    assert "ON CONFLICT (organisation_id) DO UPDATE" in write and "updated_at = now()" in write
+    assert "business_calendars.unit_id IS NULL" in read
+    assert "ON CONFLICT (organisation_id) WHERE unit_id IS NULL DO UPDATE" in write.replace("business_calendars.", "")
+    assert "updated_at = now()" in write

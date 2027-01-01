@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text,
+    BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text,
     UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -169,4 +169,80 @@ class WorkflowInstance(Base):
         Index("ix_workflow_instances_wake", "wake_at", "id",
               postgresql_where=text("status = 'waiting' AND wake_at IS NOT NULL")),
         Index("ix_workflow_instances_organisation_status", "organisation_id", "status"),
+    )
+
+
+class WorkflowTableRow(Base):
+    """A row of a data table that a step of a run made, changed or found
+    (E4.3). Says which row later rules read, and which one a step that runs
+    again changes instead of making another."""
+    __tablename__ = "workflow_table_rows"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    organisation_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # the run that was there last, and its node
+    instance_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    node_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    # the same step in every run of a family: the one no other started, and the
+    # nodes down to this one, "node.node". A workflow started over starts its
+    # sub-workflows anew, and those must find the rows they made before
+    root_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    path: Mapped[str] = mapped_column(String(250), nullable=False)
+    table_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    row_id: Mapped[int] = mapped_column(ForeignKey("data_table_rows.id", ondelete="CASCADE"), nullable=False)
+    created: Mapped[bool] = mapped_column(Boolean, nullable=False)  # the step made the row
+    step_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    # what rows.<node_id> reads; no longer once the run starts over or finds none
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("id", "organisation_id", name="uq_workflow_table_rows_id_organisation"),
+        UniqueConstraint("root_id", "path", "row_id", name="uq_workflow_table_rows_step_row"),
+        # a step makes one row, however often it runs
+        Index("uq_workflow_table_rows_created", "root_id", "path", "table_id", unique=True,
+              postgresql_where=text("created")),
+        ForeignKeyConstraint(
+            ["instance_id", "organisation_id"], ["workflow_instances.id", "workflow_instances.organisation_id"],
+            ondelete="CASCADE", name="fk_workflow_table_rows_instance",
+        ),
+        ForeignKeyConstraint(
+            ["table_id", "organisation_id"], ["data_tables.id", "data_tables.organisation_id"],
+            ondelete="CASCADE", name="fk_workflow_table_rows_table",
+        ),
+        Index("ix_workflow_table_rows_instance", "instance_id"),
+        Index("ix_workflow_table_rows_row", "row_id"),
+        Index("ix_workflow_table_rows_table", "table_id"),
+    )
+
+
+class WorkflowSource(Base):
+    """A response whose answers are in something a workflow keeps, so that they
+    go with it when it is erased (E4.3): in a column of a row (`table_row_id`),
+    or in a field that another workflow gave a run (`instance_id`)."""
+    __tablename__ = "workflow_sources"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    organisation_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    table_row_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    instance_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    # the column or the field. None: what the row was found by, and the
+    # response its run is about
+    name: Mapped[Optional[str]] = mapped_column(String(40))
+    # no foreign key: erasing needs it until the last moment, and a cascade
+    # would take it first
+    submission_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("(table_row_id IS NULL) <> (instance_id IS NULL)", name="ck_workflow_sources_one_place"),
+        ForeignKeyConstraint(
+            ["table_row_id", "organisation_id"], ["workflow_table_rows.id", "workflow_table_rows.organisation_id"],
+            ondelete="CASCADE", name="fk_workflow_sources_table_row",
+        ),
+        ForeignKeyConstraint(
+            ["instance_id", "organisation_id"], ["workflow_instances.id", "workflow_instances.organisation_id"],
+            ondelete="CASCADE", name="fk_workflow_sources_instance",
+        ),
+        Index("ix_workflow_sources_submission", "submission_id"),
+        Index("ix_workflow_sources_table_row", "table_row_id"),
+        Index("ix_workflow_sources_instance", "instance_id"),
     )

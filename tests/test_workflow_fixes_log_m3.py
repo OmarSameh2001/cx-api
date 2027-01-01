@@ -123,7 +123,8 @@ def affected(monkeypatch):
             for i, doc in docs.items() if organisation_id == ORG
         ]
 
-    def check(db, doc, *, organisation_id, workflow_id):
+    def check(db, doc, *, organisation_id, workflow_id, publisher):
+        assert publisher is None  # they run already, whoever asks
         asked.append((organisation_id, workflow_id))
         return [checks._issue("rule_unknown_question", doc.nodes[0], "config.filter", key="gone")] if workflow_id == 2 else []
 

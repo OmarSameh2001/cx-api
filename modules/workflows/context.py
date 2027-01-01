@@ -19,7 +19,12 @@ paths may be written in them.
   forms.<node id>.<key>, forms.<node id>.<key>.<row>
                               the answers of an earlier form step, read from
                               its response when a rule needs them (steps.py)
-  calendar                    the organisation's weekend and holidays, read by
+  rows.<node id>.<column>, rows.<node id>.<link column>.<column>
+                              the row an earlier table action made, changed or
+                              found, as it is now, and the row one of its links
+                              names; "id" is a row's own id. Null without a row
+  calendar                    the weekend and holidays of unit.id's calendar,
+                              else the organisation's, read by
                               working_days_between and by no `var` path
 """
 
@@ -48,16 +53,20 @@ _COMPARE = ("==", "!=", "in", "any_of", "all_of")
 _MAX_ID = 2_147_483_647  # past this it is no row's (schemas.fields.RowId)
 _FIELD = re.compile(r"fields\.([A-Za-z][A-Za-z0-9_]{0,39})")
 _NODE = re.compile(r"[A-Za-z0-9_-]{1,40}")
+_ROW = re.compile(
+    r"rows\.([A-Za-z0-9_-]{1,40})\.([A-Za-z][A-Za-z0-9_]{0,39})(?:\.([A-Za-z][A-Za-z0-9_]{0,39}))?"
+)
 _DECISION = re.compile(r"decisions\.([A-Za-z0-9_-]{1,40})\.(?:outcome|by|comment)")
 
 
 @dataclass(frozen=True)
 class Ref:
     path: str  # as written in the rule
-    root: str  # "q", "hidden", "fields", "decisions", "forms" or a key of _PARTS
+    root: str  # "q", "hidden", "fields", "decisions", "forms", "rows" or a key of _PARTS
     name: str  # the question's key, the field's name, the node's id...
     row: Optional[int] = None  # a grid's row or a ranking's place
-    key: Optional[str] = None  # forms: the question's key
+    key: Optional[str] = None  # forms: the question's key. rows: the column's
+    linked: Optional[str] = None  # rows: a column of the row that `key` links to
 
 
 def parse_ref(path: str) -> Optional[Ref]:
@@ -75,6 +84,9 @@ def parse_ref(path: str) -> Optional[Ref]:
         node_id, _, question = rest.partition(".")
         asked = parse_ref(f"q.{question}")
         return Ref(path, root, node_id, asked.row, asked.name) if asked and _NODE.fullmatch(node_id) else None
+    if root == "rows":
+        row = _ROW.fullmatch(path)
+        return Ref(path, root, row.group(1), key=row.group(2), linked=row.group(3)) if row else None
     found = _FIELD.fullmatch(path) or _DECISION.fullmatch(path)
     return Ref(path, root, found.group(1)) if found else None
 
@@ -97,6 +109,24 @@ def paths(rule: Any) -> list[Optional[str]]:
 
     walk(rule)
     return list(found)
+
+
+def with_links(rule: Any) -> Any:
+    """The rule as it is evaluated: rows.<node>.<link>.<column> is looked for
+    under "linked", since rows.<node>.<link> is the linked row's id, in which
+    there is nothing to look for."""
+    if isinstance(rule, list):
+        return [with_links(item) for item in rule]
+    if not isinstance(rule, dict):
+        return rule
+    (op, args), = rule.items()
+    if op != "var":
+        return {op: with_links(args)}
+    path, *default = args if isinstance(args, list) else [args]
+    ref = parse_ref(path) if isinstance(path, str) else None
+    if ref is not None and ref.linked is not None:
+        path = f"linked.{ref.name}.{ref.key}.{ref.linked}"
+    return {op: [with_links(part) for part in (path, *default)]}
 
 
 def _operations(rule: Any) -> Iterator[tuple[str, list[Any]]]:
@@ -150,6 +180,10 @@ def is_anonymous(submission: Any) -> bool:
 
 # why a run stopped, where that tells of the sender: that they have no manager...
 _ABOUT_PEOPLE = frozenset({"no_approver", "no_assignee", "requester_unavailable"})
+# ...or of what is in a data table: that it has several such rows, or not the
+# one linked to. All that can go wrong with a row: one left out would say that
+# it isn't one of the others
+ABOUT_ROWS = frozenset({"row_ambiguous", "row_link_missing", "row_value_invalid", "row_value_missing"})
 
 
 def hides_sender(*, anonymous: bool, requester_id: Optional[int]) -> bool:
@@ -158,12 +192,16 @@ def hides_sender(*, anonymous: bool, requester_id: Optional[int]) -> bool:
     return anonymous and requester_id is not None
 
 
-def told_error(code: str, *, anonymous: bool, requester_id: Optional[int]) -> str:
+def told_error(
+    code: str, *, anonymous: bool, requester_id: Optional[int], reads_table: bool = False
+) -> str:
     """Why a run stopped, as whoever looks after the workflows may know it: not
     that it found nobody by a sender who isn't told, nor that an answer was no
-    date."""
+    date, nor what rows a data table has, unless they read that one (`reads_table`)."""
     if code == "wait_date_invalid":
         return "rule_failed"
+    if code in ABOUT_ROWS and not reads_table:
+        return "table_step_failed"
     hidden = code in _ABOUT_PEOPLE and hides_sender(anonymous=anonymous, requester_id=requester_id)
     return "not_told" if hidden else code
 
@@ -175,10 +213,10 @@ def by_day(at: Optional[datetime]) -> Optional[datetime]:
 
 def reads_other_answers(node: dict[str, Any], *, child: bool) -> bool:
     """A condition node (as stored) goes by more than the response its run is
-    about: the answers of a form step or, in a run that another workflow
-    started, what that gave it."""
+    about: the answers of a form step, a row of a data table or, in a run that
+    another workflow started, what that gave it."""
     branches = (node.get("config") or {}).get("branches") or []
-    roots = tuple(["forms.", *(["fields."] if child else [])])
+    roots = tuple(["forms.", "rows.", *(["fields."] if child else [])])
     return any(path is None or path.startswith(roots) for branch in branches for path in paths(branch.get("when")))
 
 
@@ -199,22 +237,26 @@ def _score(submission: Any) -> Optional[float]:
     return submission.score
 
 
+def unit_of(db: Session, submission: Any, organisation_id: int) -> Optional[Any]:
+    """The unit the response counts for, which is also whose business calendar
+    its workflow goes by (E4.2a). counted_unit falls back to the respondent's
+    own unit, which on a small unit says who answered: an anonymous response,
+    or one retention has anonymised, only has its subject's (as results:
+    repository.shown_unit)."""
+    hidden = is_anonymous(submission) or getattr(submission, "anonymised_at", None) is not None
+    unit_id = submission.subject_unit_id if hidden else submissions_service.counted_unit(db, submission)
+    unit = units_repository.get_unit(db, unit_id) if unit_id is not None else None
+    return unit if unit is not None and unit.organisation_id == organisation_id else None
+
+
 def build(
     db: Session, submission: Any, *, organisation_id: int,
     fields: Optional[dict[str, Any]] = None, decisions: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """The data for one submission. The caller has checked that it belongs to
     the organisation."""
-    anonymous = is_anonymous(submission)
-    requester = None if anonymous else submission.employee
-    # counted_unit falls back to the respondent's own unit, which on a small
-    # unit says who answered: an anonymous response, or one retention has
-    # anonymised, only has its subject's (as results: repository.shown_unit)
-    hidden = anonymous or getattr(submission, "anonymised_at", None) is not None
-    unit_id = submission.subject_unit_id if hidden else submissions_service.counted_unit(db, submission)
-    unit = units_repository.get_unit(db, unit_id) if unit_id is not None else None
-    if unit is not None and unit.organisation_id != organisation_id:
-        unit = None
+    requester = None if is_anonymous(submission) else submission.employee
+    unit = unit_of(db, submission, organisation_id)
     return {
         "q": answers_of(submission),
         "hidden": dict(submission.hidden_fields or {}),
@@ -237,5 +279,7 @@ def build(
         },
         "fields": dict(fields or {}),
         "decisions": dict(decisions or {}),
-        "calendar": calendars_service.rule_data(calendars_service.for_organisation(db, organisation_id)),
+        "calendar": calendars_service.rule_data(
+            calendars_service.for_unit(db, organisation_id, unit.id if unit else None)
+        ),
     }

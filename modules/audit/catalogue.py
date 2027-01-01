@@ -77,6 +77,8 @@ ACTIONS: dict[str, Action] = {
     "unit.created": Action(S.INFO, "Unit added"),
     "unit.updated": Action(S.INFO, "Unit changed"),
     "unit.deleted": Action(S.NOTICE, "Unit removed"),
+    "unit.calendar_changed": Action(S.NOTICE, "Unit's business calendar changed"),
+    "unit.calendar_removed": Action(S.NOTICE, "Unit returned to the organisation's calendar"),
     # who is assigned to which unit (assignments)
     "assignment.created": Action(S.INFO, "Assignment added"),
     "assignment.updated": Action(S.INFO, "Assignment changed"),
@@ -140,6 +142,11 @@ ACTIONS: dict[str, Action] = {
     "data_table.row_created": Action(S.INFO, "Data table row added"),
     "data_table.row_updated": Action(S.INFO, "Data table row changed"),
     "data_table.row_deleted": Action(S.INFO, "Data table row deleted"),
+    # whole files of rows (E4.3): how many, never which
+    "data_table.imported": Action(S.NOTICE, "Rows imported into a data table"),
+    "data_table.exported": Action(S.NOTICE, "Data table exported"),
+    # what workflows had written from responses that were erased: how many
+    "data_table.rows_erased": Action(S.NOTICE, "Rows removed from a data table with the responses they came from"),
     # dashboards (E3.8); logged with their name and number of widgets only
     "dashboard.created": Action(S.INFO, "Dashboard created"),
     "dashboard.updated": Action(S.INFO, "Dashboard changed"),

@@ -675,9 +675,11 @@ def test_every_code_has_a_message_and_a_test():
     names = {c.removeprefix("workflow_checks.") for c in i18n.codes() if c.startswith("workflow_checks.")}
     # built from the kind of reference, the rest are written out
     built = {f"{kind}_not_found" for kind in ("form", *ROWS)} | {"rule_unit_missing", "rule_role_missing"}
+    built |= {"table_not_found", *(f"column_not_{kind}" for kind in ("number", "boolean", "date", "datetime", "link"))}
     assert names - built <= written
     here = pathlib.Path(__file__)
-    tests = "".join(p.read_text(encoding="utf-8") for p in (here, here.with_name("test_workflow_checks_e41.py")))
+    tests = "".join(p.read_text(encoding="utf-8") for p in (
+        here, here.with_name("test_workflow_checks_e41.py"), here.with_name("test_workflow_tables_e43.py")))
     assert [n for n in names if f'"{n}"' not in tests] == []
 
 

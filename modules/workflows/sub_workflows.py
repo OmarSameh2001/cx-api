@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from modules.workflow_tasks import repository as tasks_repository
 
-from . import repository
+from . import repository, table_repository, tables
 from .document import MAX_DEPTH, WorkflowDocument
 from .model import WorkflowInstance
 from .steps import Go, Result, Step, StepFailed, Wait, record, take, wake
@@ -45,6 +45,8 @@ def _start(step: Step) -> WorkflowInstance:
     if trigger.config.form_id not in (None, step.submission.form_id):
         raise StepFailed("workflow_other_form")
     edge, passes = take(document, trigger.id, "next", {})
+    # before a row is read: none is erased between that and the child having what it said
+    table_repository.hold_table_work(step.db, parent.organisation_id)
     child = repository.add_child(
         step.db, organisation_id=parent.organisation_id, workflow_id=version.workflow_id, version_id=version.id,
         submission_id=parent.submission_id, requester_id=parent.requester_id, unit_id=parent.unit_id,
@@ -52,6 +54,11 @@ def _start(step: Step) -> WorkflowInstance:
         passes=passes, available_at=_now(), parent_id=parent.id, parent_step=parent.step_number + 1,
         depth=parent.depth + 1,
     )
+    for name, rule in config.inputs.items():
+        # whose answers it holds besides those of the response it is about, which it goes with
+        table_repository.add_sources(
+            step.db, child.organisation_id, name, tables.behind(step, rule), instance_id=child.id
+        )
     record(
         step.db, child, "workflow.instance_started", node=trigger.id, node_type="trigger",
         parent_instance_id=parent.id,

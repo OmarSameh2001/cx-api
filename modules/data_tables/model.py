@@ -33,6 +33,28 @@ class DataTable(Base):
     )
 
 
+class DataTableVersion(Base):
+    """What a table's columns and access were (T4.3.5): one for each change of
+    its definition, never changed afterwards."""
+    __tablename__ = "data_table_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    organisation_id: Mapped[int] = mapped_column(nullable=False)
+    table_id: Mapped[int] = mapped_column(nullable=False)
+    number: Mapped[int] = mapped_column(nullable=False)
+    definition: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    changed_by: Mapped[Optional[int]] = mapped_column(ForeignKey("employees.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["table_id", "organisation_id"], ["data_tables.id", "data_tables.organisation_id"],
+            ondelete="CASCADE", name="fk_data_table_versions_table",
+        ),
+        UniqueConstraint("table_id", "number", name="uq_data_table_versions_table_number"),
+    )
+
+
 class DataTableRow(Base):
     """One row: its values by column key. A column with no value has no key."""
     __tablename__ = "data_table_rows"

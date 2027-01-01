@@ -239,6 +239,10 @@
     { "name": "working_days_between weekend day a fraction", "rule": { "working_days_between": ["2027-01-03", "2027-01-09"]}, "data": { "calendar": { "weekend": [5.5], "holidays": []}}, "result": null},
     { "name": "working_days_between holiday not a date", "rule": { "working_days_between": ["2027-01-03", "2027-01-09"]}, "data": { "calendar": { "weekend": [5, 6], "holidays": ["Christmas"]}}, "result": null},
     { "name": "working_days_between holiday as an object", "rule": { "working_days_between": ["2027-01-03", "2027-01-09"]}, "data": { "calendar": { "weekend": [5, 6], "holidays": [{ "date": "2027-01-07" }]}}, "result": null},
-    { "name": "working_days_between from data", "rule": { "working_days_between": [{ "var": "q.from" }, { "var": "q.to" }]}, "data": { "q": { "from": "2027-01-04", "to": "2027-01-06" }, "calendar": { "weekend": [5, 6], "holidays": []}}, "result": 3}
+    { "name": "working_days_between from data", "rule": { "working_days_between": [{ "var": "q.from" }, { "var": "q.to" }]}, "data": { "q": { "from": "2027-01-04", "to": "2027-01-06" }, "calendar": { "weekend": [5, 6], "holidays": []}}, "result": 3},
+    { "name": "working_days_between a unit that works Saturdays", "rule": { "working_days_between": ["2027-01-09", "2027-01-09"]}, "data": { "calendar": { "weekend": [5], "holidays": ["2027-01-04"]}}, "result": 1},
+    { "name": "working_days_between a unit's week", "rule": { "working_days_between": ["2027-01-03", "2027-01-09"]}, "data": { "calendar": { "weekend": [5], "holidays": ["2027-01-04"]}}, "result": 5},
+    { "name": "working_days_between a unit's own holiday", "rule": { "working_days_between": ["2027-01-04", "2027-01-04"]}, "data": { "calendar": { "weekend": [5], "holidays": ["2027-01-04"]}}, "result": 0},
+    { "name": "working_days_between a holiday the unit works", "rule": { "working_days_between": ["2027-01-07", "2027-01-07"]}, "data": { "calendar": { "weekend": [5], "holidays": ["2027-01-04"]}}, "result": 1}
   ]
 }

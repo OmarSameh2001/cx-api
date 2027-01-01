@@ -292,7 +292,7 @@ def test_a_workflow_is_not_told_the_unit_of_an_anonymised_response(monkeypatch, 
     monkeypatch.setattr(context.submissions_service, "counted_unit", lambda db, s: s.subject_unit_id or 31)
     monkeypatch.setattr(context.units_repository, "get_unit",
                         lambda db, i: SimpleNamespace(id=i, name="U", type="branch", organisation_id=10))
-    monkeypatch.setattr(context.calendars_service, "for_organisation", lambda db, o: None)
+    monkeypatch.setattr(context.calendars_service, "for_unit", lambda db, o, u: None)
     monkeypatch.setattr(context.calendars_service, "rule_data", lambda c: {})
     response = SimpleNamespace(
         id=1, answers={}, employee=None, hidden_fields={}, status="submitted", attempt_number=1,

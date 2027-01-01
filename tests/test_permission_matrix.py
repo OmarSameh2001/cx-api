@@ -52,8 +52,14 @@ EXCEPTIONS = {
         ("GET", "/data-tables"), ("GET", "/data-tables/{table_id}"), ("GET", "/data-tables/{table_id}/rows"),
         ("GET", "/data-tables/{table_id}/rows/{row_id}"), ("POST", "/data-tables/{table_id}/rows"),
         ("PATCH", "/data-tables/{table_id}/rows/{row_id}"), ("DELETE", "/data-tables/{table_id}/rows/{row_id}"),
+        # importing writes rows, exporting and the template read them (E4.3)
+        ("GET", "/data-tables/{table_id}/import/template"), ("POST", "/data-tables/{table_id}/import"),
+        ("GET", "/data-tables/{table_id}/export"),
     )},
     ("POST", "/data-tables"): "data_tables:update",
+    # asked before changing or deleting a table, by whoever may (E4.3)
+    ("GET", "/data-tables/{table_id}/versions"): "data_tables:update",
+    ("GET", "/data-tables/{table_id}/usage"): ("data_tables:update", "data_tables:delete"),
     # dashboards (E3.8): making one is editing, and a chart's query only reads.
     # Whoever saved a query may delete it with update (checked in the service)
     ("POST", "/dashboards"): "dashboards:update",

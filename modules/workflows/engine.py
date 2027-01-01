@@ -39,7 +39,8 @@ from config import WorkflowsEnv as Env
 from modules.submissions import repository as submissions_repository
 from modules.workflow_tasks import repository as tasks_repository
 
-from . import actions, approvals, conditions, messages, repository, sub_workflows, waits
+from . import actions, approvals, conditions, messages, repository, sub_workflows, table_repository, waits
+from . import tables as _tables  # noqa: F401  (registers its actions)
 from .document import WorkflowDocument
 from .model import WorkflowInstance
 from .steps import End, Go, Restart, Result, Step, StepFailed, Wait, record, take
@@ -189,6 +190,7 @@ def _run_node(db: Session, instance: WorkflowInstance) -> None:
         edge, instance.passes = take(document, trigger.id, "next", {})
         instance.current_node_id, instance.fields = edge.target, result.fields
         instance.decisions, instance.route = {}, []
+        table_repository.let_go(db, instance.id, instance.organisation_id)
     else:
         outcome = result.outcome
         instance.status, instance.outcome, instance.finished_at = "completed", outcome, _now()

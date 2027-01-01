@@ -8,7 +8,7 @@ remove one.
 
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 from pydantic_core import PydanticCustomError
 
 from modules.forms.dto import FieldType, FormType, SectionTarget
@@ -136,8 +136,24 @@ class Dashboard(Document):
 class Column(Part):
     key: Name
     label: Label = ""
-    type: Literal["text", "number", "boolean", "date", "datetime"]
+    type: Literal["text", "number", "boolean", "date", "datetime", "link"]
     required: bool = False
+    # for a link, and only then: the table whose rows it names by their id (E4.3)
+    table_id: Optional[RowId] = None
+
+    @model_validator(mode="after")
+    def _link(self):
+        if (self.type == "link") != (self.table_id is not None):
+            raise PydanticCustomError("link_table", "A link column, and only that, names a table in table_id")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _only_links_have_a_table(self, handler) -> dict[str, Any]:
+        # so a table from before links is stored, and compared, as it was
+        out = handler(self)
+        if out.get("table_id") is None:
+            out.pop("table_id", None)
+        return out
 
 
 class Access(Part):

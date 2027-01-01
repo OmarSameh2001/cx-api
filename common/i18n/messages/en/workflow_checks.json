@@ -62,5 +62,22 @@
   "workflow_cycle": "This workflow leads back to the one you are editing, so it would never end",
   "workflow_too_deep": "Too many workflows start each other here. The limit is {limit}",
   "workflow_needs_requester": "This workflow needs the employee who sent the response, but the trigger's form is anonymous or isn't answered by employees",
-  "return_in_sub": "A rejection can't go back to the sender in a workflow that another one starts"
+  "workflow_tables_denied": "This workflow, or one it starts, uses a data table that you don't have access to or that doesn't exist",
+  "return_in_sub": "A rejection can't go back to the sender in a workflow that another one starts",
+  "table_missing": "Choose a data table",
+  "table_not_found": "Data table {id} doesn't exist",
+  "table_write_denied": "You can't change the rows of this table, so you can't publish a workflow that does",
+  "values_missing": "Choose at least one column to fill",
+  "match_missing": "Choose the column that says which row it is",
+  "column_not_found": "The table has no column {column} that can be used here",
+  "column_required": "{column} is required: set a value for it",
+  "column_not_number": "{column} takes a number, which this value isn't",
+  "column_not_boolean": "{column} takes true or false, which this value isn't",
+  "column_not_date": "{column} takes a date, which this value isn't",
+  "column_not_datetime": "{column} takes a date and time with an offset, which this value isn't",
+  "column_not_link": "{column} takes the ID of a row, which this value isn't",
+  "linked_table_not_found": "{column} links to a data table that doesn't exist",
+  "rule_unknown_table_step": "The rule reads the row of \"{node}\", which isn't a data table step of this workflow",
+  "rule_later_row": "The rule reads the row of \"{node}\", which can't come before this step",
+  "rule_unknown_column": "The rule reads the column {column}, which the table doesn't have"
 }

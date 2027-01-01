@@ -1901,7 +1901,10 @@ def delete_submission(
     if submission.status != "in_progress":
         raise AppError(409, "submissions.finalized_not_deletable")
     from modules.files import service as files
+    from modules.workflows import table_erasure
 
+    if submission.form is not None:
+        table_erasure.erase(db, organisation_id=submission.form.organisation_id, submission_ids=[submission.id])
     files.delete_attached(db, attached_type="submission", attached_ids=[submission.id])
     repository.delete_submission(db, submission)
 
