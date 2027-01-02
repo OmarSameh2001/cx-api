@@ -28,6 +28,7 @@
   "table_step_failed": "The step couldn't do its work in the data table",
   "template_unknown": "The step's message can't be sent by a workflow",
   "too_deep": "Too many workflows started each other",
+  "too_many_started": "Too many workflows were started for one response",
   "too_many_people": "The step would ask too many people",
   "wait_date_invalid": "The date to wait for is missing or isn't a date",
   "worker_stopped": "The step was interrupted several times",

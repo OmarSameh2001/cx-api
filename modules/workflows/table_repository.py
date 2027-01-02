@@ -15,6 +15,7 @@ from typing import Any, Iterable, Optional, Sequence
 from sqlalchemy import BigInteger, cast, delete, func, literal, or_, select
 from sqlalchemy.orm import Session
 
+from modules.data_tables.model import DataTableRow
 from modules.submissions.model import Submission
 from modules.workflow_tasks.model import WorkflowTask
 
@@ -60,6 +61,34 @@ def made_by(db: Session, root_id: int, path: str, table_id: int, organisation_id
         WorkflowTableRow.root_id == root_id, WorkflowTableRow.path == path, WorkflowTableRow.table_id == table_id,
         WorkflowTableRow.organisation_id == organisation_id, WorkflowTableRow.created.is_(True),
     ))
+
+
+def is_only_its(db: Session, row: DataTableRow, root_id: int) -> bool:
+    """All that a row holds was put there by this family of runs, and no other
+    has found it or written in it: to those it goes on being the row it was."""
+    if row.updated_by is not None or db.scalar(select(WorkflowTableRow.id).where(
+        WorkflowTableRow.row_id == row.id, WorkflowTableRow.organisation_id == row.organisation_id,
+        WorkflowTableRow.root_id != root_id,
+    ).limit(1)) is not None:
+        return False
+    theirs = set(db.scalars(
+        select(WorkflowSource.name)
+        .join(WorkflowTableRow, WorkflowTableRow.id == WorkflowSource.table_row_id)
+        .where(
+            WorkflowTableRow.row_id == row.id, WorkflowTableRow.organisation_id == row.organisation_id,
+            WorkflowTableRow.root_id == root_id, WorkflowSource.name.is_not(None),
+        )
+    ))
+    return row.data.keys() <= theirs
+
+
+def leave(db: Session, root_id: int, path: str, row_id: int, organisation_id: int) -> None:
+    """The row is no longer the one this step made: it makes another. What it
+    wrote in this one is still known, and goes when the response is erased."""
+    kept = step_row(db, root_id, path, row_id, organisation_id)
+    if kept is not None:
+        kept.created = False
+        db.flush()  # before the other, as a step has made one
 
 
 def step_row(db: Session, root_id: int, path: str, row_id: int, organisation_id: int) -> Optional[WorkflowTableRow]:
@@ -269,6 +298,18 @@ def forget_given(db: Session, instance_ids: Iterable[int], submission_ids: Seque
     )
 
 
+def _about(row_ids: Sequence[int], organisation_id: int) -> Any:
+    """The responses whose own runs have had to do with one of these rows."""
+    return (
+        select(WorkflowInstance.submission_id)
+        .join(WorkflowTableRow, WorkflowTableRow.instance_id == WorkflowInstance.id)
+        .where(
+            WorkflowInstance.organisation_id == organisation_id, WorkflowInstance.submission_id.is_not(None),
+            WorkflowTableRow.organisation_id == organisation_id, WorkflowTableRow.row_id.in_(row_ids),
+        )
+    )
+
+
 def written_from(
     db: Session, submission_ids: Sequence[int], organisation_id: int
 ) -> list[tuple[int, int, bool, int, Optional[str]]]:
@@ -284,6 +325,24 @@ def written_from(
         )
     )
     return [tuple(row) for row in db.execute(stmt)]
+
+
+def written_by_others(
+    db: Session, row_ids: Sequence[int], submission_ids: Sequence[int], organisation_id: int
+) -> set[int]:
+    """Those of the rows that hold something a run about another response wrote,
+    also when it made that of what was there ("one more")."""
+    return set(db.scalars(
+        select(WorkflowTableRow.row_id)
+        .join(WorkflowSource, WorkflowSource.table_row_id == WorkflowTableRow.id)
+        .where(
+            WorkflowTableRow.row_id.in_(row_ids), WorkflowTableRow.organisation_id == organisation_id,
+            WorkflowSource.organisation_id == organisation_id, WorkflowSource.name.is_not(None),
+            WorkflowSource.submission_id.not_in(submission_ids),
+            # not a form step's answer, which the run about these has put there
+            WorkflowSource.submission_id.in_(_about(row_ids, organisation_id)),
+        )
+    ))
 
 
 def forget_responses(

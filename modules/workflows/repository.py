@@ -227,6 +227,20 @@ def add_child(db: Session, **values: Any) -> WorkflowInstance:
     return child
 
 
+def family_size(db: Session, instance: WorkflowInstance) -> int:
+    """How many runs there are for this one's response in all: those of the run
+    no other started, and all below it. The caller holds the response."""
+    up = select(WorkflowInstance.id, WorkflowInstance.parent_id).where(
+        WorkflowInstance.id == instance.id, WorkflowInstance.organisation_id == instance.organisation_id,
+    ).cte("up", recursive=True)
+    up = up.union_all(
+        select(WorkflowInstance.id, WorkflowInstance.parent_id).where(WorkflowInstance.id == up.c.parent_id)
+    )
+    family = select(up.c.id).where(up.c.parent_id.is_(None)).cte("family", recursive=True)
+    family = family.union_all(select(WorkflowInstance.id).where(WorkflowInstance.parent_id == family.c.id))
+    return db.scalar(select(func.count()).select_from(family)) or 0
+
+
 def child_at(db: Session, parent: WorkflowInstance, step: int) -> Optional[WorkflowInstance]:
     """The instance that this step of `parent` started."""
     stmt = select(WorkflowInstance).where(

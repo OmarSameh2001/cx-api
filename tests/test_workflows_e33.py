@@ -104,7 +104,7 @@ def issues(monkeypatch):
     """What the checks find, and what they were asked."""
     found, asked = [], []
 
-    def check(db, document, *, organisation_id, workflow_id, publisher=None):
+    def check(db, document, *, organisation_id, workflow_id, publisher=None, shared=None):
         # only what runs already is checked for nobody
         assert publisher is None or publisher.organisation_id == organisation_id
         asked.append((document, organisation_id, workflow_id))

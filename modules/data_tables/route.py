@@ -4,10 +4,10 @@ from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Uplo
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from common import i18n
+from common import at_once, i18n
 from common.decorator.permission import require_permission
 from common.dto import CleanStr, Page
-from common.rate_limit import enforce
+from config import FilesEnv
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -25,6 +25,7 @@ router = APIRouter(prefix="/data-tables", tags=["data tables"])
 # either lets a caller in; which tables and rows, the service decides
 REACH = ("data_tables:read", "data_tables:update")
 EXPORTS_PER_MINUTE = 10
+IMPORTS_PER_MINUTE = FilesEnv.IMPORTS_PER_MINUTE
 
 
 def _workbook(content: bytes, name: str) -> Response:
@@ -131,10 +132,11 @@ def import_rows(
 ):
     """Without commit=true this is the preview; with it, a file without
     errors is saved whole."""
-    return controller.import_rows(
-        db, table_id, employee, data=read_upload(file), commit=commit, key_column=key_column or None,
-        locale=i18n.request_locale(request),
-    )
+    with at_once.turn(employee.organisation_id, "import", rate=(f"data-table-import:{employee.id}", IMPORTS_PER_MINUTE)):
+        return controller.import_rows(
+            db, table_id, employee, data=read_upload(file), commit=commit, key_column=key_column or None,
+            locale=i18n.request_locale(request),
+        )
 
 
 @router.get("/{table_id}/export")
@@ -144,8 +146,9 @@ def export_rows(
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     """Every row as a workbook that can be imported again."""
-    enforce(f"data-table-export:{employee.id}", EXPORTS_PER_MINUTE, 60)
-    return _workbook(controller.export_rows(db, table_id, employee, i18n.request_locale(request)), f"data-table-{table_id}")
+    with at_once.turn(employee.organisation_id, "export", rate=(f"data-table-export:{employee.id}", EXPORTS_PER_MINUTE)):
+        content = controller.export_rows(db, table_id, employee, i18n.request_locale(request))
+    return _workbook(content, f"data-table-{table_id}")
 
 
 @router.get("/{table_id}/rows", response_model=Page[RowRead])

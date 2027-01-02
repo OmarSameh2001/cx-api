@@ -191,6 +191,14 @@ def row_values(db: Session, table_id: int, row_id: int, organisation_id: int) ->
     return db.scalar(select(DataTableRow.data).where(*_rows_of(table_id, organisation_id), DataTableRow.id == row_id))
 
 
+def filled_columns(db: Session, table_id: int, organisation_id: int, row_ids: Sequence[int]) -> dict[int, set[str]]:
+    """The columns that hold something in these rows now, by row."""
+    stmt = select(DataTableRow.id, DataTableRow.data).where(
+        *_rows_of(table_id, organisation_id), DataTableRow.id.in_(row_ids)
+    )
+    return {row_id: set(data) for row_id, data in db.execute(stmt)}
+
+
 def delete_rows(db: Session, table_id: int, organisation_id: int, row_ids: Sequence[int]) -> None:
     """Call it with the table held alone, and nothing linking to them."""
     db.execute(

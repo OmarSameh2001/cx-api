@@ -111,8 +111,9 @@ def test_the_check_records_a_finding_once_with_ids_only(db, monkeypatch):
     row = SimpleNamespace(
         id=7, organisation_id=10, chain_seq=3, chain_hash=instance.chain_hash, started_at=events[0].occurred_at,
     )
-    batches, known = [[row], []], set()
-    monkeypatch.setattr(repository, "lock_unchecked_runs", lambda db, **k: batches.pop(0))
+    batches, known = [[row]], set()
+    monkeypatch.setattr(repository, "unchecked_runs", lambda db, **k: [7])
+    monkeypatch.setattr(repository, "lock_unchecked_runs", lambda db, ids, **k: batches.pop(0))
     monkeypatch.setattr(repository, "chained_events", lambda db, ids, **k: events)
     monkeypatch.setattr(repository, "recorded_findings", lambda db, ids, **k: known)
     monkeypatch.setattr(repository, "chained_since", lambda db: events[0].occurred_at)
@@ -122,7 +123,7 @@ def test_the_check_records_a_finding_once_with_ids_only(db, monkeypatch):
     [finding] = db.added[before:]
     assert (finding.action, finding.severity, finding.organisation_id) == ("audit.tampering_found", 6, 10)
     assert finding.data == {"instance_id": 7, "event_id": 2, "seq": 2, "problem": "changed"}
-    batches.append([row]), batches.append([])
+    batches.append([row])
     known.add((10, 7, "changed", 2))
     assert chain.verify(db) == {"checked": 1, "found": 0}
 
@@ -227,8 +228,9 @@ def test_an_entry_put_in_without_a_hash_is_found(db, monkeypatch):
     for n, (event, days) in enumerate(zip(stray, (-3, 0.5, 3)), 50):  # before the chain, while it was rolled out, after
         event.id, event.hash, event.chain_seq, event.occurred_at = n, None, None, since + timedelta(days=days)
     row = SimpleNamespace(id=7, organisation_id=10, chain_seq=3, chain_hash=instance.chain_hash, started_at=since)
-    batches = [[row], []]
-    monkeypatch.setattr(repository, "lock_unchecked_runs", lambda db, **k: batches.pop(0))
+    batches = [[row]]
+    monkeypatch.setattr(repository, "unchecked_runs", lambda db, **k: [7])
+    monkeypatch.setattr(repository, "lock_unchecked_runs", lambda db, ids, **k: batches.pop(0))
     monkeypatch.setattr(repository, "chained_events", lambda db, ids, **k: events + stray)
     monkeypatch.setattr(repository, "recorded_findings", lambda db, ids, **k: set())
     monkeypatch.setattr(repository, "chained_since", lambda db: since)

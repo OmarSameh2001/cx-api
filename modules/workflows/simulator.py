@@ -14,6 +14,9 @@ table or a form they can't find is flagged "lookup_hidden", and reads the same
 whether it exists or not. Somebody found by way of a person the caller may
 look up, such as their manager, is counted and not named.
 
+The response is taken to be on time, a first attempt and without hidden fields:
+a step whose rules read any of that is flagged "response_assumed".
+
 Not part of it: delegations (who is away is not told here), reminders, and the
 answers of a form step, which nobody has given: rules read them as null.
 """
@@ -30,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from common import i18n
 from common.errors import AppError
-from common.services.rules import truthy
+from common.services.rules import RuleTimeout, ensure_time, time_limit, truthy
 from modules.auth.dto import EmployeePrincipal
 from modules.calendars import service as calendars_service
 from modules.data_tables import repository as data_tables_repository
@@ -39,6 +42,7 @@ from modules.data_tables.model import DataTable
 from modules.employees import repository as employees_repository
 from modules.forms import access as form_access
 from modules.forms import behaviour, dry_run
+from modules.forms import logic as form_logic
 from modules.forms import repository as forms_repository
 from modules.forms import service as forms_service
 from modules.forms.dto import DryRunRequest
@@ -57,6 +61,9 @@ from .steps import Step, StepFailed, take
 # The engine bounds a loop by its edges' max_passes. An unsaved draft can lack
 # those, and a response that is sent back starts counting anew
 MAX_STEPS = 300
+# those can be 300 times the largest rules a document holds: a request has this
+# long for them, once the form has been read
+MAX_SECONDS = 2.0
 OUTCOMES = ("completed", "approved", "rejected")
 # rows that only the walk knows get ids from here on
 _NEW_ROWS = 2_000_000_000
@@ -133,6 +140,8 @@ class _SimulatedStep(Step):
             ref = context.parse_ref(path) if path is not None else None
             if ref is not None and self.walk.hides(ref):
                 self.flag("lookup_hidden")
+            if ref is not None and (ref.root == "hidden" or (ref.root == "submission" and ref.name != "score")):
+                self.flag("response_assumed")
         return super().data_for(*rules)
 
 
@@ -150,6 +159,7 @@ class _Walk:
         self._tables: dict[int, Optional[DataTable]] = {}
         self._found: dict[str, people.Found] = {}
         self._names: dict[int, Optional[str]] = {}
+        self._unnamed = 0
         # a role and a manager are on the employee's page, not in the lookup
         self.sees_posts = employee.is_admin or "employees:read" in employee.permissions
         self._restart({}, {})
@@ -239,6 +249,8 @@ class _Walk:
             kept = self._try(form, view) if form_access.can_see_answers(self.employee, form) else self._read(view)
             if not form_access.can_see_answers(self.employee, form):
                 step.flag("lookup_hidden")  # what it scores
+            if form_logic.hidden_refs(view):
+                step.flag("response_assumed")  # which questions are shown, so which answers count
             self.submission = SimpleNamespace(form=form, form_version=None, form_id=form_id, answers=kept)
         else:
             if form_id is not None:
@@ -318,13 +330,29 @@ class _Walk:
                 rule.kind == "employee" and rule.employee_id is not None and self.name(rule.employee_id) is None
             ) or (unit_id is not None and not self._sees_unit(unit_id))
             self._found[key] = (
-                people.Found([-1 - len(self._found)]) if unseen
+                people.Found([self._nobody()]) if unseen
                 else people.find(self.db, rule, self.data, organisation_id=self.organisation_id)
             )
         found = self._found[key]
+        if not self.sees_posts and rule.kind not in ("employee", "requester"):
+            found = self._untold(rule, found)
         if any(i < 0 for i in found.employees):
             step.flag("lookup_hidden")
         return found
+
+    def _nobody(self) -> int:
+        """A number in place of somebody, that is nobody's."""
+        self._unnamed += 1
+        return -self._unnamed
+
+    def _untold(self, rule: Any, found: people.Found) -> people.Found:
+        """Only how many they are. The requester, the subject and those the
+        document names are the caller's to choose, and left out of who is
+        asked: with their ids, trying one after another would tell who has the
+        role or is the head. Nor is it told that somebody has no manager."""
+        if rule.kind == "manager" and found.reason in ("no_manager", "inactive"):
+            return people.Found([self._nobody()])
+        return people.Found([self._nobody() for _ in found.employees], found.reason)
 
     def _told(self, found: list[tuple[Any, list[int]]]) -> set[int]:
         """Those who may be named. Without employees:read only who the rule or
@@ -391,6 +419,8 @@ class _Walk:
         data = step.data_for(*(b.when for b in branches))
         try:
             choice = conditions.choose(step.node, data)
+        except RuleTimeout:
+            raise
         except Exception:
             raise StepFailed("rule_failed") from None
         if choice.branch_index is not None:
@@ -584,28 +614,33 @@ class _Walk:
         step = first = self._enter(trigger)
         try:
             self.read_response(trigger.config.form_id, step)
-            if trigger.config.filter is not None and not truthy(step.value(trigger.config.filter)):
-                raise Halt("workflows.simulate_filter")
-            node = self._start(first)
-            step.entry.port = "next"
-            while True:
-                if len(self.steps) >= MAX_STEPS:
-                    return None, "workflows.simulate_too_long"
-                step = self._enter(node)
-                if node.type == "end":
-                    return node.config.outcome, None
-                if node.type not in execute:  # an edge can lead to a trigger in a draft
-                    raise StepFailed("node_not_supported")
-                port = execute[node.type](step)
-                if port == "returned":
-                    node = self._start(first)
-                else:
-                    edge, self.passes = take(self.document, node.id, port, self.passes)
-                    node = self.nodes[edge.target]
-                step.entry.port = port
+            with time_limit(MAX_SECONDS):
+                if trigger.config.filter is not None and not truthy(step.value(trigger.config.filter)):
+                    raise Halt("workflows.simulate_filter")
+                node = self._start(first)
+                step.entry.port = "next"
+                while True:
+                    if len(self.steps) >= MAX_STEPS:
+                        return None, "workflows.simulate_too_long"
+                    ensure_time()
+                    step = self._enter(node)
+                    if node.type == "end":
+                        return node.config.outcome, None
+                    if node.type not in execute:  # an edge can lead to a trigger in a draft
+                        raise StepFailed("node_not_supported")
+                    port = execute[node.type](step)
+                    if port == "returned":
+                        node = self._start(first)
+                    else:
+                        edge, self.passes = take(self.document, node.id, port, self.passes)
+                        node = self.nodes[edge.target]
+                    step.entry.port = port
         except StepFailed as exc:
             step.entry.status = "stopped"
             return None, f"workflow_errors.{exc.code}"
+        except RuleTimeout:
+            step.entry.status = "stopped"
+            return None, "workflows.simulate_too_slow"
         except Halt as exc:
             step.entry.status = "stopped"
             return None, exc.code

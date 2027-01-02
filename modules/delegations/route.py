@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
 
 from common.dto import Page
+from common.rate_limit import enforce
+from config import WorkflowsEnv
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -14,6 +16,9 @@ from .dto import DelegationCreate, DelegationRead, NamedRef
 # One's own need no permission, like one's own tasks. Anybody else's are an
 # admin's (checked in the service), always within the caller's organisation.
 router = APIRouter(prefix="/delegations", tags=["delegations"])
+
+CREATES_PER_MINUTE = WorkflowsEnv.DELEGATIONS_PER_MINUTE
+CREATES_PER_HOUR = WorkflowsEnv.DELEGATIONS_PER_HOUR
 
 DelegationId = Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)]
 
@@ -45,6 +50,8 @@ def create(
     payload: DelegationCreate,
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
+    enforce(f"delegation-create:{employee.id}", CREATES_PER_MINUTE, 60)
+    enforce(f"delegation-create-hour:{employee.id}", CREATES_PER_HOUR, 3600)
     return controller.create(db, payload, employee)
 
 

@@ -414,10 +414,12 @@ def _page(
             )}
         if item.entity_type == "workflow_instance" and item.id not in of_table:
             item.data = {k: v for k, v in (item.data or {}).items() if k not in TABLE_DATA} or None
-        if item.id in dated:
-            item.occurred_at = by_day(item.occurred_at)
         if item.id in anonymous and item.entity_type == "workflow_instance":
             item.data = {k: v for k, v in (item.data or {}).items() if k in ANONYMOUS_RUN_DATA} or None
+        if item.id in dated:
+            # with its id, or its request's, the entries around it would give the time
+            item.occurred_at, item.correlation_id = by_day(item.occurred_at), None
+            item.id = repository.stand_in(item.id)
     # the platform's own log has no reader here: only platform admins read it
     if reader is not None and not (reader.is_admin or reader.is_platform_admin):
         for item in items:

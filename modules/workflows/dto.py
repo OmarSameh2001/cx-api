@@ -196,7 +196,7 @@ class SimulatedStep(BaseModel):
     # whom it asks or tells, those the caller may look up; the others are only counted
     people: list[SimulatedPerson] = []
     hidden_people: int = 0
-    flags: list[Literal["no_approver", "requester_excluded", "not_written", "not_sent", "lookup_hidden"]] = []
+    flags: list[Literal["no_approver", "requester_excluded", "not_written", "not_sent", "lookup_hidden", "response_assumed"]] = []
     # the branch's label, the other workflow's name, or what happens to a row
     detail: Optional[str] = None
 

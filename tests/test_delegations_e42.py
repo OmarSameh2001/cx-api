@@ -80,6 +80,10 @@ def no(answer, status, code):
 
 def go_back(world):  # noqa: F811
     """One run of the job that gives tasks back, by a worker of its own."""
+    with world.engine.begin() as connection:  # who is active, for its query
+        connection.exec_driver_sql("CREATE TABLE IF NOT EXISTS employees (id INTEGER PRIMARY KEY, is_active BOOLEAN)")
+        for p in world.people.values():
+            connection.exec_driver_sql("INSERT OR REPLACE INTO employees VALUES (?, ?)", (p.id, p.is_active))
     with database.system_session() as db:
         over = returns.due(db)
     return returns.run(over)
@@ -475,6 +479,19 @@ def test_what_is_open_goes_back(office, how):  # noqa: F811
     assert (entry.data.get("from_employee"), entry.data["to_employee"]) == (None if how == "gone" else 6, 3)
     refused(call(office, 6, "GET", f"/{task.id}"), 404, "not_found")
     refused(decide(office, 6, task.id), 404, "not_found")
+    assert decide(office, 3, task.id).status_code == 200
+    assert go_back(office) == {"returned": 0, "skipped": 0, "failed": 0}
+
+
+def test_it_goes_back_when_the_delegate_is_deactivated(office):  # noqa: F811
+    gone(office)
+    [task] = start(office, asks(approval()))
+    office.people[6].is_active = False
+    before = len(office.told)
+    assert go_back(office) == {"returned": 1, "skipped": 0, "failed": 0}
+    assert who(office) == [(3, None)]
+    [note] = office.told[before:]
+    assert (note.recipient_id, note.template) == (3, "workflow.approval")
     assert decide(office, 3, task.id).status_code == 200
     assert go_back(office) == {"returned": 0, "skipped": 0, "failed": 0}
 

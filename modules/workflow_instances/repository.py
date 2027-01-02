@@ -38,11 +38,17 @@ def get_run(db: Session, instance_id: int, organisation_id: int) -> Optional[Row
 
 
 def _page(db: Session, stmt: Any, *, kept: Optional[Any], limit: int, offset: int) -> tuple[list[Row], int]:
-    """None is about a response in `kept` (submissions.service.kept_from_subject)."""
+    """None is about a response in `kept` (submissions.service.kept_from_subject).
+    Last changed first, as far as that is told (service._summary): where it is
+    only the day, its place among the others would tell the time."""
     if kept is not None:
         stmt = stmt.where(or_(WorkflowInstance.submission_id.is_(None), WorkflowInstance.submission_id.not_in(kept)))
     total = db.scalar(select(func.count()).select_from(stmt.with_only_columns(WorkflowInstance.id).subquery())) or 0
-    page = stmt.order_by(WorkflowInstance.updated_at.desc(), WorkflowInstance.id.desc()).limit(limit).offset(offset)
+    changed = case(
+        (_step_may_be_told(), WorkflowInstance.updated_at),
+        else_=func.date_trunc("day", WorkflowInstance.updated_at),
+    )
+    page = stmt.order_by(changed.desc(), WorkflowInstance.id.desc()).limit(limit).offset(offset)
     return list(db.execute(page).all()), total
 
 

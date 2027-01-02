@@ -236,23 +236,29 @@ def template(db: Session, table_id: int, employee: EmployeePrincipal, locale: st
 
 def export(db: Session, table_id: int, employee: EmployeePrincipal, locale: str) -> bytes:
     """Every row, its id first. A link is the id of its row, as in an import,
-    so nothing is said of another table."""
+    so nothing is said of another table. The rows are read first, and the
+    connection goes back while the workbook is built, which takes far longer."""
     table = service._get(db, table_id, employee)
     total = repository.count_rows(db, table.id, table.organisation_id)
     if total > EXPORT_MAX_ROWS:
         raise AppError(422, "data_tables.export_too_many", max=EXPORT_MAX_ROWS, total=total)
     keys = [c["key"] for c in table.definition["columns"]]
+    lines: list[list[Any]] = []
+    while batch := repository.rows_after(
+        db, table.id, table.organisation_id, after=lines[-1][0] if lines else 0, limit=EXPORT_BATCH
+    ):
+        lines += ([row_id, *(data.get(k) for k in keys)] for row_id, data in batch)
+    db.rollback()
+
     book = Workbook(write_only=True)
     sheet = _sheet(book, "data", locale, [10, *(max(16, len(k) + 4) for k in keys)])
     _line(sheet, [ID, *keys], bold=True)
-    after = written = 0
-    while batch := repository.rows_after(db, table.id, table.organisation_id, after=after, limit=EXPORT_BATCH):
-        for row_id, data in batch:
-            _line(sheet, [row_id, *(data.get(k) for k in keys)])
-        written += len(batch)
-        after = batch[-1][0]
+    for line in lines:
+        _line(sheet, line)
     content = _saved(book)
-    # the rows leave the app: who took them is kept
-    audit.record(db, "data_table.exported", entity=table, data={"title": table.name, "rows": written})
+    # the rows leave the app: who took them is kept. Read again, as the table,
+    # or the caller's way to it, may be gone by now
+    table = service._get(db, table_id, employee)
+    audit.record(db, "data_table.exported", entity=table, data={"title": table.name, "rows": len(lines)})
     db.commit()
     return content

@@ -20,8 +20,11 @@ Two kinds of failure:
 
 import math
 import re
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from common.services.business_time import working_days_between
 
@@ -41,6 +44,32 @@ class RuleError(ValueError):
         super().__init__(f"{path}: {message}")
         self.path = path
         self.reason = message
+
+
+# ── time ─────────────────────────────────────────────────────────────────────
+
+class RuleTimeout(Exception):
+    """The time that `time_limit` gave is over."""
+
+
+_until: ContextVar[Optional[float]] = ContextVar("rules_until", default=None)
+
+
+@contextmanager
+def time_limit(seconds: float) -> Iterator[None]:
+    """All that is evaluated inside has this long together. For rules that
+    somebody tries out: those of a saved response are never cut short."""
+    token = _until.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _until.reset(token)
+
+
+def ensure_time() -> None:
+    until = _until.get()
+    if until is not None and time.monotonic() > until:
+        raise RuleTimeout
 
 
 # operator -> (min args, max args or None for no limit)
@@ -206,6 +235,7 @@ def _as_list(v: Any) -> list[Any]:
 
 
 def _contains(items: list[Any], value: Any) -> bool:
+    ensure_time()  # any_of and all_of look through one list for each item of another
     return any(equal(item, value) for item in items)
 
 
@@ -460,10 +490,11 @@ assert _OPS.keys() == ARITY.keys()
 
 def evaluate(rule: Any, data: Any = None) -> Any:
     """The rule's value for this data. Raises RuleError only if the rule is
-    malformed (see validate)."""
+    malformed (see validate), and RuleTimeout only inside `time_limit`."""
     validate(rule)
 
     def ev(node: Any) -> Any:
+        ensure_time()
         if isinstance(node, list):
             return [ev(item) for item in node]
         if not isinstance(node, dict):

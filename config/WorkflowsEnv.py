@@ -31,3 +31,12 @@ WORKFLOWS_DEADLINE_RETRY_SECONDS = int(os.getenv("WORKFLOWS_DEADLINE_RETRY_SECON
 # this long, or for three times WORKFLOWS_DEADLINE_SECONDS when that is longer
 # (T3.7.6). With the job switched off (0 there) nobody is alerted
 WORKFLOWS_DEADLINE_ALERT_SECONDS = int(os.getenv("WORKFLOWS_DEADLINE_ALERT_SECONDS", "300"))
+
+# --- what one employee may ask for (each is work for the whole API) ---------------
+WORKFLOW_SIMULATIONS_PER_MINUTE = int(os.getenv("WORKFLOW_SIMULATIONS_PER_MINUTE", "20"))
+# also publishing, and what a form's new version breaks. The builder checks
+# again after each save while its list is open
+WORKFLOW_CHECKS_PER_MINUTE = int(os.getenv("WORKFLOW_CHECKS_PER_MINUTE", "60"))
+# each new delegation sends emails, in the queue of the organisation's others
+DELEGATIONS_PER_MINUTE = int(os.getenv("DELEGATIONS_PER_MINUTE", "10"))
+DELEGATIONS_PER_HOUR = int(os.getenv("DELEGATIONS_PER_HOUR", "60"))

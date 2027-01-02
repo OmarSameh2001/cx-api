@@ -1,11 +1,16 @@
 import base64
+import hashlib
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Iterable, Optional, Sequence
 
+from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import BigInteger, Row, String, and_, case, cast, delete, func, or_, select, text, tuple_, update
 from sqlalchemy.orm import Session
 
+from common.services import signing
+from config import AuthEnv
 from modules.employees.model import Employee
 from modules.forms.model import Form
 from modules.roles.model import Role
@@ -34,16 +39,35 @@ ANSWERED = "workflow.task_answered"
 UNTOLD = (ANSWERED, "workflow.task_delegated", "workflow.task_undelegated")
 
 
-def encode_cursor(row: AE) -> str:
-    """Only the entry's id, which the page shows: its exact time may be one the
-    reader isn't told (access.dated_rows)."""
+# An entry that says only its day (access.dated_rows) doesn't say its id either:
+# those of the entries around it, which have their time, would give it
+_SEALED = "~"
+
+
+@lru_cache(maxsize=1)
+def _seal() -> Fernet:
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(f"audit-cursor:{AuthEnv.JWT_SECRET}".encode()).digest()))
+
+
+def stand_in(row_id: int) -> int:
+    """A number for such an entry, always the same, that says nothing of its
+    id. Negative, so never another entry's, and exact in JavaScript."""
+    return -int(signing.keyed_hash(AuthEnv.JWT_SECRET, f"audit-entry:{row_id}")[:13], 16) - 1
+
+
+def encode_cursor(row: AE, *, dated: bool = False) -> str:
+    """Only the entry's id, and sealed where that isn't told."""
+    if dated:
+        return _SEALED + _seal().encrypt(str(row.id).encode()).decode().rstrip("=")
     return base64.urlsafe_b64encode(str(row.id).encode()).decode().rstrip("=")
 
 
 def decode_cursor(cursor: str) -> int:
     try:
-        row_id = int(base64.urlsafe_b64decode((cursor + "=" * (-len(cursor) % 4)).encode()).decode())
-    except (ValueError, UnicodeError) as exc:
+        token = cursor.removeprefix(_SEALED)
+        padded = (token + "=" * (-len(token) % 4)).encode()
+        row_id = int((_seal().decrypt(padded) if token != cursor else base64.urlsafe_b64decode(padded)).decode())
+    except (ValueError, UnicodeError, InvalidToken) as exc:
         raise ValueError("invalid cursor") from exc
     if not 0 < row_id < 2**63:
         raise ValueError("invalid cursor")
@@ -154,6 +178,33 @@ def _sender_may_be_named() -> Any:
     )
 
 
+def _is_dated() -> Any:
+    """An entry that may say only its day (access.dated_rows, in SQL). Null for
+    some that may not."""
+    senderless = select(WorkflowInstance.id).where(
+        WorkflowInstance.id == AE.entity_id, WorkflowInstance.organisation_id == AE.organisation_id,
+        WorkflowInstance.requester_id.is_(None),
+    )
+    # no submission_id at all: one whose details were too large to keep
+    about = or_(_response().is_not(None), AE.data.is_(None), AE.data["submission_id"].is_(None))
+    return and_(AE.entity_type == "workflow_instance", about, ~_is_named(), ~senderless.exists())
+
+
+def _utc(at: datetime) -> datetime:
+    return at.astimezone(timezone.utc) if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
+def _day(at: datetime) -> datetime:
+    """When the day of this moment began, as it is told (workflows.context.by_day)."""
+    return at.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _next_day(at: datetime) -> datetime:
+    """The first beginning of a day that isn't before this moment."""
+    day = _day(_utc(at))
+    return day if day == _utc(at) else day + timedelta(days=1)
+
+
 def list_events(
     db: Session,
     *,
@@ -174,8 +225,9 @@ def list_events(
     cursor: Optional[str] = None,
     limit: int = 50,
 ) -> tuple[list[AE], Optional[str]]:
-    """Newest first, keyset-paged on (occurred_at, id), so a page deep in the
-    log costs the same as the first. `organisation_id` None means
+    """Newest first, keyset-paged, so a page deep in the log costs the same as
+    the first. An entry that says only its day stands after all others of that
+    day, as its place among them would tell its time. `organisation_id` None means
     platform-level entries (no organisation), never "every organisation".
     `kept`: the responses the reader mustn't find out about
     (submissions.service.kept_from_subject), whose entries are left out here,
@@ -215,32 +267,50 @@ def list_events(
     if actor_id is not None or correlation_id is not None:
         # both would find what the entry itself doesn't say
         stmt = stmt.where(_sender_may_be_named())
-    # an entry that may say only its day is found by that day, or narrowing these
-    # down would give its time. The plain bounds are for the index
-    senderless = select(WorkflowInstance.id).where(
-        WorkflowInstance.id == AE.entity_id, WorkflowInstance.organisation_id == AE.organisation_id,
-        WorkflowInstance.requester_id.is_(None),
-    )
-    dated = and_(
-        AE.entity_type == "workflow_instance", _response().is_not(None), ~_is_named(), ~senderless.exists(),
-    )
-    shown = case((dated, func.date_trunc("day", AE.occurred_at, "UTC")), else_=AE.occurred_at)
-    if occurred_from is not None:
-        stmt = stmt.where(AE.occurred_at >= occurred_from, shown >= occurred_from)
-    if occurred_to is not None:
-        stmt = stmt.where(AE.occurred_at < occurred_to + timedelta(days=1), shown < occurred_to)
+    mine = AE.organisation_id.is_(None) if organisation_id is None else AE.organisation_id == organisation_id
+    dated, after, after_dated = _is_dated(), None, False
     if cursor:
-        row_id = decode_cursor(cursor)
-        mine = AE.organisation_id.is_(None) if organisation_id is None else AE.organisation_id == organisation_id
-        when = db.scalar(select(AE.occurred_at).where(AE.id == row_id, mine))
-        if when is None:
+        row_id, after_dated = decode_cursor(cursor), cursor.startswith(_SEALED)
+        found = db.execute(select(AE.occurred_at, dated.is_(True)).where(AE.id == row_id, mine)).one_or_none()
+        # an id somebody guessed: a page from there would give its time
+        if found is None or (found[1] and not after_dated):
             raise ValueError("invalid cursor")
-        stmt = stmt.where(tuple_(AE.occurred_at, AE.id) < tuple_(when, row_id))
-    stmt = stmt.order_by(AE.occurred_at.desc(), AE.id.desc()).limit(limit + 1)
-    rows = list(db.execute(stmt).scalars().all())
-    more = len(rows) > limit
-    rows = rows[:limit]
-    return rows, encode_cursor(rows[-1]) if more and rows else None
+        after = (_utc(found[0]), row_id)
+    newest = (AE.occurred_at.desc(), AE.id.desc())
+
+    exact = stmt.where(dated.is_not(True))
+    if occurred_from is not None:
+        exact = exact.where(AE.occurred_at >= occurred_from)
+    if occurred_to is not None:
+        exact = exact.where(AE.occurred_at < occurred_to)
+    if after is not None:
+        exact = exact.where(AE.occurred_at < _day(after[0]) if after_dated else tuple_(AE.occurred_at, AE.id) < tuple_(*after))
+    rows = list(db.execute(exact.order_by(*newest).limit(limit + 1)).scalars().all())
+
+    by_day: list[AE] = []
+    if correlation_id is None:  # the others of its request would give its time
+        # found by the day too, or narrowing the bounds down would give the time
+        of_day = stmt.where(dated.is_(True))
+        if occurred_from is not None:
+            of_day = of_day.where(AE.occurred_at >= _next_day(occurred_from))
+        if occurred_to is not None:
+            of_day = of_day.where(AE.occurred_at < _next_day(occurred_to))
+        if after is not None:
+            of_day = of_day.where(
+                tuple_(AE.occurred_at, AE.id) < tuple_(*after) if after_dated
+                else AE.occurred_at < _day(after[0]) + timedelta(days=1)
+            )
+        if len(rows) > limit:  # the rest belong to a later page, and aren't looked for
+            of_day = of_day.where(AE.occurred_at >= _day(_utc(rows[-1].occurred_at)) + timedelta(days=1))
+        by_day = list(db.execute(of_day.order_by(*newest).limit(limit + 1)).scalars().all())
+
+    places = [((_utc(r.occurred_at), 1, r.id), r, False) for r in rows]
+    # of one day, as they came: the day is all that is told of it
+    places += [((_day(_utc(r.occurred_at)), 0, -n), r, True) for n, r in enumerate(by_day)]
+    places.sort(key=lambda place: place[0], reverse=True)
+    page = places[:limit]
+    more = len(places) > limit and page
+    return [r for _, r, _ in page], encode_cursor(page[-1][1], dated=page[-1][2]) if more else None
 
 
 def has_workflow(db: Session, workflow_id: int, organisation_id: int) -> bool:
@@ -248,20 +318,44 @@ def has_workflow(db: Session, workflow_id: int, organisation_id: int) -> bool:
     return db.scalar(stmt) is not None
 
 
-def lock_unchecked_runs(db: Session, *, before: datetime, limit: int) -> list[Row]:
-    """Runs with a chain not checked since `before`, the longest ago first,
-    held until the commit. Only for the nightly check's system session."""
+def unchecked_runs(db: Session, *, before: datetime, limit: int) -> list[int]:
+    """The runs with a chain not checked since `before`, as the nightly check
+    takes them: one of each organisation, then the second of each, and so on,
+    and of each as many that were checked before, the longest ago first, as
+    those that never were. Else the new ones of every day, or of one
+    organisation, could keep the old ones from ever being looked at again."""
+    never = WorkflowInstance.chain_checked_at.is_(None)
+    turns = (
+        select(
+            WorkflowInstance.id, WorkflowInstance.chain_checked_at,
+            func.row_number().over(
+                partition_by=(WorkflowInstance.organisation_id, never),
+                order_by=(WorkflowInstance.chain_checked_at, WorkflowInstance.id),
+            ).label("turn"),
+        )
+        .where(WorkflowInstance.chain_seq.is_not(None), or_(never, WorkflowInstance.chain_checked_at < before))
+        .subquery("turns")
+    )
+    stmt = (
+        select(turns.c.id).where(turns.c.turn <= limit)
+        .order_by(turns.c.turn, turns.c.chain_checked_at.asc().nulls_last(), turns.c.id).limit(limit)
+    )
+    return list(db.execute(stmt).scalars().all())
+
+
+def lock_unchecked_runs(db: Session, ids: Sequence[int], *, before: datetime) -> list[Row]:
+    """Those of these runs not checked since `before`, held until the commit.
+    Only for the nightly check's system session."""
     stmt = (
         select(
             WorkflowInstance.id, WorkflowInstance.organisation_id, WorkflowInstance.chain_seq,
             WorkflowInstance.chain_hash, WorkflowInstance.started_at,
         )
         .where(
-            WorkflowInstance.chain_seq.is_not(None),
+            WorkflowInstance.id.in_(ids), WorkflowInstance.chain_seq.is_not(None),
             or_(WorkflowInstance.chain_checked_at.is_(None), WorkflowInstance.chain_checked_at < before),
         )
-        .order_by(WorkflowInstance.chain_checked_at.asc().nulls_first(), WorkflowInstance.id)
-        .limit(limit)
+        .order_by(WorkflowInstance.id)
         .with_for_update(skip_locked=True, key_share=True)
     )
     return list(db.execute(stmt).all())

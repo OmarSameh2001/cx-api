@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from common import i18n
+from common import at_once, i18n
 from common.rate_limit import enforce
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
@@ -17,6 +17,8 @@ from .dto import (
 router = APIRouter(prefix="/results", tags=["results"])
 
 EXPORTS_PER_MINUTE = 10
+# a page of results asks several of these at once
+QUERIES_PER_MINUTE = 120
 
 
 # POST, not GET: the query is a JSON document (filters, groups, measures).
@@ -27,6 +29,7 @@ def query_results(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
+    enforce(f"results-query:{employee.id}", QUERIES_PER_MINUTE, 60)
     return controller.query_results(db, payload, employee)
 
 
@@ -39,6 +42,7 @@ def summarize_form(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
+    enforce(f"results-query:{employee.id}", QUERIES_PER_MINUTE, 60)
     # pickers' answers are named in the reader's language (T2.10.10)
     return controller.summary(db, payload, employee, i18n.request_locale(request))
 
@@ -51,6 +55,7 @@ def form_overview(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
+    enforce(f"results-query:{employee.id}", QUERIES_PER_MINUTE, 60)
     return controller.overview(db, payload, employee)
 
 
@@ -72,8 +77,8 @@ def export_responses(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    enforce(f"results-export:{employee.id}", EXPORTS_PER_MINUTE, 60)
-    content, media_type, name = controller.export(db, payload, employee, i18n.request_locale(request))
+    with at_once.turn(employee.organisation_id, "export", rate=(f"results-export:{employee.id}", EXPORTS_PER_MINUTE)):
+        content, media_type, name = controller.export(db, payload, employee, i18n.request_locale(request))
     return Response(
         content, media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},

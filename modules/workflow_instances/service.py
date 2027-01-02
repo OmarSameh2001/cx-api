@@ -42,7 +42,7 @@ from .dto import (
 
 READ, CHANGE = "workflows:read", "workflows:publish"
 # why a run stopped, when the same step can only stop for it again
-FINAL_ERRORS = frozenset({"port_unconnected", "node_missing", "return_in_sub", "too_deep"})
+FINAL_ERRORS = frozenset({"port_unconnected", "node_missing", "return_in_sub", "too_deep", "too_many_started"})
 # a step that should have been taken this long ago isn't just waiting its turn
 LATE_AFTER = timedelta(minutes=15)
 

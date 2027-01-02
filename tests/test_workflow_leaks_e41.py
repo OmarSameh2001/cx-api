@@ -30,7 +30,7 @@ def log(desk, monkeypatch):  # noqa: F811
     """The desk of the form steps, with what the audit log reads."""
     with desk.engine.begin() as connection:
         for table, column in (("submissions", "customer_id INTEGER"), ("submissions", "contact TEXT"),
-                              ("submissions", "respondent_key TEXT"), ("forms", "organisation_id INTEGER")):
+                              ("submissions", "respondent_key TEXT")):
             connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column}")
         connection.exec_driver_sql("UPDATE forms SET organisation_id = 10")
     desk.asked = []

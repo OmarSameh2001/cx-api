@@ -122,7 +122,7 @@ def problems(
 
 
 def verify(db: Session) -> dict[str, int]:
-    """Checks the instances checked longest ago, a batch per transaction. Each
+    """Checks the instances whose turn it is (repository.unchecked_runs), a batch per transaction. Each
     is held meanwhile, so that no entry is added between reading its head and
     its entries; one that is busy waits for the next run. A finding is logged
     every time it is new and recorded once. `db` is the job's system session."""
@@ -131,10 +131,12 @@ def verify(db: Session) -> dict[str, int]:
     started = datetime.now(timezone.utc)
     since = repository.chained_since(db)
     counts = {"checked": 0, "found": 0}
-    while counts["checked"] < AuditEnv.AUDIT_VERIFY_MAX_INSTANCES:
-        runs = repository.lock_unchecked_runs(db, before=started, limit=AuditEnv.AUDIT_VERIFY_BATCH_SIZE)
+    wanted = repository.unchecked_runs(db, before=started, limit=AuditEnv.AUDIT_VERIFY_MAX_INSTANCES)
+    size = AuditEnv.AUDIT_VERIFY_BATCH_SIZE
+    for batch in (wanted[i:i + size] for i in range(0, len(wanted), size)):
+        runs = repository.lock_unchecked_runs(db, batch, before=started)
         if not runs:
-            break
+            continue
         ids = [r.id for r in runs]
         events: dict[tuple[int, int], list[AuditEvent]] = {}
         for event in repository.chained_events(db, ids, organisation_ids={r.organisation_id for r in runs}):

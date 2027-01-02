@@ -18,6 +18,7 @@
   "simulate_no_trigger": "The workflow has no trigger to start from",
   "simulate_filter": "The trigger's condition doesn't hold for these answers, so the workflow wouldn't start",
   "simulate_too_long": "The simulation was ended after too many steps. Check the loops, or what is assumed of a response that is sent back",
+  "simulate_too_slow": "The simulation was ended because it took too long. Check the loops, and the size of the rules",
   "simulate_decision": "Step {node} can only be assumed to end as: {allowed}",
   "simulate_row_created": "Adds a row",
   "simulate_row_updated": "Changes a row",

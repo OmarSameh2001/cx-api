@@ -81,10 +81,10 @@ def office(world, monkeypatch):
     person(world, 8, role=HR, unit=50)
     with world.engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE forms (id INTEGER, name TEXT, type TEXT, settings TEXT, "
-                                    "created_by INTEGER)")
+                                    "created_by INTEGER, organisation_id INTEGER DEFAULT 10)")
         connection.exec_driver_sql("CREATE TABLE submissions (id INTEGER, form_id INTEGER, organisation_id INTEGER, "
                                     "subject_employee_id INTEGER, user_id INTEGER)")
-        connection.exec_driver_sql("INSERT INTO forms VALUES (7, 'Leave', 'questionnaire', '{}', 9)")
+        connection.exec_driver_sql("INSERT INTO forms VALUES (7, 'Leave', 'questionnaire', '{}', 9, 10)")
         connection.exec_driver_sql("INSERT INTO submissions VALUES (500, 7, 10, NULL, 2), (501, 7, 10, NULL, 2)")
     monkeypatch.setattr(
         employees_repo, "get_employees_in_organisation",

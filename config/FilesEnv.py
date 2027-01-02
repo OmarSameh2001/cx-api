@@ -50,3 +50,6 @@ FILES_CLEANUP_BATCH_SIZE = _int("FILES_CLEANUP_BATCH_SIZE", "200")
 # --- public forms ------------------------------------------------------------------
 PUBLIC_UPLOADS_PER_MINUTE_PER_IP = _int("PUBLIC_UPLOADS_PER_MINUTE_PER_IP", "20")
 PUBLIC_UPLOADS_PER_HOUR_PER_FORM_IP = _int("PUBLIC_UPLOADS_PER_HOUR_PER_FORM_IP", "60")
+
+# spreadsheets one employee may have checked or imported a minute, of each kind
+IMPORTS_PER_MINUTE = int(os.getenv("IMPORTS_PER_MINUTE", "20"))

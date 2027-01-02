@@ -11,7 +11,7 @@ from typing import Any, Optional, Union
 from sqlalchemy.orm import Session
 
 from common.services.business_time import Calendar
-from common.services.rules import evaluate
+from common.services.rules import RuleTimeout, evaluate
 from modules.audit import service as audit
 from modules.audit import chain
 from modules.audit.model import AuditEvent
@@ -185,6 +185,8 @@ class Step:
         data = self.data_for(rule)  # outside the try: a database error is not the rule's
         try:
             return evaluate(context.with_links(rule), data)
+        except RuleTimeout:
+            raise
         except Exception:
             # the same rule on the same data fails the same way; its message
             # can quote an answer, so it isn't kept

@@ -382,12 +382,13 @@ def update_workflow(
 def _issues(
     db: Session, row: Workflow, locale: str, document: Optional[WorkflowDocument] = None, *,
     publisher: Optional[EmployeePrincipal] = None,
+    shared: Optional[checks.Shared] = None,
 ) -> list[IssueRead]:
     """Of the draft, or of another `document` of the workflow's. `publisher`:
     whose access to data tables counts, None when it runs already."""
     if document is None:
         document = WorkflowDocument.model_validate(row.draft)
-    found = checks.check(db, document, organisation_id=row.organisation_id, workflow_id=row.id, publisher=publisher)
+    found = checks.check(db, document, organisation_id=row.organisation_id, workflow_id=row.id, publisher=publisher, shared=shared)
     return [
         IssueRead(
             code=i.code, node_id=i.node_id, edge_id=i.edge_id, field=i.field, message=i18n.t(i.code, locale, **i.params)
@@ -419,11 +420,15 @@ def affected_by_form(db: Session, form_id: int, employee: EmployeePrincipal, loc
     if not forms_repository.names_in_organisation(db, [form_id], organisation_id):
         raise AppError(404, "forms.not_found")
     workflows = []
-    for row, version in repository.live_versions(db, organisation_id):
-        document = WorkflowDocument.model_validate(version.document)
+    live = [
+        (row, WorkflowDocument.model_validate(version.document))
+        for row, version in repository.live_versions(db, organisation_id)
+    ]
+    shared = checks.Shared(live={row.id: document for row, document in live})
+    for row, document in live:
         if form_id not in checks.ids_used(document).get("form", ()):
             continue
-        issues = _issues(db, row, locale, document)
+        issues = _issues(db, row, locale, document, shared=shared)
         of_table = {n.id: n.config.run.table_id for n in document.nodes if n.id in checks._table_nodes(document)}
         unseen = set(of_table.values()) - _table_names(db, set(of_table.values()) - {None}, employee).keys()
         # nothing of a table the caller can't read, not even that something is wrong with it

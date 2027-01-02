@@ -251,8 +251,7 @@ AUDITOR = ("audit:read", "workflows:read")
 @pytest.fixture
 def desk(office, monkeypatch):  # noqa: F811
     """The office with what the audit log reads of a response and its form."""
-    for table, columns in (("submissions", ("customer_id INTEGER", "contact TEXT", "respondent_key TEXT")),
-                           ("forms", ("organisation_id INTEGER",))):
+    for table, columns in (("submissions", ("customer_id INTEGER", "contact TEXT", "respondent_key TEXT")),):
         for column in columns:
             sql(office, f"ALTER TABLE {table} ADD COLUMN {column}")
     sql(office, "UPDATE forms SET organisation_id = 10")
@@ -468,9 +467,10 @@ def test_the_filter_on_postgres_and_only_with_a_filter():
 
     audit_repo.list_events(Asked(), organisation_id=ORG)
     audit_repo.list_events(Asked(), organisation_id=ORG, actor_id=SENDER)
-    plain, filtered = (" ".join(s.split()) for s in sent)
-    # without a filter only who answered a form step is left out (E4.1)
-    assert plain.count("EXISTS") == 1 and "submission.edited" not in plain
+    # those with their time, then those that say only the day
+    plain, _, filtered, _ = (" ".join(s.split()) for s in sent)
+    # without a filter only who answered a form step is left out (E4.1), and what says only its day
+    assert plain.count("EXISTS") == 3 and "submission.edited" not in plain
     assert "(audit_events.action NOT IN ('workflow.task_answered', 'workflow.task_delegated', " \
            "'workflow.task_undelegated')) OR CASE" in plain
     assert "NOT IN ('submission.edited', 'workflow.task_resubmitted', 'workflow.task_claimed', " \

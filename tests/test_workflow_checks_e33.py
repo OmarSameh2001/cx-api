@@ -506,7 +506,12 @@ def test_without_events_a_form_that_is_given_is_still_checked():
     config_of(doc, "hr")["on_reject"] = "route"
     doc["edges"].append(edge("hr", "done", "rejected"))
     config_of(doc, "start").update(events=[], filter={"var": "q.gone"})
-    assert found(doc) == [("rule_unknown_question", "start", None, "config.filter")]
+    config_of(doc, "start")["fields"] = {}
+    config_of(doc, "long")["branches"][0]["when"] = {"var": "q.gone"}
+    assert found(doc) == [
+        ("filter_in_sub", "start", None, "config.filter"), ("rule_unknown_question", "start", None, "config.filter"),
+        ("rule_unknown_question", "long", None, "config.branches.0.when"),
+    ]
     config_of(doc, "start").update(form_id=70, filter=None)
     assert found(doc) == [("form_not_found", "start", None, "config.form_id")]
 
@@ -679,7 +684,8 @@ def test_every_code_has_a_message_and_a_test():
     assert names - built <= written
     here = pathlib.Path(__file__)
     tests = "".join(p.read_text(encoding="utf-8") for p in (
-        here, here.with_name("test_workflow_checks_e41.py"), here.with_name("test_workflow_tables_e43.py")))
+        here, here.with_name("test_workflow_checks_e41.py"), here.with_name("test_workflow_tables_e43.py"),
+        here.with_name("test_m4_findings.py")))
     assert [n for n in names if f'"{n}"' not in tests] == []
 
 

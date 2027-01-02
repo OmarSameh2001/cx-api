@@ -2,15 +2,16 @@
 without commit=true is the preview; with it, a file without errors is saved
 whole. Importing also changes existing records, so it needs the resource's
 update permission as well (checked in the service)."""
-from typing import Optional
+from typing import ContextManager, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from common import i18n
+from common import at_once, i18n
 from common.decorator.permission import require_permission
 from common.errors import AppError
+from config import FilesEnv
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -21,6 +22,12 @@ from .dto import MAX_FILE_BYTES, ImportResult
 router = APIRouter(tags=["imports"])
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+IMPORTS_PER_MINUTE = FilesEnv.IMPORTS_PER_MINUTE
+
+
+def _turn(employee: EmployeePrincipal) -> ContextManager[None]:
+    """Every row of a file is looked up, with a database connection in hand."""
+    return at_once.turn(employee.organisation_id, "import", rate=(f"import:{employee.id}", IMPORTS_PER_MINUTE))
 
 
 def read_upload(file: UploadFile) -> bytes:
@@ -67,10 +74,11 @@ def import_employees(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.run(
-        db, kind="employees", data=read_upload(file), actor=employee, commit=commit,
-        password=password or None, locale=i18n.request_locale(request),
-    )
+    with _turn(employee):
+        return controller.run(
+            db, kind="employees", data=read_upload(file), actor=employee, commit=commit,
+            password=password or None, locale=i18n.request_locale(request),
+        )
 
 
 @router.post("/units/import", response_model=ImportResult)
@@ -82,10 +90,11 @@ def import_units(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.run(
-        db, kind="units", data=read_upload(file), actor=employee, commit=commit,
-        password=None, locale=i18n.request_locale(request),
-    )
+    with _turn(employee):
+        return controller.run(
+            db, kind="units", data=read_upload(file), actor=employee, commit=commit,
+            password=None, locale=i18n.request_locale(request),
+        )
 
 
 @router.post("/customers/import", response_model=ImportResult)
@@ -97,7 +106,8 @@ def import_customers(
     db: Session = Depends(get_db),
     employee: EmployeePrincipal = Depends(current_employee),
 ):
-    return controller.run(
-        db, kind="customers", data=read_upload(file), actor=employee, commit=commit,
-        password=None, locale=i18n.request_locale(request),
-    )
+    with _turn(employee):
+        return controller.run(
+            db, kind="customers", data=read_upload(file), actor=employee, commit=commit,
+            password=None, locale=i18n.request_locale(request),
+        )

@@ -1,5 +1,5 @@
 """Tasks that go back when a delegation is over (E4.2): its time has passed,
-somebody ended it, or it went with its delegate. The delegate then loses the
+somebody ended it, it went with its delegate, or the delegate was deactivated. The delegate then loses the
 task and the response it opened, and whoever it was for has it again, and is
 told. Its deadline, reminder and pause stay as they are.
 
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 import db as database
 from config import WorkflowsEnv as Env
 from modules.delegations import repository as delegations_repository
+from modules.employees import repository as employees_repository
 from modules.submissions import repository as submissions_repository
 from modules.submissions import service as submissions_service
 from modules.workflow_tasks import repository as tasks_repository
@@ -73,7 +74,12 @@ def _handle(db: Session, instance_id: int, organisation_id: int) -> str:
     held = delegations_repository.still_held(
         db, {t.delegation_id for t in delegated if t.delegation_id is not None}, organisation_id, now=_now(),
     )
-    over = [t for t in delegated if t.delegation_id not in held and not _is_sent(db, t)]
+    active = employees_repository.active_ids_in_organisation(
+        db, sorted({t.assignee_id for t in delegated if t.assignee_id is not None}), organisation_id
+    ) if delegated else set()
+    over = [
+        t for t in delegated if (t.delegation_id not in held or t.assignee_id not in active) and not _is_sent(db, t)
+    ]
     if not over:
         db.rollback()
         return SKIPPED

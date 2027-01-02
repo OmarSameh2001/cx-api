@@ -2,13 +2,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Literal, Optional
 
-from sqlalchemy import Row, String, and_, case, cast, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import Integer, Row, String, and_, case, cast, func, literal_column, null, or_, select, update
+from sqlalchemy.orm import Session, aliased
 
 from config import FormsEnv
 from modules.auth.dto import EmployeePrincipal
 from modules.delegations import repository as delegations_repository
 from modules.delegations.model import TaskDelegation
+from modules.employees.model import Employee
 from modules.forms.model import Form
 from modules.submissions.model import Submission
 from modules.workflows.model import Workflow, WorkflowInstance, WorkflowVersion
@@ -119,7 +120,7 @@ def postpone_timers(db: Session, instance_id: int, organisation_id: int, *, now:
 
 def delegations_over(db: Session, *, now: datetime, limit: int) -> list[tuple[int, int]]:
     """The instances with an open task that somebody still has by a delegation
-    that is over or gone, as (instance id, organisation id), the organisations
+    that is over or gone, or who was deactivated, as (instance id, organisation id), the organisations
     taking turns. Each one's in no order, a new one every time, so those that
     always fail can't keep the others from theirs. Also of one whose
     subscription ended: this takes access away. Over every organisation: the caller passes a system session."""
@@ -134,7 +135,10 @@ def delegations_over(db: Session, *, now: datetime, limit: int) -> list[tuple[in
         .outerjoin(TaskDelegation, TaskDelegation.id == WorkflowTask.delegation_id)
         .where(
             WorkflowTask.status == "open", WorkflowTask.delegated_from_id.is_not(None),
-            or_(TaskDelegation.id.is_(None), delegations_repository.is_over(now)),
+            or_(
+                TaskDelegation.id.is_(None), delegations_repository.is_over(now),
+                select(Employee.id).where(Employee.id == WorkflowTask.assignee_id, Employee.is_active.is_(False)).exists(),
+            ),
             WorkflowInstance.status == "waiting", WorkflowInstance.round == WorkflowTask.round,
         )
         .group_by(WorkflowTask.instance_id, WorkflowTask.organisation_id)
@@ -391,19 +395,48 @@ def _open_for(employee: EmployeePrincipal, now: datetime) -> Any:
     return and_(WorkflowTask.status == "open", mine)
 
 
-def _told_decided_at(employee: EmployeePrincipal) -> Any:
-    """When it was decided, as a list tells it (service._told): only the day
-    where the workflow knew who sent an anonymous response and the task isn't
-    the caller's, or its neighbours would tell the time. Within a day these go
-    by id, which is told anyway and says when they were made, not decided."""
-    flag = func.coalesce(func.lower(cast(Form.settings["anonymous"].as_string(), String)), "false")
-    anonymous = or_(Form.id.is_(None), and_(Form.type == "questionnaire", flag.in_(("true", "1"))))
-    of_others = and_(WorkflowTask.assignee_id.is_distinct_from(employee.id), or_(
-        WorkflowTask.assignee_id.is_not(None), WorkflowTask.role_id.is_(None),
-        WorkflowTask.role_id.is_distinct_from(employee.role_id), WorkflowTask.unit_id.is_distinct_from(employee.unit_id),
+def _told(at: Any, employee: EmployeePrincipal, now: datetime) -> Any:
+    """When it was opened or decided, for the order of a list as service._told
+    tells it, or its neighbours would tell the time. On the tasks of others:
+    null for a form step where the name is hidden (service._hides_name), and only
+    the day where the workflow knew who sent an anonymous response. Within a day
+    these go by id, which is told anyway and says when they were made, not more."""
+    def is_anonymous(form: Any) -> Any:
+        flag = func.coalesce(func.lower(cast(form.settings["anonymous"].as_string(), String)), "false")
+        return and_(form.type == "questionnaire", flag.in_(("true", "1")))
+
+    # service._is_mine
+    over = and_(WorkflowTask.status == "open", or_(
+        _is_over(now), and_(WorkflowTask.delegated_from_id.is_(None), WorkflowTask.trace[DELEGATION_GONE].as_string().is_not(None)),
     ))
-    by_day = and_(WorkflowInstance.requester_id.is_not(None), anonymous, of_others)
-    return case((by_day, func.date_trunc("day", WorkflowTask.decided_at)), else_=WorkflowTask.decided_at)
+    of_others = or_(and_(WorkflowTask.assignee_id == employee.id, over), and_(
+        WorkflowTask.assignee_id.is_distinct_from(employee.id),
+        or_(WorkflowTask.assignee_id.is_not(None), WorkflowTask.role_id.is_(None),
+            WorkflowTask.role_id.is_distinct_from(employee.role_id),
+            WorkflowTask.unit_id.is_distinct_from(employee.unit_id)),
+    ))
+    asked_for = func.jsonb_path_query_first(
+        WorkflowVersion.document, literal_column("'$.nodes[*] ? (@.id == $node).config.form_id'"),
+        func.jsonb_build_object("node", WorkflowTask.node_id),
+    )
+    step_form = aliased(Form)
+    named = (
+        select(step_form.id)
+        .join(WorkflowVersion, WorkflowVersion.id == WorkflowInstance.version_id)
+        .where(
+            step_form.id == cast(func.nullif(cast(asked_for, String), "null"), Integer),
+            step_form.organisation_id == WorkflowTask.organisation_id, ~is_anonymous(step_form),
+        )
+        .correlate(WorkflowTask, WorkflowInstance)
+        .exists()
+    )
+    anonymous, knew = or_(Form.id.is_(None), is_anonymous(Form)), WorkflowInstance.requester_id.is_not(None)
+    hides_name = or_(~named, and_(anonymous, or_(knew, _is_senders())))
+    return case(
+        (and_(of_others, WorkflowTask.kind == "form", hides_name), null()),
+        (and_(of_others, anonymous, knew), func.date_trunc("day", at)),
+        else_=at,
+    )
 
 
 def list_tasks(
@@ -426,10 +459,12 @@ def list_tasks(
         where.append(WorkflowTask.status == "done")
         if not everyone:
             where.append(WorkflowTask.decided_by == employee.id)
-        order = ((_told_decided_at(employee) if everyone else WorkflowTask.decided_at).desc(), WorkflowTask.id.desc())
+        decided_at = _told(WorkflowTask.decided_at, employee, now) if everyone else WorkflowTask.decided_at
+        order = (decided_at.desc().nulls_last(), WorkflowTask.id.desc())
     else:
         where.append(WorkflowTask.status == "open" if everyone else _open_for(employee, now))
-        order = (WorkflowTask.opened_at, WorkflowTask.id)
+        opened_at = _told(WorkflowTask.opened_at, employee, now) if everyone else WorkflowTask.opened_at
+        order = (opened_at.asc().nulls_last(), WorkflowTask.id)
     stmt = (
         select(
             WorkflowTask, WorkflowInstance, Workflow.name.label("workflow_name"), Form.name.label("form_name"),

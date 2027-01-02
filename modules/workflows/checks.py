@@ -26,7 +26,7 @@ from modules.roles import repository as roles_repository
 from modules.units import repository as units_repository
 
 from . import context, repository, table_use
-from .document import MAX_DEPTH, TABLE_ACTIONS, Edge, WorkflowDocument, output_ports
+from .document import MAX_DEPTH, MAX_STARTED, TABLE_ACTIONS, Edge, WorkflowDocument, output_ports
 
 # the messages a notify node may send. Never the security, password or link
 # ones: sent on purpose, those would pass for the app's own. The "workflow."
@@ -55,9 +55,24 @@ def _issue(
     )
 
 
+@dataclass
+class Shared:
+    """What the checks of several workflows, one after another, have in common,
+    so that one that many of them start is read and worked out once. For one
+    organisation and one publisher."""
+    live: Optional[dict[int, WorkflowDocument]] = None  # every live workflow of the organisation; None: to be read
+    starts: dict[int, Counter[int]] = dataclass_field(default_factory=dict)
+    needs: dict[tuple[Optional[int], int], set[str]] = dataclass_field(default_factory=dict)  # by trigger form
+
+    def started(self, workflow_id: int, document: WorkflowDocument) -> Counter[int]:
+        if workflow_id not in self.starts:
+            self.starts[workflow_id] = _started(document)
+        return self.starts[workflow_id]
+
+
 def check(
     db: Session, document: WorkflowDocument, *, organisation_id: int, workflow_id: Optional[int],
-    publisher: Optional[EmployeePrincipal] = None,
+    publisher: Optional[EmployeePrincipal] = None, shared: Optional[Shared] = None,
 ) -> list[Issue]:
     """Every problem found; none means it may be published. `workflow_id` is
     the workflow's own id (None before it is saved). `publisher`: who would
@@ -70,7 +85,8 @@ def check(
     trigger = triggers[0] if triggers else None
     # None: it has none, or one that isn't there, which is reported by itself
     form = forms.get(trigger.config.form_id) if trigger is not None else None
-    live = _live_below(db, document, organisation_id=organisation_id, workflow_id=workflow_id)
+    shared = shared if shared is not None else Shared()
+    live = _live_below(db, document, shared, organisation_id=organisation_id, workflow_id=workflow_id)
     tables = _tables_of(db, document, organisation_id, publisher)
     return [
         *_graph(document, triggers),
@@ -80,7 +96,7 @@ def check(
         *_waits(document, trigger, form),
         *_sub_workflows(
             document, live, trigger, form, workflow_id=workflow_id,
-            denied=_out_of_reach(db, live, organisation_id, publisher),
+            denied=_out_of_reach(db, live, organisation_id, publisher), shared=shared,
         ),
         *_rules(document, trigger, form, forms, tables),
         *_table_steps(document, trigger, form, forms, tables),
@@ -448,33 +464,107 @@ def _waits(document: WorkflowDocument, trigger: Any, form: Any) -> Iterator[Issu
             yield _issue("wait_review_held", node, "config.event")
 
 
-def _started(document: WorkflowDocument) -> set[int]:
-    return {n.config.workflow_id for n in document.nodes if n.type == "sub_workflow"} - {None}
+def _started(document: WorkflowDocument) -> Counter[int]:
+    """The workflows it starts, each with how many of its steps do."""
+    return Counter(
+        n.config.workflow_id for n in document.nodes
+        if n.type == "sub_workflow" and n.config.workflow_id is not None
+    )
 
 
 def _live_below(
-    db: Session, document: WorkflowDocument, *, organisation_id: int, workflow_id: Optional[int]
+    db: Session, document: WorkflowDocument, shared: Shared, *, organisation_id: int, workflow_id: Optional[int]
 ) -> dict[int, WorkflowDocument]:
     """What runs of the workflows it starts, of those they start and so on, by
-    workflow id: one query for each level, down to the deepest allowed."""
+    workflow id: one query for each level, down to the deepest allowed. No
+    further once there are more than one response may start: it is refused for
+    that, and reading them all is what would take long."""
     found: dict[int, WorkflowDocument] = {}
-    wanted = _started(document)
+    wanted = set(_started(document))
     for _ in range(MAX_DEPTH):
         new = wanted - found.keys() - {workflow_id}
-        if not new:
+        if not new or len(found) + len(new) > MAX_STARTED:
             break
-        level = {
-            i: WorkflowDocument.model_validate(d)
-            for i, d in repository.live_documents(db, sorted(new), organisation_id).items()
-        }
+        if shared.live is not None:
+            level = {i: shared.live[i] for i in new if i in shared.live}
+        else:
+            level = {
+                i: WorkflowDocument.model_validate(d)
+                for i, d in repository.live_documents(db, sorted(new), organisation_id).items()
+            }
         found.update(level)
-        wanted = {i for d in level.values() for i in _started(d)}
+        wanted = {started for i, d in level.items() for started in shared.started(i, d)}
     return found
+
+
+class _Below:
+    """What the workflows that a document starts come to, each worked out once
+    however many steps start it."""
+
+    def __init__(
+        self, live: dict[int, WorkflowDocument], form: Any, shared: Shared, *, form_id: Optional[int],
+        workflow_id: Optional[int], denied: set[int],
+    ):
+        self.live, self.form, self.workflow_id, self.denied = live, form, workflow_id, denied
+        self.form_id, self._needs = form_id, shared.needs
+        self._starts = {i: shared.started(i, d) for i, d in live.items()}
+        self._runs: dict[tuple[int, int], int] = {}
+        self._problems: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+
+    def runs(self, started: int, levels: int = MAX_DEPTH) -> int:
+        """How many runs it comes to, itself and all below it."""
+        if levels == 0:
+            return 0
+        key = (started, levels)
+        if key not in self._runs:
+            self._runs[key] = 1 + sum(
+                times * self.runs(i, levels - 1) for i, times in self._starts.get(started, {}).items()
+            )
+        return self._runs[key]
+
+    def _needs_of(self, started: int) -> set[str]:
+        """What it needs of the response, which is the same one, and that hasn't."""
+        key = (self.form_id, started)
+        if key not in self._needs:
+            document, needs = self.live[started], set()
+            if self.form is not None and any(
+                issue.code == "workflow_checks.requester_unknown" for issue in _requester(document, self.form)
+            ):
+                needs.add("workflow_needs_requester")
+            if _never_graded(document, self.form):
+                needs.add("wait_never_graded")
+            if started in self.denied:
+                # which table, or which of them uses it, isn't theirs to know
+                needs.add("workflow_tables_denied")
+            self._needs[key] = needs
+        return self._needs[key]
+
+    def problems(self, started: int) -> list[tuple[str, dict[str, Any]]]:
+        """Why a step may not start this one, for what is below it."""
+        if started not in self._problems:
+            self._problems[started] = self._find(started)
+        return self._problems[started]
+
+    def _find(self, started: int) -> list[tuple[str, dict[str, Any]]]:
+        below, level, depth = set(), {started}, 1
+        while level and depth <= MAX_DEPTH and self.workflow_id not in level:
+            below |= level
+            level = {i for one in level for i in self._starts.get(one, ())}
+            depth += 1
+        if self.workflow_id in level:
+            return [("workflow_cycle", {})]
+        if level:
+            return [("workflow_too_deep", {"limit": MAX_DEPTH})]
+        needs = {name for i in below if i in self.live for name in self._needs_of(i)}
+        return [
+            (name, {}) for name in ("workflow_needs_requester", "wait_never_graded", "workflow_tables_denied")
+            if name in needs
+        ]
 
 
 def _sub_workflows(
     document: WorkflowDocument, live: dict[int, WorkflowDocument], trigger: Any, form: Any, *,
-    workflow_id: Optional[int], denied: set[int],
+    workflow_id: Optional[int], denied: set[int], shared: Shared,
 ) -> Iterator[Issue]:
     """`denied`: those among `live` that use a table the publisher can't (_out_of_reach)."""
     if trigger is not None and not trigger.config.events:
@@ -482,8 +572,15 @@ def _sub_workflows(
             if node.type == "approval" and node.config.on_reject == "return":
                 # the workflow that starts this one worked with the old answers
                 yield _issue("return_in_sub", node, "config.on_reject")
+        # neither is looked at when another workflow starts it, which gives it its fields
+        if trigger.config.filter is not None:
+            yield _issue("filter_in_sub", trigger, "config.filter")
+        if trigger.config.fields:
+            yield _issue("fields_in_sub", trigger, "config.fields")
 
     form_id = trigger.config.form_id if trigger is not None else None
+    what_is_below = _Below(live, form, shared, form_id=form_id, workflow_id=workflow_id, denied=denied)
+    looped = False
     for node in document.nodes:
         child = live.get(node.config.workflow_id) if node.type == "sub_workflow" else None
         if child is None:
@@ -494,27 +591,21 @@ def _sub_workflows(
         elif starts.form_id not in (None, form_id):
             yield _issue("workflow_other_form", node, "config.workflow_id")
 
-        below, level, depth = set(), {node.config.workflow_id}, 1
-        while level and depth <= MAX_DEPTH and workflow_id not in level:
-            below |= level
-            level = {i for started in level if started in live for i in _started(live[started])}
-            depth += 1
-        if workflow_id in level:
-            yield _issue("workflow_cycle", node, "config.workflow_id")
-        elif level:
-            yield _issue("workflow_too_deep", node, "config.workflow_id", limit=MAX_DEPTH)
-        else:
-            # what those below need of the response, which is the same one
-            started = [live[i] for i in below if i in live]
-            if form is not None and any(
-                issue.code == "workflow_checks.requester_unknown" for d in started for issue in _requester(d, form)
-            ):
-                yield _issue("workflow_needs_requester", node, "config.workflow_id")
-            if any(_never_graded(d, form) for d in started):
-                yield _issue("wait_never_graded", node, "config.workflow_id")
-            if below & denied:
-                # which table, or which of them uses it, isn't theirs to know
-                yield _issue("workflow_tables_denied", node, "config.workflow_id")
+        for name, params in what_is_below.problems(node.config.workflow_id):
+            looped = looped or name in ("workflow_cycle", "workflow_too_deep")
+            yield _issue(name, node, "config.workflow_id", **params)
+
+    # of a loop, which is said already, there is no number
+    runs = {
+        n.id: what_is_below.runs(n.config.workflow_id) for n in document.nodes
+        if n.type == "sub_workflow" and n.config.workflow_id not in (None, workflow_id)
+    }
+    if not looped and sum(runs.values()) > MAX_STARTED:
+        most = max(runs, key=runs.__getitem__)
+        yield _issue(
+            "workflow_too_many", next(n for n in document.nodes if n.id == most), "config.workflow_id",
+            limit=MAX_STARTED,
+        )
 
 
 # --- what its rules read ------------------------------------------------------------------

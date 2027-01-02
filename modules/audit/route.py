@@ -3,6 +3,7 @@ from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from common import at_once
 from common.decorator.permission import require_permission
 from common.decorator.platform_admin import db_for_caller, platform_admin, platform_admin_db
 from db import get_db
@@ -13,6 +14,8 @@ from . import controller
 from .dto import AuditCatalogue, AuditExportQuery, AuditPage, AuditQuery
 
 router = APIRouter(prefix="/audit", tags=["audit"])
+
+EXPORTS_PER_MINUTE = 10
 
 
 @router.get("/events", response_model=AuditPage)
@@ -34,7 +37,8 @@ def export_events(
     employee: EmployeePrincipal = Depends(current_employee),
 ):
     """The list's entries as a CSV file, at most 10000."""
-    return controller.export_events(db, payload, employee)
+    with at_once.turn(employee.organisation_id, "export", rate=(f"audit-export:{employee.id}", EXPORTS_PER_MINUTE)):
+        return controller.export_events(db, payload, employee)
 
 
 @router.get("/catalogue", response_model=AuditCatalogue)

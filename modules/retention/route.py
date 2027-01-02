@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from common import at_once
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -11,6 +12,8 @@ from .dto import CustomerEraseResult, CustomerExport, EraseRequest, RetentionSet
 # Organisation admin only (checked in the service): the organisation is always
 # the caller's, from the token.
 router = APIRouter(prefix="/retention", tags=["retention"])
+
+EXPORTS_PER_MINUTE = 10
 
 
 @router.get("/settings", response_model=RetentionSettings)
@@ -33,7 +36,8 @@ def update_settings(
 def export_customer(
     customer_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee)
 ):
-    return controller.export_customer(db, customer_id, employee)
+    with at_once.turn(employee.organisation_id, "export", rate=(f"customer-export:{employee.id}", EXPORTS_PER_MINUTE)):
+        return controller.export_customer(db, customer_id, employee)
 
 
 @router.post("/customers/{customer_id}/erase", response_model=CustomerEraseResult)

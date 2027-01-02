@@ -1,13 +1,12 @@
-from typing import Optional
+from typing import ContextManager, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Request, status
 from sqlalchemy.orm import Session
 
-from common import i18n
+from common import at_once, i18n
 from common.decorator.permission import require_permission
 from common.dto import CleanStr, Page
-from common.rate_limit import enforce
-from config import FormsEnv
+from config import WorkflowsEnv
 from db import get_db
 from modules.auth.dto import EmployeePrincipal
 from modules.auth.route import current_employee
@@ -34,6 +33,13 @@ from .templates import TemplateRead
 
 # The organisation is always the caller's, from the token.
 router = APIRouter(prefix="/workflows", tags=["workflows"])
+
+SIMULATIONS_PER_MINUTE = WorkflowsEnv.WORKFLOW_SIMULATIONS_PER_MINUTE
+CHECKS_PER_MINUTE = WorkflowsEnv.WORKFLOW_CHECKS_PER_MINUTE
+
+
+def _check_turn(employee: EmployeePrincipal) -> ContextManager[None]:
+    return at_once.turn(employee.organisation_id, "check", rate=(f"workflow-check:{employee.id}", CHECKS_PER_MINUTE))
 
 
 @router.get("", response_model=Page[WorkflowSummary])
@@ -94,7 +100,8 @@ def affected_by_form(
     """What the form's published version breaks: live workflows that use it and
     now have issues, and dashboards (with dashboards:read) with a chart on a
     question that is gone. Ask after publishing a form."""
-    return controller.affected_by_form(db, form_id, employee, i18n.request_locale(request))
+    with _check_turn(employee):
+        return controller.affected_by_form(db, form_id, employee, i18n.request_locale(request))
 
 
 @router.get("/{workflow_id}", response_model=WorkflowRead)
@@ -126,7 +133,8 @@ def check_workflow(
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
     """What the saved draft still needs before it can be published."""
-    return controller.check_workflow(db, workflow_id, employee, i18n.request_locale(request))
+    with _check_turn(employee):
+        return controller.check_workflow(db, workflow_id, employee, i18n.request_locale(request))
 
 
 @router.post("/{workflow_id}/simulate", response_model=SimulationRead)
@@ -138,8 +146,9 @@ def simulate_workflow(
     """Walks the draft, or `document` in its place, as a response with these
     answers would: the steps, whom they ask and where it ends. Nothing is
     saved, sent or logged."""
-    enforce(f"workflow-simulate:{employee.id}", FormsEnv.DRY_RUNS_PER_MINUTE, 60)
-    return controller.simulate_workflow(db, workflow_id, payload, employee, i18n.request_locale(request))
+    rate = (f"workflow-simulate:{employee.id}", SIMULATIONS_PER_MINUTE)
+    with at_once.turn(employee.organisation_id, "simulation", rate=rate):
+        return controller.simulate_workflow(db, workflow_id, payload, employee, i18n.request_locale(request))
 
 
 @router.post("/{workflow_id}/publish", response_model=WorkflowRead)
@@ -151,9 +160,10 @@ def publish_workflow(
 ):
     """Makes the draft the next version and turns the workflow on. Refused,
     with the list of what to fix, while the draft doesn't pass the checks."""
-    return controller.publish_workflow(
-        db, workflow_id, employee, if_match=if_match, locale=i18n.request_locale(request)
-    )
+    with _check_turn(employee):
+        return controller.publish_workflow(
+            db, workflow_id, employee, if_match=if_match, locale=i18n.request_locale(request)
+        )
 
 
 @router.post("/{workflow_id}/retire", response_model=WorkflowRead)

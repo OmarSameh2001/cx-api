@@ -28,6 +28,13 @@ MAX_PEOPLE = 10
 MAX_PASSES = 20
 # how many workflows may start each other in a row, below the first one
 MAX_DEPTH = 5
+# how many runs of other workflows one response may come to, below the first
+# one: each level multiplies the last. Refused before publishing, counting a
+# step once (checks.py)
+MAX_STARTED = 200
+# the same while it runs, where loops, and a response that is sent back, take
+# a step again (sub_workflows.py)
+MAX_FAMILY = 1000
 
 TriggerEvent = Literal["submission.submitted", "submission.late", "submission.graded"]
 Channel = Literal["in_app", "email", "sms", "whatsapp", "slack", "teams"]

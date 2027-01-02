@@ -8,6 +8,7 @@ reads the SQL for the first, and each session's organisation is written down
 here (`World.worked_as`) for the second.
 """
 
+import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -298,6 +299,13 @@ class World:
         self.monkeypatch.setitem(engine.EXECUTORS, node_type, fn)
 
 
+def form_of_node(document, path, names):
+    """The one path that is asked for: the form of a step (workflow_tasks.repository._told)."""
+    assert path == "$.nodes[*] ? (@.id == $node).config.form_id"
+    found = [n for n in json.loads(document)["nodes"] if n["id"] == json.loads(names)["node"]]
+    return found[0].get("config", {}).get("form_id") if found else None
+
+
 def _in_utc(row, *_):
     """SQLite forgets the timezone, which Postgres doesn't."""
     for name, value in vars(row).copy().items():
@@ -342,6 +350,8 @@ def world(monkeypatch):
             raw.create_function("jsonb_extract_path_text", -1, jsonb_extract_path_text)
             raw.create_function("jsonb_set", 3, jsonb_set)
             raw.create_function("jsonb_exists_any", 2, jsonb_exists_any)
+            raw.create_function("jsonb_build_object", 2, lambda key, value: json.dumps({key: value}))
+            raw.create_function("jsonb_path_query_first", 3, form_of_node)
             raw.create_function("string_to_array", 2, lambda text, between: text)
             raw.create_function("date_trunc", 2, lambda unit, at: f"{at[:10]} 00:00:00.000000")  # the day
 

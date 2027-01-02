@@ -1,7 +1,9 @@
 """Takes what a response wrote out of the data tables when it is anonymised or
 deleted (E4.3).
 
-- A row that a run about it made is deleted, and links to that row are emptied.
+- A row that a run about it made is deleted, and links to that row are
+  emptied. Not once somebody else, a person or another response, has written in
+  it: that is theirs, and then it is like a row it only changed.
 - In a row it only changed, the columns it filled are emptied. So is, in any
   row, a column that another response's run filled with its answers: a form
   step's, or ones read from a row.
@@ -45,9 +47,18 @@ class _Plan:
 def _plan(db: Session, ids: list[int], runs: set[int], organisation_id: int) -> _Plan:
     plan = _Plan()
     found = table_repository.written_from(db, ids, organisation_id)
-    for table_id, row_id, created, instance_id, _ in found:
+    theirs: dict[int, set[str]] = defaultdict(set)  # row -> the columns that hold something of theirs
+    made: dict[int, set[int]] = defaultdict(set)
+    for table_id, row_id, created, instance_id, column in found:
+        if column is not None:
+            theirs[row_id].add(column)
         if created and instance_id in runs:
-            plan.made[table_id].add(row_id)
+            made[table_id].add(row_id)
+    for table_id, row_ids in made.items():
+        filled = rows_repository.filled_columns(db, table_id, organisation_id, sorted(row_ids))
+        others = table_repository.written_by_others(db, sorted(row_ids), ids, organisation_id)
+        if gone := {i for i in row_ids if i not in others and filled.get(i, set()) <= theirs[i]}:
+            plan.made[table_id] = gone
     for table_id, row_id, _, _, column in found:
         if column is not None and row_id not in plan.made.get(table_id, ()):
             plan.emptied[table_id].setdefault(row_id, set()).add(column)

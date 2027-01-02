@@ -7,6 +7,7 @@ reads in a message. What doesn't fit stops the run, with the column's key only.
 
 A step makes one row in a run, however often it comes here: retried, in a loop,
 or after the response was sent back and sent again, it changes the row it made.
+An upsert that now looks for another value leaves it, once others have written in it.
 
 With each column goes which responses are in it (`behind`): the run's own,
 those of form steps, and those already in a row that was read. Erasing one of
@@ -309,8 +310,12 @@ def upsert_row(step: Step, config: UpsertRow) -> dict[str, Any]:
     row, created = _matching(step, table, column, value, lock=True), False
     added: dict[str, Filled] = {}
     if row is None:
-        # none has the value: the row this step made before gets it, or a new one
+        # none has the value: the row this step made before gets it, unless it
+        # has become somebody else's too, or a new one
         row = _made(step, table)
+        if row is not None and not table_repository.is_only_its(step.db, row, _place(step)[0]):
+            table_repository.leave(step.db, *_place(step), row.id, table.organisation_id)
+            row = None
         created = row is None
         added = {column: (value, others)}
     filled = {**added, **_filled_from_now(step, table, config.values)}

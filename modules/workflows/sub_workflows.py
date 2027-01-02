@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from modules.workflow_tasks import repository as tasks_repository
 
 from . import repository, table_repository, tables
-from .document import MAX_DEPTH, Edge, WorkflowDocument
+from .document import MAX_DEPTH, MAX_FAMILY, Edge, WorkflowDocument
 from .model import WorkflowInstance, WorkflowVersion
 from .steps import Go, Result, Step, StepFailed, Wait, record, take, wake
 
@@ -52,6 +52,8 @@ def _start(step: Step) -> WorkflowInstance:
     parent, config = step.instance, step.node.config
     if parent.depth >= MAX_DEPTH:
         raise StepFailed("too_deep")
+    if repository.family_size(step.db, parent) > MAX_FAMILY:
+        raise StepFailed("too_many_started")
     version, edge, passes = startable(
         step.db, config.workflow_id, parent.organisation_id, form_id=step.submission.form_id
     )
