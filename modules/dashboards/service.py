@@ -85,6 +85,9 @@ class _Visible(NamedTuple):
     """What the caller can see: these forms (None: all), and these other sources."""
     forms: Optional[set[int]]
     keys: frozenset[str] = frozenset()
+    # an admin: also what is on a source that was deleted, which nobody else
+    # could open, mend or delete once its maker has left
+    everything: bool = False
 
 
 def _visible(db: Session, employee: EmployeePrincipal, dashboards: Iterable[Dashboard]) -> _Visible:
@@ -94,10 +97,13 @@ def _visible(db: Session, employee: EmployeePrincipal, dashboards: Iterable[Dash
     return _Visible(
         _visible_forms(db, employee, [form_id for row in dashboards for form_id in row.form_ids]),
         frozenset(keys & others.visible_keys(db, employee)) if keys else frozenset(),
+        employee.is_admin,
     )
 
 
 def _sees(visible: _Visible, source: dict[str, Any]) -> bool:
+    if visible.everything:
+        return True
     if source["type"] == "form":
         return visible.forms is None or source["form_id"] in visible.forms
     return others.key_of(source) in visible.keys
@@ -106,7 +112,7 @@ def _sees(visible: _Visible, source: dict[str, Any]) -> bool:
 def _opens(row: Dashboard, visible: _Visible, employee: EmployeePrincipal) -> bool:
     """Whoever made it, and whoever sees one of its sources. One without any
     is open to who sees every form."""
-    if row.created_by == employee.id or visible.keys & set(row.source_keys or ()):
+    if visible.everything or row.created_by == employee.id or visible.keys & set(row.source_keys or ()):
         return True
     if visible.forms is None:
         return bool(row.form_ids) or not row.source_keys
@@ -285,14 +291,16 @@ def run_query(db: Session, payload: QueryRun, employee: EmployeePrincipal, *, lo
     else:
         statement = other_rows.compile_rows(query, opened.rows, filters=filters)
     # no unit left: no rows, without asking
-    found = [] if within is not None and not within else _ask(db, statement, opened, organisation_id)
+    found = [] if within is not None and not within else _ask(db, query, statement, opened, employee)
     return _result(
         db, query, fields, found[:query.limit], organisation_id=organisation_id, locale=locale,
         truncated=len(found) > query.limit, scope=scope, timezone=timezone, applied_filters=applied,
     )
 
 
-def _ask(db: Session, statement, opened: Optional[others.Opened], organisation_id: int) -> list[dict[str, Any]]:
+def _ask(
+    db: Session, query: Query, statement, opened: Optional[others.Opened], employee: EmployeePrincipal
+) -> list[dict[str, Any]]:
     """The statement's rows, from the database they are in."""
     if opened is None:
         return _rows(db, statement)
@@ -300,7 +308,14 @@ def _ask(db: Session, statement, opened: Optional[others.Opened], organisation_i
         found = _rows(db, statement)
     else:
         db.rollback()  # gives our connection back while the other database works
-        found = datasets.run(opened.target, statement, organisation_id)
+        try:
+            found = datasets.run(opened.target, statement, employee.organisation_id)
+        except AppError as exc:
+            if exc.code == "datasets.outside_changed":
+                datasets.note_changed(db, opened.source.dataset_id, employee)
+            raise
+        if opened.lost & set(_wanted(query)):
+            datasets.note_changed(db, opened.source.dataset_id, employee)  # it is back
     return [{name: _plain_value(value) for name, value in row.items()} for row in found]
 
 
@@ -535,7 +550,7 @@ def list_dashboards(
 ) -> Page[DashboardSummary]:
     rows, total = repository.list_dashboards(
         db, employee.organisation_id, employee_id=employee.id, everything=_sees_every_form(employee), q=q,
-        keys=others.visible_keys(db, employee), limit=limit, offset=offset,
+        keys=others.visible_keys(db, employee), is_admin=employee.is_admin, limit=limit, offset=offset,
     )
     visible = _visible(db, employee, rows)
     items = [
@@ -596,10 +611,15 @@ def _asked(rule: Any) -> Iterable[str]:
                 yield from _asked(args)
 
 
-def _lost(db: Session, query: Query, fields: Fields, organisation_id: int) -> list[LostField]:
+def _wanted(query: Query) -> list[str]:
     wanted = [d.field for d in query.dimensions] + [m.field for m in query.measures if m.field]
-    wanted += _asked(query.filters)
-    gone = [name for name in dict.fromkeys(wanted) if name not in fields]
+    return list(dict.fromkeys([*wanted, *_asked(query.filters)]))
+
+
+def _lost(
+    db: Session, query: Query, fields: Fields, organisation_id: int, found_gone: frozenset[str] = frozenset()
+) -> list[LostField]:
+    gone = [name for name in _wanted(query) if name not in fields or name in found_gone]
     if not gone or query.source.type == "form":
         return [LostField(field=name, label="") for name in gone]
     before = repository.snapshot_at(db, organisation_id, others.key_of(query.source.model_dump()))
@@ -633,9 +653,10 @@ def _broken(
                 continue
             chart = Chart.model_validate(widget["chart"])
             if isinstance(opened, others.Opened):
-                name, fields = opened.name, opened.fields
+                name, fields, found_gone = opened.name, opened.fields, opened.lost
             else:
-                name, fields = opened[0].name, opened[1]
+                name, fields, found_gone = opened[0].name, opened[1], frozenset()
+            broken = bool(found_gone & set(_wanted(chart.query))) or (bool(fields) and found_gone == set(fields))
             try:
                 if isinstance(opened, others.Opened):
                     other_rows.compile_rows(chart.query, opened.rows)
@@ -643,9 +664,11 @@ def _broken(
                     compiler.compile_query(chart.query, fields, _scope(opened[0], None))
                 _ensure_shape(chart, fields, "chart")
             except AppError:
+                broken = True
+            if broken:
                 out.append(BrokenWidget(
                     dashboard_id=row.id, dashboard=row.name, widget_id=widget["id"], title=chart.title,
-                    source_name=name, missing=_lost(db, chart.query, fields, employee.organisation_id),
+                    source_name=name, missing=_lost(db, chart.query, fields, employee.organisation_id, found_gone),
                 ))
     return BrokenWidgets(items=out)
 

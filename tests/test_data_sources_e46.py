@@ -2,6 +2,10 @@
 
 import io
 import json
+import socket
+import threading
+import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -14,6 +18,8 @@ from common.errors import AppError
 from common.services import safe_http
 from modules.auth.dto import EmployeePrincipal
 from modules.dashboards import others, rows
+from modules.dashboards import service as dashboards
+from modules.dashboards.model import Dashboard
 from modules.data_tables import repository as tables_repository
 from modules.datasets import external, reader
 from modules.datasets import repository as datasets_repository
@@ -143,10 +149,14 @@ def test_the_checked_address_is_the_one_connected_to_with_tls(monkeypatch):
     monkeypatch.setattr(safe_http.Env, "CONNECTORS_ALLOW_PRIVATE_URLS", False)
     monkeypatch.setattr(safe_http, "resolve", lambda host, port: ["93.184.216.34"])
     monkeypatch.setattr(psycopg2, "connect", connect)
+    monkeypatch.setattr(external, "_Relay", lambda address, port, seconds: asked.update(to=(address, port)) or (
+        SimpleNamespace(port=9, ended=None, stop=lambda: None)))
     with pytest.raises(external.Failure) as said:
         with external.connect(external.Target("postgres", "db.example.com", 5432, "d", "u", "p", "t"), seconds=1):
             pass
-    assert (asked["hostaddr"], asked["sslmode"], str(said.value)) == ("93.184.216.34", "verify-full", "unreachable")
+    # through the relay, with the certificate still asked for in the host's name
+    assert asked["to"] == ("93.184.216.34", 5432) and (asked["hostaddr"], asked["port"]) == ("127.0.0.1", 9)
+    assert (asked["host"], asked["sslmode"], str(said.value)) == ("db.example.com", "verify-full", "unreachable")
 
 
 def test_an_outside_table_s_names_are_quoted_and_mysql_gets_its_own_words():
@@ -290,3 +300,161 @@ def test_what_a_dataset_tells_of_where_it_comes_from():
     told = json.dumps(datasets._read(row, person("datasets:read")).model_dump(mode="json"))
     assert "api.example.com" not in told and "sealed" not in told
     assert "sealed" not in json.dumps(datasets._read(row, person("datasets:update")).model_dump(mode="json"))
+
+
+# --- what one organisation's outside server can do to the others -------------------
+
+
+def fake_server(feed):
+    """A server on this machine that says whatever `feed` does; its port."""
+    door = socket.create_server(("127.0.0.1", 0), backlog=50)
+
+    def one(conn):
+        try:
+            feed(conn)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def loop():
+        while True:
+            try:
+                conn, _ = door.accept()
+            except OSError:
+                return
+            threading.Thread(target=one, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return door.getsockname()[1]
+
+
+def drip(conn):
+    conn.sendall(b"\xff\xff\xff\x00")  # "a packet of 16 MB follows"
+    while True:
+        conn.sendall(b"a")
+        time.sleep(0.05)
+
+
+def flood(conn):
+    conn.sendall(b"\xff\xff\xff\x00")
+    while True:
+        conn.sendall(b"a" * 65536)
+
+
+@pytest.fixture
+def this_machine(monkeypatch):
+    monkeypatch.setattr(safe_http.Env, "CONNECTORS_ALLOW_PRIVATE_URLS", True)
+
+
+@pytest.mark.parametrize("feed, code", [(drip, "timeout"), (flood, "too_large")], ids=["drip", "flood"])
+def test_a_server_that_never_ends_is_ended(this_machine, monkeypatch, feed, code):
+    monkeypatch.setattr(external, "MAX_ANSWER_BYTES", 1024 * 1024)
+    target = external.Target("mysql", "127.0.0.1", fake_server(feed), "d", "u", "p", "t", False)
+    began = time.monotonic()
+    with pytest.raises(external.Failure) as said:
+        external.columns_of(target, seconds=1)
+    assert said.value.code == code and time.monotonic() - began < 4
+
+
+def test_an_organisation_s_calls_are_refused_at_once_past_its_turns():
+    began = time.monotonic()
+    with ExitStack() as held:
+        for _ in range(datasets.AT_ONCE):
+            held.enter_context(datasets._turn(1))
+        with pytest.raises(AppError) as said, datasets._turn(1):
+            pass
+        assert (said.value.status_code, said.value.code) == (503, "datasets.outside_busy")
+        with datasets._turn(2):  # nobody else's business
+            pass
+        for other in range(3, 3 + (datasets.IN_ALL - datasets.AT_ONCE) // datasets.AT_ONCE):
+            for _ in range(datasets.AT_ONCE):
+                held.enter_context(datasets._turn(other))
+        with pytest.raises(AppError), datasets._turn(99):
+            pass
+    assert datasets._turns == {} and time.monotonic() - began < 1
+
+
+def workbook(rows):
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet()
+    for row in rows:
+        sheet.append(row)
+    data = io.BytesIO()
+    book.save(data)
+    return data.getvalue()
+
+
+def test_a_small_file_that_holds_far_too_much(monkeypatch):
+    texts = workbook([["a", "b"]] + [["x" * 500] * 2] * 100)
+    monkeypatch.setattr(reader, "MAX_CHARACTERS", 50_000)
+    with pytest.raises(AppError) as said:
+        reader.read_file("a.xlsx", texts)
+    assert said.value.code == "imports.too_much"
+    monkeypatch.setattr("modules.imports.service.MAX_UNPACKED_BYTES", 1000)
+    with pytest.raises(AppError) as said:
+        reader.read_file("a.xlsx", texts)
+    assert said.value.code == "imports.unpacks_too_large"
+    monkeypatch.setattr(reader, "MAX_CELLS", 3)
+    with pytest.raises(AppError) as said:
+        reader.read_file("a.csv", b"a,b\n1,2\n3,4\n")
+    assert said.value.code == "datasets.too_much"
+
+
+# --- what is left when a source goes -----------------------------------------------
+
+
+@pytest.mark.parametrize("who, opens", [
+    (person("dashboards:read", admin=True), True),
+    (person("dashboards:read", "submissions:read"), False),
+])
+def test_a_dashboard_whose_source_was_deleted_is_still_an_admin_s(monkeypatch, who, opens):
+    monkeypatch.setattr(others, "visible_keys", lambda db, employee: set())
+    monkeypatch.setattr(dashboards, "_visible_forms", lambda db, employee, ids: None)
+    row = Dashboard(form_ids=[], source_keys=["dataset:5"], created_by=None, definition={"filters": [], "widgets": [
+        {"id": "w", "x": 0, "y": 0, "w": 6, "h": 4, "chart": {"query": {"source": {"type": "dataset", "dataset_id": 5}}}}]})
+    visible = dashboards._visible(None, who, [row])
+    assert dashboards._opens(row, visible, who) is opens
+    assert dashboards._hides(row, visible) is not opens  # an admin may take the chart out, or delete it
+
+
+def test_a_chart_that_finds_a_column_gone_marks_the_dataset(monkeypatch):
+    row = dataset("postgres", secret_encrypted="sealed", organisation_id=MINE)
+    now = [c for c in row.columns if c["key"] != "city"]
+    monkeypatch.setattr(datasets_repository, "get", lambda db, id_, org, lock=False: row)
+    monkeypatch.setattr(datasets, "target_of", lambda row: None)
+    monkeypatch.setattr(external, "columns_of", lambda target, seconds: now)
+    db = SimpleNamespace(rollback=lambda: None, commit=lambda: None)
+    datasets.note_changed(db, 5, person("datasets:read"))
+    assert [(d["key"], d["problem"]) for d in row.drift] == [("city", "missing")]
+    assert len(row.columns) == 3  # so that it is asked again, and comes back by itself
+
+    def gone(target, seconds):
+        raise external.Failure("changed")
+
+    monkeypatch.setattr(external, "columns_of", gone)
+    datasets.note_changed(db, 5, person("datasets:read"))
+    assert len(row.drift) == 3 and len(row.columns) == 3
+
+    monkeypatch.setattr(external, "columns_of", lambda target, seconds: dataset().columns)
+    datasets.note_changed(db, 5, person("datasets:read"))
+    assert row.drift == []
+
+
+def test_a_row_far_to_the_right_or_far_down_costs_little():
+    book = Workbook()
+    book.active.append(["a", "b"])
+    book.active.append([1, 2])
+    for line in range(3, 1500):
+        book.active.cell(line, 16384, "x")
+    data = io.BytesIO()
+    book.save(data)
+    began = time.monotonic()
+    assert len(reader.read_file("a.xlsx", data.getvalue()).rows) == 1
+    assert time.monotonic() - began < 2
+    book.active.cell(1_048_576, 1, "x")
+    data = io.BytesIO()
+    book.save(data)
+    with pytest.raises(AppError) as said:
+        reader.read_file("a.xlsx", data.getvalue())
+    assert said.value.code == "imports.too_much"

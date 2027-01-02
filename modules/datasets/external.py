@@ -3,16 +3,18 @@
 The host is an admin's text, so the same rules as safe_http's hold: every
 address it has must be a public one, and the one checked is the one connected
 to. TLS is always asked for. Every transaction is read-only, and a user who
-could write anything is refused when the connection is set up. `_Deadline`
-ends a call whatever the server does: a database's own timeout is up to it.
+could write anything is refused when the connection is set up. `_Relay` ends
+a call that takes too long or says too much, whatever the server does.
 
 Nothing a server says reaches a person: an error is one of Failure's codes.
 """
 
 import re
+import select
 import socket
 import ssl
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional, Sequence
@@ -52,8 +54,14 @@ _TIMEOUT = {"57014", 3024, 1969, 2013}
 _READS = {"USAGE", "SELECT", "SHOW VIEW", "SHOW DATABASES"}
 
 
+# of one connection: 10,000 rows of a chart are far less
+MAX_ANSWER_BYTES = 16 * 1024 * 1024
+# and until a chart's own question: signing in, and what columns there are
+MAX_SETUP_BYTES = 1024 * 1024
+
+
 class Failure(Exception):
-    """`code`: unsafe, unreachable, timeout, changed, denied, writable or failed."""
+    """`code`: unsafe, unreachable, timeout, too_large, changed, denied, writable or failed."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -80,36 +88,66 @@ class Target:
         return schema or ("public" if self.kind == "postgres" else self.database), table
 
 
-class _Deadline:
-    """Closes the connection's socket when the time is up, which wakes
-    whatever waits on it."""
+class _Relay:
+    """A way to the server on this machine, for the driver to use in its
+    place. All that is said passes through here, encrypted or not, so the time
+    and the size of it have an end whatever the server or the driver does: a
+    driver's own timeout starts again with every byte, and it keeps an answer
+    whole before anyone can look at it."""
 
-    def __init__(self, sock: socket.socket, seconds: float):
-        self.expired = False
-        self._socket = sock
-        self._timer = threading.Timer(seconds, self._expire)
-        self._timer.daemon = True
-        self._timer.start()
-
-    def _expire(self) -> None:
-        self.expired = True
+    def __init__(self, address: str, port: int, seconds: float):
+        self.may_say = MAX_SETUP_BYTES
+        self.ended: Optional[str] = None  # why it was cut off: timeout or too_large
+        self._ends = time.monotonic() + seconds
+        self._server = socket.create_connection((address, port), Env.DATASETS_CONNECT_TIMEOUT_SECONDS)
         try:
-            self._socket.shutdown(socket.SHUT_RDWR)
+            self._door = socket.create_server(("127.0.0.1", 0), backlog=1)
         except OSError:
-            pass
+            self._server.close()
+            raise
+        self.port = self._door.getsockname()[1]
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        driver = None
+        try:
+            self._door.settimeout(Env.DATASETS_CONNECT_TIMEOUT_SECONDS)
+            driver, _ = self._door.accept()
+            self._pass_on(driver)
+        except OSError:
+            pass  # either side hung up, which the driver notices
+        finally:
+            for sock in (driver, self._server, self._door):
+                if sock is not None:
+                    sock.close()
+
+    def _pass_on(self, driver: socket.socket) -> None:
+        received = 0
+        while not self._stopped.is_set():
+            left = self._ends - time.monotonic()
+            if left <= 0:
+                self.ended = "timeout"
+                return
+            # short, so that stop() is noticed
+            ready, _, _ = select.select([driver, self._server], [], [], min(left, 0.5))
+            for sock in ready:
+                data = sock.recv(65536)
+                if not data:
+                    return
+                if sock is self._server:
+                    received += len(data)
+                    if received > self.may_say:
+                        self.ended = "too_large"
+                        return
+                other = driver if sock is self._server else self._server
+                other.settimeout(max(left, 0.1))
+                other.sendall(data)
 
     def stop(self) -> None:
-        self._timer.cancel()
-        self._timer.join()
-        self._socket.close()
-
-
-def _second_handle(fileno: int) -> socket.socket:
-    sock = socket.socket(fileno=fileno)
-    try:
-        return sock.dup()
-    finally:
-        sock.detach()  # the connection keeps its own
+        self._stopped.set()
+        self._thread.join(2)
 
 
 def _addresses(target: Target) -> list[str]:
@@ -119,42 +157,40 @@ def _addresses(target: Target) -> list[str]:
         raise Failure("unreachable" if exc.code == "unresolvable" else "unsafe") from None
 
 
-def _postgres(target: Target, address: str) -> tuple[Any, socket.socket]:
+def _postgres(target: Target, port: int) -> Any:
     tls: dict[str, Any] = {"sslmode": "require"}
     if target.verify_tls:
         tls = {"sslmode": "verify-full", "sslrootcert": certifi.where()}
     elif ConnectorsEnv.CONNECTORS_ALLOW_PRIVATE_URLS:
         tls = {"sslmode": "prefer"}  # a stand-in on this machine has no TLS
     conn = psycopg2.connect(
-        host=target.host, hostaddr=address, port=target.port, dbname=target.database, user=target.username,
+        # the host is whose certificate is asked for
+        host=target.host, hostaddr="127.0.0.1", port=port, dbname=target.database, user=target.username,
         password=target.password, connect_timeout=Env.DATASETS_CONNECT_TIMEOUT_SECONDS, gssencmode="disable",
         application_name="cx", **tls,
     )
     conn.set_session(readonly=True)
-    return conn, _second_handle(conn.fileno())
+    return conn
 
 
-def _mysql(target: Target, address: str, seconds: float) -> tuple[Any, socket.socket]:
+def _mysql(target: Target, port: int) -> Any:
     context = ssl.create_default_context(cafile=certifi.where())
     if not target.verify_tls:
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
     conn = pymysql.connect(
-        host=target.host, port=target.port, user=target.username, password=target.password, database=target.database,
+        host=target.host, user=target.username, password=target.password, database=target.database,
         charset="utf8mb4", ssl=context, local_infile=False, defer_connect=True,
-        read_timeout=seconds, write_timeout=seconds,
     )
     # else a server that says it has no TLS would get the password without it
     conn._ssl_required = target.verify_tls or not ConnectorsEnv.CONNECTORS_ALLOW_PRIVATE_URLS
-    sock = socket.create_connection((address, target.port), Env.DATASETS_CONNECT_TIMEOUT_SECONDS)
-    handle = sock.dup()
+    sock = socket.create_connection(("127.0.0.1", port), Env.DATASETS_CONNECT_TIMEOUT_SECONDS)
     try:
         conn.connect(sock)
     except BaseException:
-        handle.close()
         sock.close()
         raise
-    return conn, handle
+    return conn
 
 
 def _code(exc: BaseException) -> Any:
@@ -163,19 +199,19 @@ def _code(exc: BaseException) -> Any:
 
 
 @contextmanager
-def connect(target: Target, *, seconds: float) -> Iterator[Connection]:
-    """A read-only connection whose whole use may take `seconds`. Raises Failure."""
+def connect(target: Target, *, seconds: float) -> Iterator[tuple[Connection, _Relay]]:
+    """A read-only connection whose whole use may take `seconds`, and the relay it goes through. Raises Failure."""
     address = _addresses(target)[0]
     try:
-        opened = (
-            _postgres(target, address) if target.kind == "postgres"
-            else _mysql(target, address, Env.DATASETS_CONNECT_TIMEOUT_SECONDS + seconds)
-        )
-    except (psycopg2.Error, pymysql.MySQLError, OSError, UnicodeError, ValueError) as exc:
-        logger.info("dataset database: no connection ({})", type(exc).__name__)
+        relay = _Relay(address, target.port, seconds)
+    except OSError:
         raise Failure("unreachable") from None
-    raw, handle = opened
-    deadline = _Deadline(handle, seconds)
+    try:
+        raw = (_postgres if target.kind == "postgres" else _mysql)(target, relay.port)
+    except Exception as exc:  # a server can say anything, and a driver choke on it in many ways
+        relay.stop()
+        logger.info("dataset database: no connection ({})", type(exc).__name__)
+        raise Failure(relay.ended or "unreachable") from None
     engine = create_engine(
         "postgresql+psycopg2://" if target.kind == "postgres" else "mysql+pymysql://",
         creator=lambda: raw, poolclass=NullPool, hide_parameters=True,
@@ -183,22 +219,25 @@ def connect(target: Target, *, seconds: float) -> Iterator[Connection]:
     try:
         with engine.connect() as db:
             _limit(db, target.kind, seconds)
-            yield db
+            yield db, relay
     except Failure:
         raise
-    except (SQLAlchemyError, psycopg2.Error, pymysql.MySQLError, OSError, UnicodeError) as exc:
+    except (SQLAlchemyError, psycopg2.Error, pymysql.MySQLError, OSError, ValueError, OverflowError) as exc:
+        # ValueError: also a date that Python has no word for, as 44 BC
         code = _code(exc)
         logger.info("dataset database: {} ({})", type(exc).__name__, code if isinstance(code, int) else str(code)[:5])
-        if deadline.expired or code in _TIMEOUT:
+        if relay.ended is not None:
+            raise Failure(relay.ended) from None
+        if code in _TIMEOUT:
             raise Failure("timeout") from None
         if code in _CHANGED:
             raise Failure("changed") from None
         raise Failure("denied" if code in _DENIED else "failed") from None
     finally:
-        deadline.stop()
+        relay.stop()
         try:
             raw.close()
-        except Exception:  # already closed, by the engine or the deadline
+        except Exception:  # already closed, by the engine or the relay
             pass
         engine.dispose()
 
@@ -237,9 +276,10 @@ _PG_WRITES = text("""
     SELECT (SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = current_user)
         OR EXISTS (
             SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            WHERE c.relkind IN ('r', 'p', 'v', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg\\_%'
-              AND has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+              AND (has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+                   OR has_any_column_privilege(c.oid, 'INSERT, UPDATE'))
         )
 """)
 
@@ -257,7 +297,7 @@ def columns_of(target: Target, *, seconds: float) -> list[dict[str, str]]:
     """The table's columns a chart can use, once the user is one who only
     reads. Those of other types (JSON, binary...) are left out."""
     schema, table = target.place
-    with connect(target, seconds=seconds) as db:
+    with connect(target, seconds=seconds) as (db, _):
         _ensure_reads_only(db, target.kind)
         found = db.execute(text(
             "SELECT column_name AS name, data_type AS type FROM information_schema.columns "
@@ -274,7 +314,11 @@ def columns_of(target: Target, *, seconds: float) -> list[dict[str, str]]:
 
 
 def run(target: Target, statement: Any, *, seconds: float) -> list[dict[str, Any]]:
-    with connect(target, seconds=seconds) as db:
+    with connect(target, seconds=seconds) as (db, relay):
+        relay.may_say = MAX_ANSWER_BYTES
+        if target.kind == "mysql":
+            # row by row: else the driver makes objects of all it is sent first
+            db = db.execution_options(stream_results=True)
         return [dict(row) for row in db.execute(statement).mappings().fetchmany(10_001)]
 
 

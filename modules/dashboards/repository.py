@@ -119,11 +119,11 @@ def _forms_of(organisation_id: int, employee_id: int) -> Select:
 
 def list_dashboards(
     db: Session, organisation_id: int, *, employee_id: int, everything: bool, keys: Iterable[str] = (),
-    q: Optional[str] = None, limit: int = 50, offset: int = 0,
+    is_admin: bool = False, q: Optional[str] = None, limit: int = 50, offset: int = 0,
 ) -> tuple[list[Dashboard], int]:
     """By name: those the employee made, or with a widget on a source they can
-    see. `everything`: that is every form, else those they made; `keys`: the
-    other sources."""
+    see; an admin, all. `everything`: that is every form, else those they made;
+    `keys`: the other sources."""
     forms = (
         or_(func.cardinality(Dashboard.form_ids) > 0, func.cardinality(Dashboard.source_keys) == 0) if everything
         else _forms_of(organisation_id, employee_id).where(Form.id == any_(Dashboard.form_ids)).exists()
@@ -131,7 +131,9 @@ def list_dashboards(
     seen = [Dashboard.created_by == employee_id, forms]
     if wanted := sorted(keys):
         seen.append(Dashboard.source_keys.overlap(wanted))
-    where = [Dashboard.organisation_id == organisation_id, or_(*seen)]
+    where = [Dashboard.organisation_id == organisation_id]
+    if not is_admin:
+        where.append(or_(*seen))
     if q:
         where.append(Dashboard.name.icontains(q, autoescape=True))
     total = db.scalar(select(func.count()).select_from(Dashboard).where(*where)) or 0

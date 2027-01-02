@@ -21,5 +21,7 @@
   "outside_changed": "The table, or one of its columns, isn't there any more. Refresh the dataset",
   "outside_denied": "The database user may not read this table",
   "outside_writable": "This database user can change data. Use one that can only read",
-  "outside_failed": "The database couldn't answer"
+  "outside_failed": "The database couldn't answer",
+  "outside_busy": "Too many questions are being asked of outside servers right now. Try again in a moment",
+  "too_much": "The file holds too much: fewer rows, columns or texts"
 }

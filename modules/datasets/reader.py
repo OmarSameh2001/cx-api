@@ -22,6 +22,9 @@ MAX_COLUMNS = 100
 MAX_TEXT = 500
 MAX_NUMBER = 1e15
 MAX_DEPTH = 5
+# cells with a value, and their text in all: each takes far more memory than in the file
+MAX_CELLS = 500_000
+MAX_CHARACTERS = 10_000_000
 MAX_NAME = 120
 
 _PLAIN = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -121,6 +124,8 @@ def build(names: Sequence[str], rows: Sequence[dict[str, Any]]) -> Parsed:
         raise AppError(422, "datasets.empty")
     if len(names) > MAX_COLUMNS:
         raise AppError(422, "datasets.too_many_columns", max=MAX_COLUMNS)
+    if sum(map(len, rows)) > MAX_CELLS:
+        raise AppError(422, "datasets.too_much")
     columns: list[dict[str, str]] = []
     out: list[dict[str, Any]] = [{} for _ in rows]
     for name in names:
@@ -149,11 +154,12 @@ def _header(cells: Iterable[Any]) -> list[Optional[str]]:
 def _workbook(data: bytes) -> Parsed:
     from openpyxl import load_workbook
 
+    imports.ensure_unpacks_small(data)
     try:
         book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         try:
             sheet = book["data"] if "data" in book.sheetnames else book.worksheets[0]
-            names = [n for n in _header(next(sheet.iter_rows(values_only=True), ())) if n is not None]
+            names = [n for n in _header(next(sheet.iter_rows(values_only=True, max_col=imports.MAX_COLUMNS_READ), ())) if n is not None]
         finally:
             book.close()
     except AppError:
@@ -164,6 +170,7 @@ def _workbook(data: bytes) -> Parsed:
         raise AppError(422, "datasets.too_many_columns", max=MAX_COLUMNS)
     rows, _ = imports.read_columns(
         [imports.Column(n) for n in names], data, header_key=lambda v: _header([v])[0], max_rows=Env.DATASETS_MAX_ROWS,
+        max_cells=MAX_CELLS, max_characters=MAX_CHARACTERS,
     )
     return build(names, [row.values for row in rows])
 

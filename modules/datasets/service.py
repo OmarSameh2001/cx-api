@@ -11,7 +11,7 @@ pool is small, and one slow server would stop every organisation.
 """
 
 from contextlib import contextmanager
-from threading import BoundedSemaphore, Lock
+from threading import Lock
 from typing import Any, Callable, Iterator, Optional
 from urllib.parse import urlsplit
 
@@ -35,7 +35,8 @@ PURPOSE = "dataset"
 MAX_JSON_BYTES = 5 * 1024 * 1024
 DATABASES = ("postgres", "mysql")
 AT_ONCE = 4
-_turns: dict[int, BoundedSemaphore] = {}
+IN_ALL = 16
+_turns: dict[int, int] = {}
 _turns_lock = Lock()
 _CONTENT_TYPES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "csv": "text/csv",
@@ -101,9 +102,29 @@ def _outside(code: str) -> AppError:
     return AppError(at_fault, f"datasets.outside_{code}")
 
 
-def _fetch(connection: UrlConnection) -> reader.Parsed:
+@contextmanager
+def _turn(organisation_id: int) -> Iterator[None]:
+    """For all that waits for somebody else's server. It holds one of the
+    threads that every request shares, so an organisation has AT_ONCE of them
+    and all together IN_ALL. Refused at once when they are taken: to wait for
+    one would hold a thread just the same."""
+    with _turns_lock:
+        if _turns.get(organisation_id, 0) >= AT_ONCE or sum(_turns.values()) >= IN_ALL:
+            raise AppError(status.HTTP_503_SERVICE_UNAVAILABLE, "datasets.outside_busy")
+        _turns[organisation_id] = _turns.get(organisation_id, 0) + 1
     try:
-        document = safe_http.get_json(connection.url, max_bytes=MAX_JSON_BYTES)
+        yield
+    finally:
+        with _turns_lock:
+            _turns[organisation_id] -= 1
+            if not _turns[organisation_id]:
+                del _turns[organisation_id]
+
+
+def _fetch(connection: UrlConnection, organisation_id: int) -> reader.Parsed:
+    try:
+        with _turn(organisation_id):
+            document = safe_http.get_json(connection.url, max_bytes=MAX_JSON_BYTES)
     except safe_http.UnsafeUrl as exc:
         raise _outside("unreachable" if exc.code == "unresolvable" else "unsafe") from None
     except safe_http.HttpFailure as exc:
@@ -112,9 +133,11 @@ def _fetch(connection: UrlConnection) -> reader.Parsed:
     return reader.read_json(document, connection.records_path)
 
 
-def _inspect(target: external.Target) -> reader.Parsed:
+def _inspect(target: external.Target, organisation_id: int) -> reader.Parsed:
     try:
-        return reader.Parsed(external.columns_of(target, seconds=DashboardsEnv.DASHBOARD_QUERY_TIMEOUT_MS / 1000), [])
+        with _turn(organisation_id):
+            seconds = DashboardsEnv.DASHBOARD_QUERY_TIMEOUT_MS / 1000
+            return reader.Parsed(external.columns_of(target, seconds=seconds), [])
     except external.Failure as exc:
         raise _outside(exc.code) from None
 
@@ -146,26 +169,35 @@ def target_of(row: Dataset) -> external.Target:
     return external.target_of(row.kind, row.config, _unseal(row))
 
 
-@contextmanager
-def _turn(organisation_id: int) -> Iterator[None]:
-    """One organisation's slow server holds no more than AT_ONCE of the
-    threads that every organisation's requests share."""
-    with _turns_lock:
-        turns = _turns.setdefault(organisation_id, BoundedSemaphore(AT_ONCE))
-    if not turns.acquire(timeout=DashboardsEnv.DASHBOARD_QUERY_TIMEOUT_MS / 1000):
-        raise _outside("timeout")
-    try:
-        yield
-    finally:
-        turns.release()
-
-
 def run(target: external.Target, statement: Any, organisation_id: int) -> list[dict[str, Any]]:
     try:
         with _turn(organisation_id):
             return external.run(target, statement, seconds=DashboardsEnv.DASHBOARD_QUERY_TIMEOUT_MS / 1000)
     except external.Failure as exc:
         raise _outside(exc.code) from None
+
+
+def note_changed(db: Session, dataset_id: int, employee: EmployeePrincipal) -> None:
+    """A chart found a column, or the table, gone, or one that was gone back:
+    marks the dataset by what is there now (T4.6.7). Its columns stay as they
+    are, so the database goes on being asked: a table that a nightly job makes
+    anew comes back by itself. Commits. Quiet when it can't."""
+    row = get_readable(db, dataset_id, employee)
+    target, was, organisation_id = target_of(row), row.secret_encrypted, row.organisation_id
+    db.rollback()
+    try:
+        with _turn(organisation_id):
+            columns = external.columns_of(target, seconds=DashboardsEnv.DASHBOARD_QUERY_TIMEOUT_MS / 1000)
+    except external.Failure as exc:
+        if exc.code != "changed":
+            return
+        columns = []  # the whole table went
+    except AppError:
+        return
+    row = _locked(db, dataset_id, employee)
+    if row.secret_encrypted == was:
+        row.drift = _drifted(row, columns)
+    db.commit()
 
 
 def _url_config(connection: UrlConnection) -> dict[str, Any]:
@@ -285,7 +317,7 @@ def create_from_file(
 def create_from_url(db: Session, payload: UrlCreate, employee: EmployeePrincipal) -> DatasetRead:
     row = _create(
         db, employee, name=payload.name, kind="url", role_ids=payload.role_ids, config=_url_config(payload.connection),
-        secret=payload.connection.url, read=lambda: _fetch(payload.connection),
+        secret=payload.connection.url, read=lambda: _fetch(payload.connection, employee.organisation_id),
     )
     return _saved(db, row, employee)
 
@@ -294,7 +326,7 @@ def create_from_database(db: Session, payload: DatabaseCreate, employee: Employe
     row = _create(
         db, employee, name=payload.name, kind=payload.kind, role_ids=payload.role_ids,
         config=_database_config(payload.connection), secret=payload.connection.password.get_secret_value(),
-        read=lambda: _inspect(_target(payload.kind, payload.connection)),
+        read=lambda: _inspect(_target(payload.kind, payload.connection), employee.organisation_id),
     )
     return _saved(db, row, employee)
 
@@ -359,16 +391,16 @@ def refresh(db: Session, dataset_id: int, employee: EmployeePrincipal) -> Datase
     kind, was, secret, config = row.kind, row.secret_encrypted, _unseal(row), dict(row.config)
     db.rollback()
     if kind == "url":
-        found = _fetch(UrlConnection(url=secret, records_path=config.get("records_path", "")))
+        found = _fetch(UrlConnection(url=secret, records_path=config.get("records_path", "")), employee.organisation_id)
     else:
-        found = _inspect(external.target_of(kind, config, secret))
+        found = _inspect(external.target_of(kind, config, secret), employee.organisation_id)
     return _saved(db, _renew(db, dataset_id, employee, found, kinds=(kind,), was=was), employee)
 
 
 def change_url(db: Session, dataset_id: int, connection: UrlConnection, employee: EmployeePrincipal) -> DatasetRead:
     get_readable(db, dataset_id, employee)
     db.rollback()
-    found = _fetch(connection)
+    found = _fetch(connection, employee.organisation_id)
     row = _renew(
         db, dataset_id, employee, found, kinds=("url",), config=_url_config(connection), secret=connection.url,
     )
@@ -384,7 +416,7 @@ def change_database(
     if kind not in DATABASES:
         raise AppError(422, "datasets.wrong_kind")
     db.rollback()
-    found = _inspect(_target(kind, connection))
+    found = _inspect(_target(kind, connection), employee.organisation_id)
     row = _renew(
         db, dataset_id, employee, found, kinds=(kind,), config=_database_config(connection),
         secret=connection.password.get_secret_value(),

@@ -59,5 +59,7 @@
   "help_customers_phone": "Phone number",
   "help_customers_external_id": "Their ID in your CRM, if any",
   "role_stronger": "Role \"{value}\" has permissions you don't hold, so only the organisation admin can give it",
-  "stronger_account": "This employee's role has permissions you don't hold, so only the organisation admin can change them"
+  "stronger_account": "This employee's role has permissions you don't hold, so only the organisation admin can change them",
+  "too_much": "The file holds too much: fewer rows, columns or texts",
+  "unpacks_too_large": "The workbook unpacks to more than {max_mb} MB"
 }

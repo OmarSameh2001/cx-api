@@ -21,6 +21,7 @@ dialog, or one nobody knows (they sign in with Google or Microsoft). The
 sheet never holds passwords.
 """
 import io
+import zipfile
 import secrets
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -45,6 +46,10 @@ from . import repository
 from .dto import MAX_FILE_BYTES, MAX_ROWS, ImportKind, ImportResult
 
 MIN_PASSWORD_LENGTH = 6
+MAX_UNPACKED_BYTES = 40 * 1024 * 1024
+# more than any file may have
+MAX_COLUMNS_READ = 200
+MAX_LINES_READ = 100_000
 
 
 @dataclass(frozen=True)
@@ -170,9 +175,21 @@ def read_rows(kind: str, data: bytes) -> tuple[list[Row], list[Problem]]:
     return read_columns(COLUMNS[kind], data)
 
 
+def ensure_unpacks_small(data: bytes) -> None:
+    """A workbook is a zip: a small one can hold far more than memory does.
+    Reading a part stops at the size it says here."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as parts:
+            size = sum(part.file_size for part in parts.infolist())
+    except (zipfile.BadZipFile, ValueError, OSError):
+        return  # not a workbook, as whoever opens it will say
+    if size > MAX_UNPACKED_BYTES:
+        raise AppError(413, "imports.unpacks_too_large", max_mb=MAX_UNPACKED_BYTES // (1024 * 1024))
+
+
 def read_columns(
     wanted: Sequence[Column], data: bytes, *, header_key: Callable[[Any], Optional[str]] = _header_key,
-    max_rows: Optional[int] = None,
+    max_rows: Optional[int] = None, max_cells: Optional[int] = None, max_characters: Optional[int] = None,
 ) -> tuple[list[Row], list[Problem]]:
     """The data rows with their cells checked one by one (required, length,
     email, yes/no), and the problems found. Raises when the file can't be read."""
@@ -180,13 +197,15 @@ def read_columns(
 
     if len(data) > MAX_FILE_BYTES:
         raise AppError(413, "imports.too_large", max_mb=MAX_FILE_BYTES // (1024 * 1024))
+    ensure_unpacks_small(data)
     try:
         workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except Exception:  # openpyxl raises many kinds for a file that isn't a workbook
         raise AppError(422, "imports.not_a_workbook") from None
     try:
         sheet = workbook["data"] if "data" in workbook.sheetnames else workbook.worksheets[0]
-        lines = sheet.iter_rows(values_only=True)
+        # else one cell far to the right makes a row of 16,384
+        lines = sheet.iter_rows(values_only=True, max_col=MAX_COLUMNS_READ)
         header = next(lines, None)
         columns = {c.key: c for c in wanted}
         problems: list[Problem] = []
@@ -201,7 +220,12 @@ def read_columns(
             return [], problems
 
         rows: list[Row] = []
+        seen = characters = 0
         for number, line in enumerate(lines, start=2):
+            if number > MAX_LINES_READ:  # empty ones cost time too
+                raise AppError(422, "imports.too_much")
+            if all(v is None for v in line):
+                continue
             cells = {k: _cell(v) for k, v in zip(keys, line) if k is not None}
             if not any(cells.values()):
                 continue
@@ -214,6 +238,9 @@ def read_columns(
                     if column.required:
                         problems.append(Problem(number, key, "required", {"column": key}))
                     continue
+                seen, characters = seen + 1, characters + len(value)
+                if (max_cells and seen > max_cells) or (max_characters and characters > max_characters):
+                    raise AppError(422, "imports.too_much")
                 if column.max_length and len(value) > column.max_length:
                     problems.append(Problem(number, key, "too_long", {"column": key, "max": column.max_length}))
                     continue

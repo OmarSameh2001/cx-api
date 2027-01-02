@@ -62,6 +62,8 @@ class Opened:
     scope: str
     # the outside database the rows are in; None: ours
     target: Optional[external.Target] = None
+    # the fields a chart found gone from there (datasets.note_changed)
+    lost: frozenset[str] = frozenset()
 
     @property
     def fields(self) -> dict[str, SourceField]:
@@ -266,7 +268,9 @@ def _dataset(
     row = datasets.get_readable(db, source.dataset_id, employee)
     if row.kind in datasets.DATABASES:
         target = datasets.target_of(row) if to_run else None
-        return Opened(source, row.name, _outside(row, timezone), None, "organisation", target)
+        return Opened(source, row.name, _outside(row, timezone), None, "organisation", target, frozenset(
+            COLUMNS + d["key"] for d in row.drift if d["problem"] == "missing"
+        ) & {COLUMNS + c["key"] for c in row.columns})
     rows = _json_rows(DatasetRow, (
         DatasetRow.organisation_id == employee.organisation_id, DatasetRow.dataset_id == row.id,
     ), [(c["key"], c["name"], c["type"]) for c in row.columns], timezone)

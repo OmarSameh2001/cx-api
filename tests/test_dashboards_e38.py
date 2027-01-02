@@ -94,7 +94,7 @@ def world(monkeypatch):
         return [r for r in rows if r.organisation_id == organisation_id and (
             everything or r.created_by == employee_id or made_by(None, forms_of(r), organisation_id, employee_id))]
 
-    def list_dashboards(db, organisation_id, *, employee_id, everything, q, limit, offset, keys=()):
+    def list_dashboards(db, organisation_id, *, employee_id, everything, q, limit, offset, keys=(), is_admin=False):
         w.listed.append((organisation_id, employee_id, everything, q, limit, offset))
         rows = mine(w.dashboards.values(), organisation_id, employee_id, everything, lambda r: r.form_ids)
         return rows, len(rows)
