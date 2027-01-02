@@ -111,6 +111,11 @@ TEMPLATES: dict[str, dict[str, Text]] = {
             "مرحبًا {name}،\n\nشكرًا لإجابتك على {form}. هذه نسخة من إجاباتك:\n\n{answers}",
         ),
     },
+    # a dashboard sent on a schedule (T4.9.4): a link, never its numbers
+    "dashboard.snapshot": {
+        "en": Text("Dashboard: {dashboard}", "A new snapshot of {dashboard} is ready. It shows what you may see of it, and opens only for you."),
+        "ar": Text("لوحة المعلومات: {dashboard}", "لقطة جديدة من {dashboard} جاهزة. تعرض ما يحق لك رؤيته منها، ولا تُفتح إلا لك."),
+    },
     "task.assigned": {
         "en": Text("New task: {task}", "{task} was assigned to you. It is due {due}."),
         "ar": Text("مهمة جديدة: {task}", "تم إسناد المهمة {task} إليك. موعد التسليم {due}."),

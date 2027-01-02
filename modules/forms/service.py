@@ -1023,6 +1023,7 @@ _COPIED_FORM_ATTRS = (
     "settings",
     "sections",
     "scoring",
+    "chart_choices",
 )
 _COPIED_FIELD_ATTRS = (
     "question",

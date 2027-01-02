@@ -24,10 +24,11 @@ def _load() -> None:
     global _loaded
     if _loaded:
         return
-    _loaded = True
     for module in pkgutil.iter_modules(__path__):
         if module.name != "base":
             importlib.import_module(f"{__name__}.{module.name}")
+    # only now: another request meanwhile loads them too, and doesn't find the list empty
+    _loaded = True
 
 
 def get(key: str) -> Optional[Provider]:

@@ -10,9 +10,11 @@ from sqlalchemy.orm import Session
 from common.errors import AppError
 from config import AuthEnv
 from modules.audit import service as audit
+from modules.subscriptions import policy as subscription_policy
 from modules.units.repository import get_descendant_unit_ids
 
 from . import repository
+from .dto import EmployeePrincipal
 
 
 class AuthError(AppError):
@@ -337,3 +339,23 @@ def logout_all(db: Session, *, principal_type: str, principal_id: int) -> int:
         if employee is not None:
             audit.record(db, "auth.logout_all", entity=employee, actor_id=employee.id)
     return repository.clear_refresh_jtis(db, principal_type, principal_id)
+
+
+def organisation_ended(db: Session, organisation_id: int) -> bool:
+    """Its subscription is over: nothing is done in its name."""
+    from modules.organisations.model import Organisation
+
+    organisation = db.get(Organisation, organisation_id)
+    return organisation is None or subscription_policy.is_expired(organisation.subscription_end)
+
+
+def principal_of(db: Session, employee_id: int, organisation_id: int) -> Optional[EmployeePrincipal]:
+    """Somebody as they are now, for a job that works as them: their role,
+    permissions and units are read from the database, as at a sign-in. None
+    when they couldn't sign in. It opens no session and makes no token."""
+    employee = repository.get_employee_by_id(db, employee_id)
+    if employee is None or employee.organisation_id != organisation_id or not employee.is_active:
+        return None
+    if organisation_ended(db, organisation_id):
+        return None
+    return EmployeePrincipal(**_build_employee_claims(db, employee), jti="job")

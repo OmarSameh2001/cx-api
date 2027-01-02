@@ -83,6 +83,7 @@ def more(world, monkeypatch):
     monkeypatch.setattr(repository, "shared_with", shared_with)
     monkeypatch.setattr(repository, "list_shares", lambda db, id_, org: [s for s in world.shares if s.dashboard_id == id_])
     monkeypatch.setattr(repository, "replace_shares", replace)
+    monkeypatch.setattr(repository, "end_links", lambda db, dashboard_id, org: 0)
     monkeypatch.setattr(repository, "dashboards_on_form", lambda db, org, form_id: [
         d for d in world.dashboards.values() if d.organisation_id == org and form_id in d.form_ids])
     monkeypatch.setattr(repository, "list_measures", lambda db, org, **w: of(org, **w))

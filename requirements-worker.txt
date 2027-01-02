@@ -1,0 +1,5 @@
+# What the worker needs beside requirements.txt, for PNG and PDF files of dashboards
+# (DASHBOARD_FILES=true). Not for Vercel: it has no browser.
+#   pip install -r requirements.txt -r requirements-worker.txt
+#   playwright install chromium
+playwright==1.65.0

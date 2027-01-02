@@ -152,6 +152,13 @@ ACTIONS: dict[str, Action] = {
     "dashboard.updated": Action(S.INFO, "Dashboard changed"),
     "dashboard.shared": Action(S.NOTICE, "Who a dashboard is shared with changed"),
     "dashboard.deleted": Action(S.NOTICE, "Dashboard deleted"),
+    "dashboard.exported": Action(S.NOTICE, "Dashboard saved as a file"),
+    "dashboard.link_created": Action(S.NOTICE, "Link to a dashboard created"),
+    "dashboard.link_revoked": Action(S.NOTICE, "Link to a dashboard taken back"),
+    "dashboard.schedule_created": Action(S.NOTICE, "Dashboard scheduled to be sent"),
+    "dashboard.schedule_updated": Action(S.NOTICE, "Schedule of a dashboard changed"),
+    "dashboard.schedule_deleted": Action(S.INFO, "Schedule of a dashboard deleted"),
+    "dashboard.schedule_stopped": Action(S.NOTICE, "Schedule of a dashboard stopped: who set it may not share it any more"),
     "calculated_measure.created": Action(S.INFO, "Calculated measure created"),
     "calculated_measure.updated": Action(S.INFO, "Calculated measure changed"),
     "calculated_measure.deleted": Action(S.NOTICE, "Calculated measure deleted"),
@@ -196,6 +203,8 @@ ACTIONS: dict[str, Action] = {
     "form.version_restored": Action(S.INFO, "Old version restored as draft"),
     # older versions given the current answer key, and every response regraded (T2.4.7)
     "form.regraded": Action(S.WARNING, "Responses regraded"),
+    # which charts its results show (T4.8.2)
+    "form.charts_chosen": Action(S.INFO, "Charts of the results chosen"),
     "form.public_link_rotated": Action(S.NOTICE, "Public link replaced"),
     "form.public_link_revoked": Action(S.NOTICE, "Public link turned off"),
     "form.results_revealed": Action(S.NOTICE, "Results revealed to respondents"),

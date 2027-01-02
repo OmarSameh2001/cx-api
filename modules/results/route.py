@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, Request
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -10,6 +12,7 @@ from modules.auth.route import current_employee
 
 from . import controller
 from .dto import (
+    ChartChoices, ChartChoicesRead,
     ExportQuery, FilterOptions, OverviewQuery, OverviewResponse, ResultsQuery, ResultsResponse, SummaryQuery,
     SummaryResponse,
 )
@@ -67,6 +70,23 @@ def form_filter_options(
 ):
     """The units, branches and employees the form's responses are about (T2.7.4)."""
     return controller.filter_options(db, form_id, employee)
+
+
+@router.get("/forms/{form_id}/charts", response_model=ChartChoicesRead)
+def get_form_charts(
+    form_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """Which charts the form's results show for each question (T4.8.2)."""
+    return controller.get_charts(db, form_id, employee)
+
+
+@router.put("/forms/{form_id}/charts", response_model=ChartChoicesRead)
+def update_form_charts(
+    form_id: int, payload: ChartChoices, if_match: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """By whoever may manage the form and see its results."""
+    return controller.update_charts(db, form_id, payload, employee, if_match=if_match)
 
 
 # The responses as CSV or Excel (T2.7.5); logged in the audit log.

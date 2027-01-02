@@ -1,9 +1,12 @@
+from typing import Optional
+
 from sqlalchemy.orm import Session
 
 from modules.auth.dto import EmployeePrincipal
 
-from . import service
+from . import charts, service
 from .dto import (
+    ChartChoices, ChartChoicesRead,
     ExportQuery, FilterOptions, OverviewQuery, OverviewResponse, ResultsQuery, ResultsResponse, SummaryQuery,
     SummaryResponse,
 )
@@ -27,3 +30,13 @@ def filter_options(db: Session, form_id: int, employee: EmployeePrincipal) -> Fi
 
 def export(db: Session, payload: ExportQuery, employee: EmployeePrincipal, locale: str) -> tuple[bytes, str, str]:
     return service.export(db, employee=employee, payload=payload, locale=locale)
+
+
+def get_charts(db: Session, form_id: int, employee: EmployeePrincipal) -> ChartChoicesRead:
+    return charts.read(db, form_id, employee)
+
+
+def update_charts(
+    db: Session, form_id: int, payload: ChartChoices, employee: EmployeePrincipal, *, if_match: Optional[str]
+) -> ChartChoicesRead:
+    return charts.update(db, form_id, payload, employee, if_match=if_match)

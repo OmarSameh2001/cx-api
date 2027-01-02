@@ -45,6 +45,7 @@ from modules.forms.logic import OTHER
 from modules.forms.service import lookup_labeller, published
 from modules.results import repository as results_repository
 from modules.results import service as results
+from modules.results import charts as results_charts
 from modules.results.dto import ResultsFilters
 from modules.schemas.dto import CalculatedMeasure, Chart, Dashboard as DashboardDocument, Query
 from modules.units import repository as units_repository
@@ -268,6 +269,7 @@ def get_ready_made(db: Session, form_id: int, employee: EmployeePrincipal, *, lo
         form.id, fields, scored=is_scored(view.type, view.scoring), locale=locale,
         place=_place(db, form, fields, units), decided=_decided(db, form, fields, units),
         employees=bool(found.employees) or (subject is not None and subject.employee != "off"),
+        chosen=results_charts.chosen_for(form),
     )
     return ReadyMade(form_id=form.id, name=form.name, definition=definition.to_json())
 
@@ -375,13 +377,28 @@ def prepare(
 
 
 def run_query(db: Session, payload: QueryRun, employee: EmployeePrincipal, *, locale: str) -> QueryResult:
-    asked = prepare(db, payload.query, payload.filters, employee, locale=locale)
+    asked, rows, truncated = work_out(db, payload.query, payload.filters, employee, locale=locale)
+    return tell(db, payload.query, asked, rows, truncated, employee, locale=locale, with_places=payload.places)
+
+
+def work_out(
+    db: Session, query: Query, filters: Sequence[FilterValue], employee: EmployeePrincipal, *, locale: str
+) -> tuple[Prepared, list[dict[str, Any]], bool]:
+    """The query's rows, with ids and no names, and whether there were more."""
+    asked = prepare(db, query, filters, employee, locale=locale)
     statement = asked.statement()
     found = [] if asked.nothing else _ask(db, asked, statement, employee)
-    rows, truncated = put_together(asked.plan, found)
+    return asked, *put_together(asked.plan, found)
+
+
+def tell(
+    db: Session, query: Query, asked: Prepared, rows: list[dict[str, Any]], truncated: bool,
+    employee: EmployeePrincipal, *, locale: str, with_places: bool,
+) -> QueryResult:
+    """Those rows with the names of what is in them."""
     return _result(
-        db, payload.query, asked.fields, rows, organisation_id=employee.organisation_id, locale=locale,
-        with_places=payload.places, names=measure_names(db, payload.query, employee.organisation_id),
+        db, query, asked.fields, rows, organisation_id=employee.organisation_id, locale=locale,
+        with_places=with_places, names=measure_names(db, query, employee.organisation_id),
         truncated=truncated, scope=asked.scope, timezone=asked.timezone, applied_filters=asked.applied,
     )
 
@@ -593,7 +610,7 @@ def _source_of(widget: dict[str, Any]) -> dict[str, Any]:
     return widget["chart"]["query"]["source"]
 
 
-def _locked_widget(widget: dict[str, Any]) -> dict[str, Any]:
+def locked_widget(widget: dict[str, Any]) -> dict[str, Any]:
     return {**{k: widget[k] for k in ("id", "x", "y", "w", "h")}, "locked": True}
 
 
@@ -638,7 +655,7 @@ def _shown(
         filters = [{**f, "label": ""} for f in filters]
     return {
         **row.definition, "filters": filters,
-        "widgets": [w if _sees(visible, _source_of(w)) else _locked_widget(w) for w in widgets],
+        "widgets": [w if _sees(visible, _source_of(w)) else locked_widget(w) for w in widgets],
     }
 
 
@@ -672,8 +689,28 @@ def _read(db: Session, row: Dashboard, visible: _Visible, employee: EmployeePrin
     shown = _shown(db, row, visible, employee)
     return DashboardRead(
         id=row.id, name=row.name, description=row.description, definition=shown, etag=_etag(row, shown),
-        updated_at=row.updated_at, visibility=row.visibility, **allowed(row, visible, employee),
+        updated_at=row.updated_at, visibility=row.visibility, can_export=DashboardsEnv.DASHBOARD_FILES,
+        **allowed(row, visible, employee),
     )
+
+
+def read_only(db: Session, row: Dashboard, employee: EmployeePrincipal) -> DashboardRead:
+    """For whoever holds a link to it (links.py): what they may see of it, and
+    nothing to do with it. A file is asked for by who opens it without one."""
+    read = _read(db, row, _visible(db, employee, [row]), employee)
+    return read.model_copy(update=dict.fromkeys(("can_edit", "can_delete", "can_share", "can_export"), False))
+
+
+def may_share(db: Session, row: Dashboard, employee: EmployeePrincipal) -> bool:
+    visible = _visible(db, employee, [row])
+    return _opens(row, visible, employee) and allowed(row, visible, employee)["can_share"]
+
+
+def may_open(db: Session, row: Dashboard, employee: Optional[EmployeePrincipal]) -> bool:
+    """Without a link; None is somebody who couldn't sign in."""
+    if employee is None or not _holds(employee, "read"):
+        return False
+    return _opens(row, _visible(db, employee, [row]), employee)
 
 
 def list_dashboards(

@@ -39,6 +39,7 @@ from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.customers.model import Customer
 from modules.dashboards import cache as dashboard_answers
+from modules.dashboards import snapshots as dashboard_snapshots
 from modules.forms.dto import split_choices
 from modules.forms.service import as_answered
 from modules.organisations.model import Organisation
@@ -272,8 +273,11 @@ def apply_for_organisation(db: Session, organisation_id: int, *, now: Optional[d
         if not ids:
             break
         _process(db, organisation_id, ids, action, result)
+        dashboard_snapshots.forget(db, organisation_id, older_than=cutoff)
         db.commit()
         dashboard_answers.clear(organisation_id)  # none that counts them is kept
+        dashboard_snapshots.forget(db, organisation_id, older_than=cutoff)
+        db.commit()
     if any(result.model_dump().values()):
         audit.record(
             db, "retention.applied", entity_type="organisation", entity_id=organisation_id,
@@ -384,10 +388,13 @@ def erase_customer(
         _process(db, org.id, ids, action, result)
     else:
         _settle_customers(db, org.id, {customer.id}, action, result)
+    dashboard_snapshots.forget(db, org.id)
     audit.record(
         db, "customer.erased", entity_type="customer", entity_id=customer_id,
         data={"mode": action, **result.model_dump()},
     )
     db.commit()
     dashboard_answers.clear(org.id)
+    dashboard_snapshots.forget(db, org.id)
+    db.commit()
     return CustomerEraseResult(mode=action, **result.model_dump())

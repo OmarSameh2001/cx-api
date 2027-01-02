@@ -36,7 +36,7 @@ def _readable(employee: EmployeePrincipal) -> list[ShareKind]:
     return [kind for kind, permission in KINDS.items() if employee.is_admin or permission in employee.permissions]
 
 
-def _names(db: Session, kind: ShareKind, ids: Iterable[int], employee: EmployeePrincipal) -> dict[int, str]:
+def names(db: Session, kind: ShareKind, ids: Iterable[int], employee: EmployeePrincipal) -> dict[int, str]:
     """Of those the caller may read, as the lists of each are limited."""
     if kind not in _readable(employee):
         return {}
@@ -60,11 +60,11 @@ def _state(visibility: str, shares: dict[tuple[ShareKind, int], bool]) -> dict[s
 def _read(
     db: Session, row: Dashboard, shares: dict[tuple[ShareKind, int], bool], employee: EmployeePrincipal
 ) -> SharingRead:
-    names = {kind: _names(db, kind, [i for k, i in shares if k == kind], employee) for kind in KINDS}
+    found = {kind: names(db, kind, [i for k, i in shares if k == kind], employee) for kind in KINDS}
     return SharingRead(
         visibility=row.visibility, kinds=_readable(employee), etag=fingerprint(_state(row.visibility, shares)),
         shares=[
-            ShareRead(kind=kind, id=id_, name=names[kind].get(id_), can_edit=edit)
+            ShareRead(kind=kind, id=id_, name=found[kind].get(id_), can_edit=edit)
             for (kind, id_), edit in shares.items()
         ],
     )
@@ -78,6 +78,11 @@ def _own(
         raise AppError(403, "dashboards.share_denied")
     shares = {_target(s): s.can_edit for s in repository.list_shares(db, row.id, employee.organisation_id)}
     return row, shares
+
+
+def own(db: Session, dashboard_id: int, employee: EmployeePrincipal, *, lock: bool = False) -> Dashboard:
+    """The dashboard, for who may share it: also its links and schedules."""
+    return _own(db, dashboard_id, employee, lock=lock)[0]
 
 
 def get(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> SharingRead:
@@ -97,10 +102,13 @@ def update(
     for kind in KINDS:
         # one that is there already may be somebody the caller can't read
         added = [i for k, i in after if k == kind and (k, i) not in before]
-        if added and set(added) - _names(db, kind, added, employee).keys():
+        if added and set(added) - names(db, kind, added, employee).keys():
             # the same for one that isn't there, and one of another organisation
             raise AppError(422, "dashboards.share_unknown")
     if _state(payload.visibility, after) != _state(row.visibility, before):
+        # made private again: closed to everybody but those named, so to who holds a link too
+        closes = payload.visibility == "private" and (row.visibility != "private" or (bool(before) and not after))
+        ended = repository.end_links(db, row.id, employee.organisation_id) if closes else 0
         row.visibility = payload.visibility
         repository.replace_shares(db, row.id, employee.organisation_id, [
             DashboardShare(
@@ -110,6 +118,7 @@ def update(
         ])
         audit.record(db, "dashboard.shared", entity=row, data={
             "title": row.name, "visibility": row.visibility, "shares": len(after), "editors": sum(after.values()),
+            "links_ended": ended,
             **{f"{kind}_ids": sorted(i for k, i in after if k == kind)[:LOGGED] for kind in KINDS},
         })
     read = _read(db, row, after, employee)

@@ -17,12 +17,14 @@ from loguru import logger
 
 import models  # noqa: F401  -- register all SQLAlchemy mappers
 from config import (
-    AuditEnv, ConnectorsEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv, RetentionEnv, WorkflowsEnv,
+    AuditEnv, ConnectorsEnv, DashboardsEnv, EventsEnv, FilesEnv, GradingEnv, NotificationsEnv, RedisEnv, RetentionEnv, WorkflowsEnv,
 )
 from db import system_session
 from modules.audit import chain as audit_chain
 from modules.audit import service as audit_service
 from modules.connectors import service as connectors_service
+from modules.dashboards import files as dashboard_files
+from modules.dashboards import snapshots as dashboard_snapshots
 from modules.events import service as events_service
 from modules.files import service as files_service
 from modules.jobs import service as jobs_service
@@ -155,6 +157,33 @@ def deliver_connectors() -> dict:
     return counts
 
 
+def render_dashboard(organisation_id: int, file_id: int) -> str:
+    """Draws a PNG or PDF somebody asked for (T4.9.2). Dispatch-only."""
+    return dashboard_files.render(organisation_id, file_id)
+
+
+def take_dashboard_snapshots() -> dict:
+    """Takes the snapshots that are due, each as the person it is for (T4.9.4)."""
+    with system_session() as db:
+        schedules = dashboard_snapshots.due_schedules(db)
+    started = dashboard_snapshots.start_all(schedules)
+    with system_session() as db:
+        snapshots = dashboard_snapshots.due_snapshots(db)
+    counts = {"started": started, **dashboard_snapshots.take_all(snapshots)}
+    if any(counts.values()):
+        logger.info("dashboard snapshots: {}", counts)
+    return counts
+
+
+def purge_dashboards() -> dict:
+    """Files, links and snapshots of dashboards whose time is up."""
+    with system_session() as db:
+        counts = dashboard_snapshots.purge(db)
+    if any(counts.values()):
+        logger.info("dashboards purge: {}", counts)
+    return counts
+
+
 def apply_retention() -> dict:
     """Deletes or anonymises responses older than their organisation's
     retention period (T2.10.24). Audit entries are never touched."""
@@ -213,6 +242,10 @@ JOBS: dict[str, Job] = {
         Job("files.cleanup", cleanup_files, FilesEnv.FILES_CLEANUP_SECONDS),
         Job("audit.purge", purge_audit_log, AuditEnv.AUDIT_PURGE_SECONDS),
         Job("audit.verify_chain", verify_audit_chain, AuditEnv.AUDIT_VERIFY_SECONDS),
+        # before the deliveries, so their messages go out in the same tick
+        Job("dashboards.snapshots", take_dashboard_snapshots, DashboardsEnv.DASHBOARD_SNAPSHOTS_SECONDS),
+        Job("dashboards.purge", purge_dashboards, DashboardsEnv.DASHBOARD_PURGE_SECONDS),
+        Job("dashboards.render", render_dashboard),
         Job("notifications.deliver", deliver_notifications, NotificationsEnv.NOTIFICATIONS_DELIVER_SECONDS),
         Job("notifications.purge", purge_notifications, NotificationsEnv.NOTIFICATIONS_PURGE_SECONDS),
         Job("connectors.deliver", deliver_connectors, ConnectorsEnv.CONNECTORS_DELIVER_SECONDS),

@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from common.dto import CleanModel
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 GroupBy = Literal[
     "question_key", "question_type", "section_id", "form_id", "form_version_id",
@@ -262,3 +262,52 @@ class ExportQuery(CleanModel):
     form_id: int
     filters: ResultsFilters = Field(default_factory=ResultsFilters)
     format: Literal["csv", "xlsx"] = "xlsx"
+
+
+# --- charts of a form's results (T4.8.1, T4.8.2) -------------------------------------
+
+ChartKind = Literal["average", "bar", "pie", "table", "nps", "answers"]
+
+
+MOST_QUESTIONS = 1000
+
+
+class ChartChoices(CleanModel):
+    """What is kept on the form, and what is sent to change it: all of it."""
+    model_config = ConfigDict(extra="forbid")
+    # by question key; an empty list shows none, a question that isn't there its usual charts
+    questions: dict[Annotated[str, StringConstraints(max_length=32)], Annotated[list[ChartKind], Field(max_length=6)]] = (
+        Field(default_factory=dict, max_length=MOST_QUESTIONS)
+    )
+    hidden_sections: list[int] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def _once(self):
+        self.questions = {key: list(dict.fromkeys(kinds)) for key, kinds in self.questions.items()}
+        self.hidden_sections = sorted(set(self.hidden_sections))
+        return self
+
+
+class QuestionCharts(CleanModel):
+    key: str
+    section_id: Optional[int]
+    # what its answers can be shown as, and what they are unless somebody chose
+    kinds: list[ChartKind]
+    usual: list[ChartKind]
+    # what is shown, in this order
+    charts: list[ChartKind]
+
+
+class ChartSection(CleanModel):
+    id: int
+    title: str
+    hidden: bool
+
+
+class ChartChoicesRead(CleanModel):
+    form_id: int
+    questions: list[QuestionCharts]
+    sections: list[ChartSection]
+    can_edit: bool
+    # send it back as If-Match to change them
+    etag: str

@@ -76,6 +76,8 @@ class DashboardRead(BaseModel):
     can_edit: bool
     can_delete: bool
     can_share: bool
+    # as a PNG or PDF: only where a worker draws them
+    can_export: bool
     visibility: Visibility
     updated_at: dt.datetime
 
@@ -338,3 +340,94 @@ class SavedQueryRead(BaseModel):
 
 class SavedQueryList(BaseModel):
     items: list[SavedQueryRead]
+
+
+# --- links, files, schedules and snapshots (E4.9) -------------------------------------
+
+
+class LinkCreate(_Body):
+    days: int = Field(default=7, ge=1, le=90)
+
+
+class LinkRead(BaseModel):
+    id: int
+    # the end of the address: /visualisation/shared/<token>
+    token: str
+    expires_at: dt.datetime
+    created_at: dt.datetime
+    created_by_me: bool
+    # false: who made it may not share the dashboard any more, so it opens nothing
+    works: bool
+
+
+class LinkList(BaseModel):
+    items: list[LinkRead]
+
+
+class FileCreate(_Body):
+    format: Literal["png", "pdf"]
+    # the filters, as the page's address holds them
+    query: str = Field(default="", max_length=2000)
+
+
+class FileRead(BaseModel):
+    id: int
+    format: str
+    status: Literal["pending", "running", "done", "failed"]
+
+
+class ScheduleWrite(_Body):
+    frequency: Literal["daily", "weekly", "monthly"]
+    # of the week, 0 is Monday; of the month, 1 to 28, which every month has
+    day: Optional[StrictInt] = None
+    hour: StrictInt = Field(ge=0, le=23)
+    period: Literal["all", "day", "week", "month"] = "all"
+    recipient_ids: list[RowId] = Field(min_length=1, max_length=50)
+    is_active: StrictBool = True
+
+    @model_validator(mode="after")
+    def _fits(self):
+        low, high = {"daily": (None, None), "weekly": (0, 6), "monthly": (1, 28)}[self.frequency]
+        fits = self.day is None if low is None else self.day is not None and low <= self.day <= high
+        if not fits:
+            raise PydanticCustomError("schedule_day", "A weekly schedule takes a day from 0 to 6, a monthly one from 1 to 28, a daily one none")
+        self.recipient_ids = list(dict.fromkeys(self.recipient_ids))
+        return self
+
+
+class RecipientRead(BaseModel):
+    id: int
+    # null: one the caller may not read
+    name: Optional[str]
+
+
+class ScheduleRead(BaseModel):
+    id: int
+    frequency: str
+    day: Optional[int]
+    hour: int
+    period: str
+    recipients: list[RecipientRead]
+    is_active: bool
+    next_run_at: Optional[dt.datetime]
+    last_run_at: Optional[dt.datetime]
+    timezone: str
+    # somebody it is for can't open the dashboard, so gets nothing; not who
+    some_skipped: bool
+
+
+class ScheduleList(BaseModel):
+    items: list[ScheduleRead]
+    timezone: str
+
+
+class SnapshotRead(BaseModel):
+    id: int
+    dashboard_id: int
+    name: str
+    taken_at: dt.datetime
+    period_from: Optional[dt.date]
+    period_to: Optional[dt.date]
+    definition: dict[str, Any]
+    # by widget; null: it couldn't be worked out. A locked one isn't there
+    results: dict[str, Optional[QueryResult]]

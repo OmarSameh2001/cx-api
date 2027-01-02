@@ -37,7 +37,8 @@ BEFORE, SUBMISSIONS, POLICIES, API_ROLES = "6f7a8b9c0d1e", "7a8b9c0d1e2f", "8b9c
 LATER = {"data_tables", "data_table_rows", "workflows", "workflow_versions", "workflow_instances", "workflow_tasks",
          "business_calendars", "data_sources", "dashboards", "saved_queries", "task_delegations",
          "data_table_versions", "workflow_table_rows", "workflow_sources", "datasets", "dataset_rows",
-         "dashboard_shares", "calculated_measures"}
+         "dashboard_shares", "calculated_measures", "dashboard_links", "dashboard_files",
+         "dashboard_schedules", "dashboard_snapshots"}
 
 
 def render(direction: str, start: str, end: str) -> str:

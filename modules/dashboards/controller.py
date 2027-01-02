@@ -5,8 +5,9 @@ from sqlalchemy.orm import Session
 from common.dto import Page
 from modules.auth.dto import EmployeePrincipal
 
-from . import measures, records, service, sharing
+from . import files, links, measures, records, schedules, service, sharing, snapshots
 from .dto import (
+    FileCreate, FileRead, LinkCreate, LinkList, LinkRead, ScheduleList, ScheduleRead, ScheduleWrite, SnapshotRead,
     BrokenWidgets, OtherSourceRead,
     DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, MeasureCreate, MeasureRead, MeasureUpdate,
     QueryResult, QueryRun, ReadyMade, ReadyMadeWorkflow, Records, RecordsRun, SharingRead, SharingUpdate,
@@ -110,3 +111,57 @@ def update_dashboard(
 
 def delete_dashboard(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> None:
     service.delete_dashboard(db, dashboard_id, employee)
+
+
+def list_links(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> LinkList:
+    return links.list_links(db, dashboard_id, employee)
+
+
+def create_link(db: Session, dashboard_id: int, payload: LinkCreate, employee: EmployeePrincipal) -> LinkRead:
+    return links.create(db, dashboard_id, payload, employee)
+
+
+def revoke_link(db: Session, dashboard_id: int, link_id: int, employee: EmployeePrincipal) -> None:
+    links.revoke(db, dashboard_id, link_id, employee)
+
+
+def open_link(db: Session, token: str, employee: EmployeePrincipal) -> DashboardRead:
+    return links.open_link(db, token, employee)
+
+
+def create_file(
+    db: Session, dashboard_id: int, payload: FileCreate, employee: EmployeePrincipal, locale: str
+) -> FileRead:
+    return files.create(db, dashboard_id, payload, employee, locale=locale)
+
+
+def get_file(db: Session, file_id: int, employee: EmployeePrincipal) -> FileRead:
+    return files.get(db, file_id, employee)
+
+
+def file_content(db: Session, file_id: int, employee: EmployeePrincipal) -> tuple[bytes, str, str]:
+    return files.content(db, file_id, employee)
+
+
+def list_schedules(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> ScheduleList:
+    return schedules.list_schedules(db, dashboard_id, employee)
+
+
+def create_schedule(
+    db: Session, dashboard_id: int, payload: ScheduleWrite, employee: EmployeePrincipal
+) -> ScheduleRead:
+    return schedules.create(db, dashboard_id, payload, employee)
+
+
+def update_schedule(
+    db: Session, dashboard_id: int, schedule_id: int, payload: ScheduleWrite, employee: EmployeePrincipal
+) -> ScheduleRead:
+    return schedules.update(db, dashboard_id, schedule_id, payload, employee)
+
+
+def delete_schedule(db: Session, dashboard_id: int, schedule_id: int, employee: EmployeePrincipal) -> None:
+    schedules.delete(db, dashboard_id, schedule_id, employee)
+
+
+def get_snapshot(db: Session, snapshot_id: int, employee: EmployeePrincipal, locale: str) -> SnapshotRead:
+    return snapshots.read(db, snapshot_id, employee, locale=locale)

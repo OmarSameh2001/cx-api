@@ -87,6 +87,7 @@ def world(monkeypatch):
                         lambda db, attached_type, attached_ids: w.deleted_files.extend(attached_ids))
     fields = [SimpleNamespace(id=1, type="long_text", question="Why"), SimpleNamespace(id=2, type="boolean", question="Ok"),
               SimpleNamespace(id=3, type="file", question="Photo")]
+    monkeypatch.setattr(service.dashboard_snapshots, "forget", lambda db, organisation_id, older_than=None: w.calls.append(("forget_snapshots", organisation_id)))
     monkeypatch.setattr(service, "as_answered", lambda s: SimpleNamespace(fields=fields))
     monkeypatch.setattr(service, "_now", lambda: NOW)
     return w

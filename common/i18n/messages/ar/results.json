@@ -29,5 +29,9 @@
   "status_submitted": "تم الإرسال",
   "status_late": "متأخر",
   "status_expired": "منتهي",
-  "sheet_name": "الردود"
+  "sheet_name": "الردود",
+  "charts_unknown": "لا يوجد في النموذج سؤال أو قسم أو رسم كهذا ({path})",
+  "charts_denied": "اختيار الرسوم متاح لمن يدير هذا النموذج فقط",
+  "charts_if_match": "أرسل آخر etag قرأته للرسوم في If-Match",
+  "charts_changed": "غيّر شخص آخر رسوم هذا النموذج. حمّلها من جديد"
 }

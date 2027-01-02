@@ -1,17 +1,24 @@
 """Every query is for one organisation, on top of row-level security."""
 
+from datetime import date, datetime
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import and_, any_, case, func, literal_column, or_, select, text, true
+from sqlalchemy import and_, any_, case, cast, func, literal_column, or_, select, text, true
 from sqlalchemy import delete as sql_delete
-from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy import update as sql_update
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 
 from modules.forms.model import Form, FormVersion
+from modules.submissions.model import Submission
 from modules.units import repository as units_repository
+from modules.workflows.model import WorkflowInstance
 
-from .model import CalculatedMeasure, Dashboard, DashboardShare, DataSource, SavedQuery
+from .model import (
+    CalculatedMeasure, Dashboard, DashboardFile, DashboardLink, DashboardSchedule, DashboardShare, DashboardSnapshot,
+    DataSource, SavedQuery,
+)
 from .sources import OPTION_TYPES
 
 # --- charts ------------------------------------------------------------------------
@@ -329,3 +336,127 @@ def add(db: Session, row):
 
 def delete(db: Session, row) -> None:
     db.delete(row)
+
+
+# --- links, files, schedules and snapshots (E4.9) ------------------------------------
+
+
+def _one(
+    db: Session, model: Any, id_: int, organisation_id: int, *, lock: bool = False, skip_locked: bool = False
+) -> Any:
+    stmt = select(model).where(model.id == id_, model.organisation_id == organisation_id)
+    if lock:
+        stmt = stmt.with_for_update(skip_locked=skip_locked).execution_options(populate_existing=True)
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def list_links(db: Session, dashboard_id: int, organisation_id: int, *, now: datetime) -> list[DashboardLink]:
+    """Those that still work, the newest first."""
+    return list(db.scalars(
+        select(DashboardLink)
+        .where(
+            DashboardLink.dashboard_id == dashboard_id, DashboardLink.organisation_id == organisation_id,
+            DashboardLink.expires_at > now,
+        )
+        .order_by(DashboardLink.id.desc())
+    ))
+
+
+def end_links(db: Session, dashboard_id: int, organisation_id: int) -> int:
+    return db.execute(sql_delete(DashboardLink).where(
+        DashboardLink.dashboard_id == dashboard_id, DashboardLink.organisation_id == organisation_id,
+    ).execution_options(synchronize_session=False)).rowcount or 0
+
+
+def get_link(db: Session, link_id: int, organisation_id: int) -> Optional[DashboardLink]:
+    return _one(db, DashboardLink, link_id, organisation_id)
+
+
+def get_file(db: Session, file_id: int, organisation_id: int, *, lock: bool = False) -> Optional[DashboardFile]:
+    return _one(db, DashboardFile, file_id, organisation_id, lock=lock)
+
+
+def count_waiting_files(db: Session, organisation_id: int, employee_id: int, *, since: datetime) -> int:
+    return db.scalar(select(func.count()).select_from(DashboardFile).where(
+        DashboardFile.organisation_id == organisation_id, DashboardFile.employee_id == employee_id,
+        DashboardFile.status.in_(("pending", "running")), DashboardFile.created_at > since,
+    )) or 0
+
+
+def list_schedules(db: Session, dashboard_id: int, organisation_id: int) -> list[DashboardSchedule]:
+    return list(db.scalars(
+        select(DashboardSchedule)
+        .where(DashboardSchedule.dashboard_id == dashboard_id, DashboardSchedule.organisation_id == organisation_id)
+        .order_by(DashboardSchedule.id)
+    ))
+
+
+def get_schedule(
+    db: Session, schedule_id: int, organisation_id: int, *, lock: bool = False, skip_locked: bool = False
+) -> Optional[DashboardSchedule]:
+    return _one(db, DashboardSchedule, schedule_id, organisation_id, lock=lock, skip_locked=skip_locked)
+
+
+def get_snapshot(
+    db: Session, snapshot_id: int, organisation_id: int, *, lock: bool = False, skip_locked: bool = False
+) -> Optional[DashboardSnapshot]:
+    return _one(db, DashboardSnapshot, snapshot_id, organisation_id, lock=lock, skip_locked=skip_locked)
+
+
+def organisations_of(db: Session, model: Any, ids: list[int]) -> list[tuple[int, int]]:
+    """(id, organisation) of these rows, in the order of `ids`. For the job,
+    which goes through every organisation."""
+    if not ids:
+        return []
+    whose = dict(db.execute(select(model.id, model.organisation_id).where(model.id.in_(ids))).tuples().all())
+    return [(i, whose[i]) for i in ids if i in whose]
+
+
+def forms_of_workflow(db: Session, workflow_id: int, organisation_id: int) -> set[int]:
+    """The forms whose responses its runs are of."""
+    stmt = (
+        select(Submission.form_id)
+        .join(WorkflowInstance, WorkflowInstance.submission_id == Submission.id)
+        .where(
+            WorkflowInstance.workflow_id == workflow_id, WorkflowInstance.organisation_id == organisation_id,
+            Submission.organisation_id == organisation_id,
+        )
+        .distinct()
+    )
+    return set(db.scalars(stmt))
+
+
+def forget_snapshots(db: Session, organisation_id: int, *, now: datetime, later_than: Optional[date]) -> None:
+    """Deletes the organisation's snapshots and files, and has those that are
+    being taken begin again. `later_than`: not the snapshots that are only of
+    forms' responses from after that day. No commit."""
+    # first: one that is saved while this waits for it is then among the done
+    db.execute(
+        sql_update(DashboardSnapshot)
+        .where(DashboardSnapshot.organisation_id == organisation_id, DashboardSnapshot.status == "pending")
+        .values(next_attempt_at=now, attempts=0).execution_options(synchronize_session=False)
+    )
+    gone = [DashboardSnapshot.organisation_id == organisation_id, DashboardSnapshot.status == "done"]
+    if later_than is not None:
+        # a period says nothing of the rows of a table or the runs of a workflow
+        other = func.jsonb_path_exists(
+            DashboardSnapshot.definition, cast('$.widgets[*].chart.query.source.type ? (@ != "form")', JSONPATH),
+        )
+        gone.append(or_(DashboardSnapshot.period_from.is_(None), DashboardSnapshot.period_from <= later_than, other))
+    for model, where in ((DashboardSnapshot, gone), (DashboardFile, [DashboardFile.organisation_id == organisation_id])):
+        db.execute(sql_delete(model).where(*where).execution_options(synchronize_session=False))
+
+
+def purge(
+    db: Session, *, files_before: datetime, links_before: datetime, snapshots_before: datetime
+) -> dict[str, int]:
+    """Over every organisation: the job's. No commit."""
+    old = {
+        "files": (DashboardFile, DashboardFile.created_at < files_before),
+        "links": (DashboardLink, DashboardLink.expires_at < links_before),
+        "snapshots": (DashboardSnapshot, DashboardSnapshot.created_at < snapshots_before),
+    }
+    return {
+        name: db.execute(sql_delete(model).where(where).execution_options(synchronize_session=False)).rowcount or 0
+        for name, (model, where) in old.items()
+    }

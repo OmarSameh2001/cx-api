@@ -29,5 +29,9 @@
   "status_submitted": "Submitted",
   "status_late": "Late",
   "status_expired": "Expired",
-  "sheet_name": "Responses"
+  "sheet_name": "Responses",
+  "charts_unknown": "The form has no such question, section or chart for it ({path})",
+  "charts_denied": "Only who manages this form can choose its charts",
+  "charts_if_match": "Send the etag of the charts you last read in If-Match",
+  "charts_changed": "Someone else changed the charts of this form. Load them again"
 }

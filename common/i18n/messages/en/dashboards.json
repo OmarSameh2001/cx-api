@@ -85,5 +85,14 @@
   "sort_calculated": "A chart can be sorted by one calculated measure, as the first order ({path})",
   "share_denied": "Only whoever made this dashboard, or an admin, can share it",
   "share_unknown": "One of those you added doesn't exist, or you can't share with them",
-  "no_records": "There are no responses or runs to open behind a chart of this source"
+  "no_records": "There are no responses or runs to open behind a chart of this source",
+  "link_not_found": "This link doesn't work any more, or isn't for you",
+  "links_full": "A dashboard can have at most {limit} links at a time. Take one back first",
+  "files_off": "Files of dashboards aren't available on this server",
+  "files_waiting": "{limit} of your files are still being made. Wait for one of them",
+  "file_not_found": "File not found. Files are kept for an hour",
+  "recipient_unknown": "One of the people you added doesn't exist, or you can't send to them",
+  "schedules_full": "A dashboard can have at most {limit} schedules",
+  "schedule_not_found": "Schedule not found",
+  "snapshot_not_found": "Snapshot not found. It is over, or isn't for you"
 }

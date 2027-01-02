@@ -707,3 +707,19 @@ def test_deliver_due_counts_each_outcome(delivery, fake_odoo, db, monkeypatch):
     monkeypatch.setattr(repository, "claim_due", lambda db_, **kw: links)
     assert service.deliver_due(db) == {"sent": 2, "skipped": 0, "failed": 0, "retrying": 0}
     assert db.commits == 3
+
+
+def test_a_request_while_the_providers_load_still_finds_them(monkeypatch):
+    provider, seen = providers.get("odoo"), []
+    monkeypatch.setattr(providers, "_loaded", False)
+    monkeypatch.setattr(providers, "_providers", {})
+
+    def importing(name):
+        # a second request arrives before the first has them all
+        if not seen:
+            seen.append(None)
+            seen[0] = providers.get("odoo")
+        providers.register(provider)
+
+    monkeypatch.setattr(providers.importlib, "import_module", importing)
+    assert providers.get("odoo") is provider and seen == [provider]

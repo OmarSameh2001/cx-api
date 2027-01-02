@@ -50,13 +50,25 @@ class _Page:
         self.x, self.height = self.x + w, max(self.height, h)
 
 
+def _add_chosen(page: _Page, f: SourceField, text: str, kinds: list[str]) -> None:
+    """A widget per chart chosen for the question; written answers have none."""
+    for kind in kinds:
+        if kind == "average" and f.measure:
+            page.add(KPI, "kpi", text, agg="avg", of=f.name)
+        elif kind == "nps" and f.question_type == "nps":
+            page.add(HALF, "nps", text, by=f.name)
+        elif (kind in ("bar", "table") or (kind == "pie" and not f.multiple)) and f.dimension:
+            page.add(HALF, kind, text, by=f.name, largest=f.question_type == "lookup")
+
+
 def build(
     form_id: int, fields: dict[str, SourceField], *, scored: bool, place: Optional[str], employees: bool, locale: str,
-    decided: bool = False,
+    decided: bool = False, chosen: Optional[dict[str, list[str]]] = None,
 ) -> Dashboard:
     """`place`: "branch" or "unit", what its responses are counted under, if
     anything; `employees`: whether they can be about one; `decided`: whether
-    one of them has a decision, so the time to it means something."""
+    one of them has a decision, so the time to it means something; `chosen`: by
+    question key, the charts somebody chose for it (results.charts)."""
     def title(name: str) -> str:
         return i18n.t(f"dashboards.ready_{name}", locale)
 
@@ -76,6 +88,9 @@ def build(
             continue
         # the question's own text, on one line
         text = " ".join(f.label.split())[:MAX_TITLE].strip()
+        if chosen is not None and f.key in chosen:
+            _add_chosen(page, f, text, chosen[f.key])
+            continue
         if f.type == "number":
             page.add(KPI, "kpi", text, agg="avg", of=f.name)
         if f.dimension:

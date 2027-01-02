@@ -47,6 +47,9 @@ class Form(Base):
     # the draft's scoring config (E2.4), validated by FormScoring (dto); null
     # reads as the defaults. Versioned with the structure, unlike settings.
     scoring: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # which charts its results show (T4.8.1), validated by ChartChoices
+    # (modules/results/dto.py); null: the usual ones. Not versioned
+    chart_choices: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     # The published version respondents get. `fields` and `sections` above
     # are the draft: editing them changes nothing until the next publish.
     current_version_id: Mapped[Optional[int]] = mapped_column(
