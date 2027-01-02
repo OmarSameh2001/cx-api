@@ -13,13 +13,14 @@ from pydantic import BaseModel
 from common.services import rules
 from modules.workflows.document import WorkflowDocument
 
-from .dto import Chart, Dashboard, FormVersionSnapshot, Query, SchemaRead, Table
+from .dto import CalculatedMeasure, Chart, Dashboard, FormVersionSnapshot, Query, SchemaRead, Table
 from .fields import RULE_MARKER, Document
 
 _RULE_SCHEMA = Path(rules.__file__).with_name("rule.schema.json")
 _DOCUMENTS: dict[str, type[Document]] = {
     "workflow": WorkflowDocument,
     "query": Query,
+    "measure": CalculatedMeasure,
     "chart": Chart,
     "dashboard": Dashboard,
     "table": Table,

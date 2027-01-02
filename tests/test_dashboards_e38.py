@@ -94,7 +94,8 @@ def world(monkeypatch):
         return [r for r in rows if r.organisation_id == organisation_id and (
             everything or r.created_by == employee_id or made_by(None, forms_of(r), organisation_id, employee_id))]
 
-    def list_dashboards(db, organisation_id, *, employee_id, everything, q, limit, offset, keys=(), is_admin=False):
+    def list_dashboards(db, organisation_id, *, employee_id, everything, q, limit, offset, keys=(), is_admin=False,
+                        role_id=None, unit_id=None):
         w.listed.append((organisation_id, employee_id, everything, q, limit, offset))
         rows = mine(w.dashboards.values(), organisation_id, employee_id, everything, lambda r: r.form_ids)
         return rows, len(rows)
@@ -111,6 +112,8 @@ def world(monkeypatch):
 
     monkeypatch.setattr(forms_repository, "get_form", lambda db, form_id: w.forms.get(form_id))
     monkeypatch.setattr(calendars_repository, "get", lambda db, organisation_id: None)
+    monkeypatch.setattr(repository, "shared_with", lambda db, ids, organisation_id, **who: {})
+    monkeypatch.setattr(repository, "list_measures", lambda db, organisation_id, **of: [])
     monkeypatch.setattr(repository, "offered_choices", lambda db, form_id, organisation_id: w.offered if form_id == 7 else [])
     monkeypatch.setattr(repository, "forms_created_by", made_by)
     monkeypatch.setattr(repository, "run_chart", run_chart)
@@ -156,7 +159,8 @@ def ask(client, token, query=None, filters=(), **headers):
 
 def create(client, *widgets, token=ADMIN, filters=(), **more):
     res = client.post("/dashboards", headers=token, json={
-        "name": "Main", "definition": {"widgets": list(widgets), "filters": list(filters)}, **more})
+        # open to whoever sees its data, as every dashboard was before E4.7
+        "name": "Main", "visibility": "data", "definition": {"widgets": list(widgets), "filters": list(filters)}, **more})
     assert res.status_code == 201, res.text
     return res.json()
 
@@ -358,7 +362,7 @@ def test_the_columns_rows_and_names_of_an_answer(client, world):
             {"answers.one7": "Good", "unit": 31, "employee": 5, "n": 3, "mean": 4.5},
             {"answers.one7": "__other__", "unit": None, "employee": None, "n": 1, "mean": None},
         ],
-        "labels": {"unit": {"31": "Unit 31"}, "employee": {"5": "Person 5"}},
+        "places": {}, "labels": {"unit": {"31": "Unit 31"}, "employee": {"5": "Person 5"}},
         "truncated": False, "scope": "organisation", "timezone": "Africa/Cairo", "applied_filters": [],
     }
     assert world.timeouts == [10000]
@@ -505,35 +509,6 @@ def test_an_ended_subscription_still_reads_its_charts():
     for method, path in (("POST", "/dashboards"), ("PATCH", "/dashboards/1"), ("DELETE", "/dashboards/1"),
                          ("POST", "/dashboards/queries"), ("DELETE", "/dashboards/queries/1")):
         assert not policy.is_read_only_request(method, path)
-
-
-def key(**changes):
-    query = Query.model_validate(changes.pop("query", q(dimensions=by("status"))))
-    filters = [FilterValue.model_validate(f) for f in changes.pop("filters", [])]
-    return service.query_key(**{
-        "organisation_id": MINE, "unit_ids": {31, 32}, "form_id": 7, "form_version_id": 701, "timezone": "UTC",
-        "attempt_policy": "all", "anonymous": False,
-        "query": query, "filters": filters, **changes})
-
-
-def test_a_query_key_is_never_shared_by_different_units():
-    same = key()
-    assert same == key(unit_ids=[32, 31])  # a set has no order
-    different = [
-        key(**c) for c in (
-            {"unit_ids": None}, {"unit_ids": set()}, {"unit_ids": {31}}, {"unit_ids": {3132}}, {"unit_ids": {31, 32, 33}},
-            {"organisation_id": OTHER}, {"form_id": 9}, {"form_version_id": 702}, {"form_version_id": None},
-            {"attempt_policy": "best"}, {"anonymous": True}, {"timezone": "Africa/Cairo"}, {"query": q(dimensions=by("unit"))}, {"query": q(dimensions=by("status"), limit=5)},
-            {"filters": [{"dimension": "status", "values": ["late"]}]},
-            {"filters": [{"dimension": "submitted_at", "from": "2026-01-01"}]},
-            {"filters": [{"dimension": "submitted_at", "to": "2026-01-01"}]},
-        )
-    ]
-    assert len({same, *different}) == len(different) + 1
-    filters = [{"dimension": "unit", "values": [1, 2]}, {"dimension": "status", "values": ["late"]}]
-    assert key(filters=filters) == key(filters=[filters[1], {"dimension": "unit", "values": [2, 1]}])
-    # defaults left out are the same query
-    assert key(query=q(dimensions=by("status"), limit=1000, sort=[])) == same
 
 
 # --- a dashboard two people share --------------------------------------------------

@@ -260,6 +260,14 @@ def _no_heartbeat(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_kept_answers(monkeypatch):
+    # charts' answers in Redis (T4.7.6); tests of that put a fake one there
+    from modules.dashboards import cache
+
+    monkeypatch.setattr(cache, "get_redis", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_rate_limits():
     limiter.reset()
     yield

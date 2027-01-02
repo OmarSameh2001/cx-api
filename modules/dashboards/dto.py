@@ -1,11 +1,14 @@
 import datetime as dt
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, StringConstraints, model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from common.dto import CleanModel
-from modules.schemas.dto import Chart, Dashboard, FieldRef, Query
+from modules.schemas.dto import CalculatedMeasure, Chart, Dashboard, FieldRef, Query
+from modules.schemas.fields import RowId
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
@@ -14,6 +17,14 @@ Day = Annotated[dt.date, Field(ge=dt.date(1900, 1, 1), le=dt.date(2999, 12, 31))
 
 MAX_FILTERS = 10
 MAX_FILTER_VALUES = 200
+
+
+# who may open a dashboard beside its maker, admins and those it is shared with:
+# nobody, or whoever sees one of its sources (T4.7.5)
+Visibility = Literal["private", "data"]
+ShareKind = Literal["role", "employee", "unit"]
+
+MAX_SHARES = 100
 
 
 class _Body(CleanModel):
@@ -27,6 +38,7 @@ class DashboardCreate(_Body):
     name: Name
     description: Optional[Description] = None
     definition: Dashboard = Field(default_factory=Dashboard)
+    visibility: Visibility = "private"
 
 
 class DashboardUpdate(_Body):
@@ -46,6 +58,10 @@ class DashboardSummary(BaseModel):
     updated_at: dt.datetime
     can_edit: bool
     can_delete: bool
+    can_share: bool
+    visibility: Visibility
+    # by name, by role or by unit
+    shared_with_me: bool
 
 
 class DashboardRead(BaseModel):
@@ -59,7 +75,48 @@ class DashboardRead(BaseModel):
     etag: str
     can_edit: bool
     can_delete: bool
+    can_share: bool
+    visibility: Visibility
     updated_at: dt.datetime
+
+
+# --- sharing (T4.7.5) --------------------------------------------------------------
+
+
+class Share(_Body):
+    kind: ShareKind
+    # a unit stands for the units under it too
+    id: RowId
+    can_edit: bool = False
+
+
+class SharingUpdate(_Body):
+    """All of it: who isn't in `shares` no longer has it."""
+    visibility: Visibility
+    shares: list[Share] = Field(max_length=MAX_SHARES)
+
+    @model_validator(mode="after")
+    def _each_once(self):
+        if len({(s.kind, s.id) for s in self.shares}) != len(self.shares):
+            raise PydanticCustomError("duplicate_share", "A dashboard is shared with each role, person or unit once")
+        return self
+
+
+class ShareRead(BaseModel):
+    kind: ShareKind
+    id: int
+    # null: one the caller may not read, such as a person without employees:read
+    name: Optional[str]
+    can_edit: bool
+
+
+class SharingRead(BaseModel):
+    visibility: Visibility
+    shares: list[ShareRead]
+    # what the caller may add: those they may read
+    kinds: list[ShareKind]
+    # send it back as If-Match to change it
+    etag: str
 
 
 # --- sources -----------------------------------------------------------------------
@@ -103,12 +160,35 @@ class SourceField(BaseModel):
     question_type: Optional[str]
 
 
+class MeasureCreate(_Body):
+    name: Name
+    definition: CalculatedMeasure
+
+
+class MeasureUpdate(_Body):
+    """Only what is sent changes; its source never does."""
+    name: Name = ""
+    definition: CalculatedMeasure = None
+
+
+class MeasureRead(BaseModel):
+    """A calculated measure (T4.7.1)."""
+    id: int
+    name: str
+    definition: dict[str, Any]
+    # whoever made it, and admins: it changes every chart that uses it
+    can_edit: bool
+    etag: str
+
+
 class SourceRead(SourceRef):
     fields: list[SourceField]
+    measures: list[MeasureRead] = []
 
 
 class OtherSourceRead(OtherSource):
     fields: list[SourceField]
+    measures: list[MeasureRead] = []
 
 
 class LostField(BaseModel):
@@ -153,6 +233,49 @@ class FilterValue(_Body):
 class QueryRun(_Body):
     query: Query
     filters: list[FilterValue] = Field(default=[], max_length=MAX_FILTERS)
+    # for a map: also where the units are
+    places: bool = False
+
+
+class At(_Body):
+    """One mark of a chart, by its value of a dimension: an option, an id, the
+    first day of a period; null for no answer."""
+    field: FieldRef
+    value: Union[StrictBool, StrictInt, StrictFloat, StrictStr, None]
+
+
+class RecordsRun(_Body):
+    """What is behind a chart, or one mark of it (T4.7.4)."""
+    query: Query
+    filters: list[FilterValue] = Field(default=[], max_length=MAX_FILTERS)
+    at: list[At] = Field(default=[], max_length=5)
+    limit: int = Field(default=20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=10_000)
+
+
+class Record(BaseModel):
+    """A response or a run, as its own list tells it."""
+    id: int
+    name: str
+    status: str
+    # when it was sent, or started
+    at: Optional[dt.datetime]
+    # a run's; nothing of a response
+    outcome: Optional[str] = None
+    # a response's, when it may be told: who sent it, and its score
+    sender: Optional[str] = None
+    anonymous: bool = False
+    score: Optional[float] = None
+
+
+class Records(BaseModel):
+    kind: Literal["submission", "workflow_instance"]
+    items: list[Record]
+    total: int
+    limit: int
+    offset: int
+    # there are more than are looked for
+    truncated: bool
 
 
 class ResultColumn(BaseModel):
@@ -165,11 +288,18 @@ class ResultColumn(BaseModel):
     options: Optional[list[Option]]
 
 
+class UnitPlace(BaseModel):
+    latitude: float
+    longitude: float
+
+
 class QueryResult(BaseModel):
     columns: list[ResultColumn]
     rows: list[dict[str, Any]]
     # names of the ids in unit, branch and employee columns
     labels: dict[str, dict[str, str]]
+    # where the units and branches in the rows are, by id, if asked for and known
+    places: dict[str, UnitPlace] = {}
     # there were more rows than the query's limit
     truncated: bool
     # what the rows cover: the whole organisation, or the caller's units
@@ -179,6 +309,12 @@ class QueryResult(BaseModel):
 
 
 class ReadyMade(SourceRef):
+    definition: dict[str, Any]
+
+
+class ReadyMadeWorkflow(BaseModel):
+    workflow_id: int
+    name: str
     definition: dict[str, Any]
 
 

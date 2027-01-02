@@ -213,7 +213,9 @@ def test_who_is_told_is_of_the_organisation_and_active():
 def test_a_step_that_can_work_now_goes_on(runs):
     one = stopped(runs)
     refused(ask(runs, "POST", f"/{one.id}/retry", 3, READ), 403, "auth.permissions_missing")
+    said = len(runs.announced)
     read = ok(ask(runs, "POST", f"/{one.id}/retry"))
+    assert len(runs.announced) == said + 1  # a chart of failed runs (T4.7.6)
     assert (read["status"], read["error"], read["finished_at"], read["can_retry"]) == ("running", None, None, False)
     runs.run()
     assert runs.instance.status == "failed"  # nobody yet

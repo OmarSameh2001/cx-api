@@ -47,7 +47,7 @@ from modules.units import repository as units_repository
 from modules.workflows import approvals, context, messages
 from modules.workflows import repository as workflows_repository
 from modules.workflows.model import WorkflowInstance, WorkflowVersion
-from modules.workflows.steps import Step, record, step_at, wake
+from modules.workflows.steps import Step, announce, record, step_at, wake
 
 from . import repository
 from .dto import (
@@ -678,6 +678,7 @@ def _saved(
     db: Session, task: WorkflowTask, instance: WorkflowInstance, employee: EmployeePrincipal, *, locale: str,
     theirs: bool = True,
 ) -> TaskRead:
+    announce(db, instance)  # whose it is, or how it stands, may have changed
     db.flush()
     read = _read(db, task, instance, employee, theirs=theirs, locale=locale)
     db.commit()

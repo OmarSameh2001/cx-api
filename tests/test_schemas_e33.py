@@ -65,7 +65,7 @@ def test_every_schema_is_served_to_any_employee(client):
     response = client.get("/schemas", headers=employee_token())
     assert response.status_code == 200
     served = {s["name"]: s for s in response.json()["schemas"]}
-    assert set(served) == {"workflow", "query", "chart", "dashboard", "table", "rule", "form-version"}
+    assert set(served) == {"workflow", "query", "chart", "dashboard", "measure", "table", "rule", "form-version"}
     assert {n for n, s in served.items() if s["read_only"]} == {"form-version"}
     for entry in served.values():
         assert entry["version"] == "1.0"

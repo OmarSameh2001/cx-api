@@ -5,10 +5,11 @@ from sqlalchemy.orm import Session
 from common.dto import Page
 from modules.auth.dto import EmployeePrincipal
 
-from . import service
+from . import measures, records, service, sharing
 from .dto import (
     BrokenWidgets, OtherSourceRead,
-    DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, QueryResult, QueryRun, ReadyMade,
+    DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, MeasureCreate, MeasureRead, MeasureUpdate,
+    QueryResult, QueryRun, ReadyMade, ReadyMadeWorkflow, Records, RecordsRun, SharingRead, SharingUpdate,
     SavedQueryCreate, SavedQueryList, SavedQueryRead, SourceList, SourceRead,
 )
 
@@ -35,6 +36,40 @@ def broken_widgets(db: Session, dashboard_id: int, employee: EmployeePrincipal) 
 
 def run_query(db: Session, payload: QueryRun, employee: EmployeePrincipal, locale: str) -> QueryResult:
     return service.run_query(db, payload, employee, locale=locale)
+
+
+def run_records(db: Session, payload: RecordsRun, employee: EmployeePrincipal, locale: str) -> Records:
+    return records.run(db, payload, employee, locale=locale)
+
+
+def get_sharing(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> SharingRead:
+    return sharing.get(db, dashboard_id, employee)
+
+
+def update_sharing(
+    db: Session, dashboard_id: int, payload: SharingUpdate, employee: EmployeePrincipal, *, if_match: Optional[str]
+) -> SharingRead:
+    return sharing.update(db, dashboard_id, payload, employee, if_match=if_match)
+
+
+def create_measure(db: Session, payload: MeasureCreate, employee: EmployeePrincipal) -> MeasureRead:
+    return measures.create(db, payload, employee)
+
+
+def update_measure(
+    db: Session, measure_id: int, payload: MeasureUpdate, employee: EmployeePrincipal, *, if_match: Optional[str]
+) -> MeasureRead:
+    return measures.update(db, measure_id, payload, employee, if_match=if_match)
+
+
+def delete_measure(db: Session, measure_id: int, employee: EmployeePrincipal, *, confirm: bool) -> None:
+    measures.delete(db, measure_id, employee, confirm=confirm)
+
+
+def get_ready_made_workflow(
+    db: Session, workflow_id: int, employee: EmployeePrincipal, locale: str
+) -> ReadyMadeWorkflow:
+    return service.get_ready_made_workflow(db, workflow_id, employee, locale=locale)
 
 
 def get_ready_made(db: Session, form_id: int, employee: EmployeePrincipal, locale: str) -> ReadyMade:

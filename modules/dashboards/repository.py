@@ -2,15 +2,16 @@
 
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import any_, case, func, literal_column, or_, select, text, true
+from sqlalchemy import and_, any_, case, func, literal_column, or_, select, text, true
 from sqlalchemy import delete as sql_delete
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 
 from modules.forms.model import Form, FormVersion
+from modules.units import repository as units_repository
 
-from .model import Dashboard, DataSource, SavedQuery
+from .model import CalculatedMeasure, Dashboard, DashboardShare, DataSource, SavedQuery
 from .sources import OPTION_TYPES
 
 # --- charts ------------------------------------------------------------------------
@@ -23,6 +24,16 @@ def run_chart(db: Session, statement: Select, *, timeout_ms: int) -> list[dict[s
     rows = [dict(row) for row in db.execute(statement).mappings().all()]
     db.execute(text("SET LOCAL statement_timeout TO DEFAULT"))
     return rows
+
+
+def anonymous_forms(db: Session, organisation_id: int) -> list[int]:
+    """The forms whose senders may not be told now (submissions.repository.
+    sender_may_be_told): part of what an answer that is kept depends on."""
+    flag = func.lower(Form.settings["anonymous"].as_string())
+    stmt = select(Form.id).where(
+        Form.organisation_id == organisation_id, Form.type == "questionnaire", flag.in_(("true", "1")),
+    )
+    return list(db.scalars(stmt.order_by(Form.id)))
 
 
 # --- sources -----------------------------------------------------------------------
@@ -101,9 +112,9 @@ def save_other_source(
 
 
 def forget_source(db: Session, organisation_id: int, source_key: str) -> None:
-    """Once a source is deleted: what was noted of it, and the queries saved
-    on it. Dashboards keep their widgets, which say that it is gone. No commit."""
-    for model in (DataSource, SavedQuery):
+    """Once a source is deleted: what was noted of it, and the queries and
+    measures saved on it. Dashboards keep their widgets, which say that it is gone. No commit."""
+    for model in (DataSource, SavedQuery, CalculatedMeasure):
         db.execute(sql_delete(model).where(
             model.organisation_id == organisation_id, model.source_key == source_key,
         ))
@@ -117,23 +128,77 @@ def _forms_of(organisation_id: int, employee_id: int) -> Select:
     return select(Form.id).where(Form.organisation_id == organisation_id, Form.created_by == employee_id)
 
 
+def _shared_with(organisation_id: int, employee_id: int, role_id: Optional[int], unit_id: Optional[int]) -> list[Any]:
+    """Shares for this person: by name, by role, or by their unit or one above it."""
+    who = [DashboardShare.employee_id == employee_id]
+    if role_id is not None:
+        who.append(DashboardShare.role_id == role_id)
+    if unit_id is not None:
+        who.append(DashboardShare.unit_id.in_(units_repository.unit_and_above(unit_id, organisation_id)))
+    return [DashboardShare.organisation_id == organisation_id, or_(*who)]
+
+
+def shared_with(
+    db: Session, dashboard_ids: Iterable[int], organisation_id: int, *, employee_id: int, role_id: Optional[int],
+    unit_id: Optional[int],
+) -> dict[int, bool]:
+    """Those of these dashboards that are shared with this person, each with
+    whether they may edit it."""
+    wanted = sorted(set(dashboard_ids))
+    if not wanted:
+        return {}
+    stmt = (
+        select(DashboardShare.dashboard_id, func.bool_or(DashboardShare.can_edit).label("can_edit"))
+        .where(
+            DashboardShare.dashboard_id.in_(wanted), *_shared_with(organisation_id, employee_id, role_id, unit_id),
+        )
+        .group_by(DashboardShare.dashboard_id)
+    )
+    return {row.dashboard_id: row.can_edit for row in db.execute(stmt).all()}
+
+
+def list_shares(db: Session, dashboard_id: int, organisation_id: int) -> list[DashboardShare]:
+    return list(db.scalars(
+        select(DashboardShare)
+        .where(DashboardShare.dashboard_id == dashboard_id, DashboardShare.organisation_id == organisation_id)
+        .order_by(DashboardShare.id)
+    ))
+
+
+def replace_shares(db: Session, dashboard_id: int, organisation_id: int, shares: Iterable[DashboardShare]) -> None:
+    """The dashboard's row is locked by the caller. No commit."""
+    db.execute(sql_delete(DashboardShare).where(
+        DashboardShare.dashboard_id == dashboard_id, DashboardShare.organisation_id == organisation_id,
+    ))
+    db.add_all(shares)
+    db.flush()
+
+
 def list_dashboards(
     db: Session, organisation_id: int, *, employee_id: int, everything: bool, keys: Iterable[str] = (),
-    is_admin: bool = False, q: Optional[str] = None, limit: int = 50, offset: int = 0,
+    is_admin: bool = False, role_id: Optional[int] = None, unit_id: Optional[int] = None, q: Optional[str] = None,
+    limit: int = 50, offset: int = 0,
 ) -> tuple[list[Dashboard], int]:
-    """By name: those the employee made, or with a widget on a source they can
-    see; an admin, all. `everything`: that is every form, else those they made;
-    `keys`: the other sources."""
+    """By name: those the employee made or that are shared with them, and of
+    those open to whoever sees their data, the ones with a widget on a source
+    they can see; an admin, all. `everything`: that is every form, else those
+    they made; `keys`: the other sources."""
     forms = (
         or_(func.cardinality(Dashboard.form_ids) > 0, func.cardinality(Dashboard.source_keys) == 0) if everything
         else _forms_of(organisation_id, employee_id).where(Form.id == any_(Dashboard.form_ids)).exists()
     )
-    seen = [Dashboard.created_by == employee_id, forms]
+    data = [forms]
     if wanted := sorted(keys):
-        seen.append(Dashboard.source_keys.overlap(wanted))
+        data.append(Dashboard.source_keys.overlap(wanted))
     where = [Dashboard.organisation_id == organisation_id]
     if not is_admin:
-        where.append(or_(*seen))
+        shared = select(DashboardShare.dashboard_id).where(
+            *_shared_with(organisation_id, employee_id, role_id, unit_id)
+        )
+        where.append(or_(
+            Dashboard.created_by == employee_id, Dashboard.id.in_(shared),
+            and_(Dashboard.visibility == "data", or_(*data)),
+        ))
     if q:
         where.append(Dashboard.name.icontains(q, autoescape=True))
     total = db.scalar(select(func.count()).select_from(Dashboard).where(*where)) or 0
@@ -190,6 +255,70 @@ def list_queries(
 def get_query(db: Session, query_id: int, organisation_id: int) -> Optional[SavedQuery]:
     stmt = select(SavedQuery).where(SavedQuery.id == query_id, SavedQuery.organisation_id == organisation_id)
     return db.execute(stmt).scalar_one_or_none()
+
+
+# --- calculated measures -----------------------------------------------------------
+
+
+def _of_source(form_id: Optional[int], source_key: Optional[str]) -> Any:
+    if form_id is not None:
+        return CalculatedMeasure.form_id == form_id
+    return CalculatedMeasure.source_key == source_key
+
+
+def list_measures(
+    db: Session, organisation_id: int, *, form_id: Optional[int] = None, source_key: Optional[str] = None
+) -> list[CalculatedMeasure]:
+    """Those of one source, by name."""
+    stmt = select(CalculatedMeasure).where(
+        CalculatedMeasure.organisation_id == organisation_id, _of_source(form_id, source_key),
+    )
+    return list(db.scalars(stmt.order_by(func.lower(CalculatedMeasure.name), CalculatedMeasure.id)))
+
+
+def count_measures(
+    db: Session, organisation_id: int, *, form_id: Optional[int] = None, source_key: Optional[str] = None
+) -> int:
+    return db.scalar(select(func.count()).select_from(CalculatedMeasure).where(
+        CalculatedMeasure.organisation_id == organisation_id, _of_source(form_id, source_key),
+    )) or 0
+
+
+def measures_by_id(
+    db: Session, organisation_id: int, ids: Iterable[int], *, form_id: Optional[int] = None,
+    source_key: Optional[str] = None,
+) -> dict[int, CalculatedMeasure]:
+    """Those of these that are of this source."""
+    wanted = sorted(set(ids))
+    if not wanted:
+        return {}
+    stmt = select(CalculatedMeasure).where(
+        CalculatedMeasure.organisation_id == organisation_id, CalculatedMeasure.id.in_(wanted),
+        _of_source(form_id, source_key),
+    )
+    return {row.id: row for row in db.scalars(stmt)}
+
+
+def get_measure(
+    db: Session, measure_id: int, organisation_id: int, *, lock: bool = False
+) -> Optional[CalculatedMeasure]:
+    stmt = select(CalculatedMeasure).where(
+        CalculatedMeasure.id == measure_id, CalculatedMeasure.organisation_id == organisation_id,
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def count_measure_users(db: Session, organisation_id: int, measure_id: int) -> int:
+    """How many dashboards and saved queries have a chart that uses it."""
+    chart = {"query": {"measures": [{"measure_id": measure_id}]}}
+    found = 0
+    for model, holds in ((Dashboard, {"widgets": [{"chart": chart}]}), (SavedQuery, chart)):
+        found += db.scalar(select(func.count()).select_from(model).where(
+            model.organisation_id == organisation_id, model.definition.contains(holds),
+        )) or 0
+    return found
 
 
 def add(db: Session, row):

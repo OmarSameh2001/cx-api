@@ -17,6 +17,7 @@ from modules.audit import chain
 from modules.audit.model import AuditEvent
 from modules.calendars import service as calendars_service
 from modules.data_tables import repository as data_tables_repository
+from modules.events import service as events
 from modules.submissions import repository as submissions_repository
 from modules.submissions.model import Submission
 
@@ -191,6 +192,16 @@ class Step:
             # the same rule on the same data fails the same way; its message
             # can quote an answer, so it isn't kept
             raise StepFailed("rule_failed") from None
+
+
+def announce(db: Session, instance: WorkflowInstance) -> None:
+    """An event, in the caller's transaction, for what is worked out from runs
+    and their tasks (T4.7.6): a step is done, a task changed hands, or the run
+    waits, ended, failed or was tried again."""
+    events.emit(
+        db, "workflow.step_finished", aggregate_type="workflow_instance", aggregate_id=instance.id,
+        organisation_id=instance.organisation_id, payload={"workflow_id": instance.workflow_id},
+    )
 
 
 def wake(instance: WorkflowInstance, now: datetime) -> None:

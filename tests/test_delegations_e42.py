@@ -444,7 +444,9 @@ def test_an_escalation_passes_over_whose_vote_a_delegate_has(office):  # noqa: F
 def test_one_that_is_given_on_is_nobody_s_by_delegation(office):  # noqa: F811
     gone(office)
     [task] = start(office, asks(approval()))
+    said = len(office.announced)
     read = reassign(office, task.id, 7)
+    assert len(office.announced) == said + 1  # a chart of whose tasks are open (T4.7.6)
     assert read.status_code == 200 and read.json()["on_behalf_of"] is None
     [task] = tasks(office)
     assert (task.assignee_id, task.delegated_from_id, task.delegation_id) == (7, None, None)
@@ -487,8 +489,9 @@ def test_it_goes_back_when_the_delegate_is_deactivated(office):  # noqa: F811
     gone(office)
     [task] = start(office, asks(approval()))
     office.people[6].is_active = False
-    before = len(office.told)
+    before, said = len(office.told), len(office.announced)
     assert go_back(office) == {"returned": 1, "skipped": 0, "failed": 0}
+    assert len(office.announced) == said + 1
     assert who(office) == [(3, None)]
     [note] = office.told[before:]
     assert (note.recipient_id, note.template) == (3, "workflow.approval")

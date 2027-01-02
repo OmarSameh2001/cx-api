@@ -1,5 +1,5 @@
-"""The dashboard every form has without anyone making it (T3.8.12): built from
-its questions each time it is asked for, and never saved."""
+"""The dashboard every form has without anyone making it (T3.8.12), and every
+workflow (T4.7.7): built each time it is asked for, and never saved."""
 
 from typing import Any, Optional
 
@@ -20,14 +20,15 @@ KPI, HALF, FULL = (3, 2), (6, 4), (12, 4)
 class _Page:
     """Widgets placed left to right, on a new row when one doesn't fit."""
 
-    def __init__(self, form_id: int):
-        self.form_id = form_id
+    def __init__(self, source: dict[str, Any]):
+        self.source = source
         self.widgets: list[Widget] = []
         self.x = self.y = self.height = 0
 
     def add(
         self, size: tuple[int, int], kind: str, title: str, *, agg: str = "count", of: Optional[str] = None,
         by: Optional[str] = None, bucket: Optional[str] = None, largest: bool = False, limit: int = 1000,
+        split: Optional[str] = None, only: Any = None, source: Optional[dict[str, Any]] = None,
     ) -> None:
         if len(self.widgets) == MAX_WIDGETS:
             return
@@ -35,9 +36,10 @@ class _Page:
         if self.x + w > GRID_COLUMNS:
             self.x, self.y, self.height = 0, self.y + self.height, 0
         query = Query(
-            source={"type": "form", "form_id": self.form_id},
+            source=source or self.source,
             measures=[Measure(name="value", agg=agg, field=of)],
-            dimensions=[Dimension(field=by, bucket=bucket)] if by else [],
+            dimensions=[*([Dimension(field=by, bucket=bucket)] if by else []), *([Dimension(field=split)] if split else [])],
+            filters=only,
             sort=[Sort(by="value", direction="desc")] if largest else [],
             limit=MAX_BARS if largest else limit,
         )
@@ -58,7 +60,7 @@ def build(
     def title(name: str) -> str:
         return i18n.t(f"dashboards.ready_{name}", locale)
 
-    page = _Page(form_id)
+    page = _Page({"type": "form", "form_id": form_id})
     page.add(KPI, "kpi", title("responses"))
     if scored:
         page.add(KPI, "kpi", title("average_score"), agg="avg", of="score")
@@ -81,3 +83,31 @@ def build(
 
     wanted: list[Any] = ["submitted_at", place, "employee" if employees else None]
     return Dashboard(widgets=page.widgets, filters=[GlobalFilter(id=name, dimension=name) for name in wanted if name])
+
+
+def build_workflow(workflow_id: int, *, people: bool, locale: str) -> Dashboard:
+    """`people`: whether the caller may be told who has the tasks."""
+    def title(name: str) -> str:
+        return i18n.t(f"dashboards.ready_{name}", locale)
+
+    def is_(field: str, value: str) -> dict[str, Any]:
+        return {"==": [{"var": field}, value]}
+
+    runs = {"type": "workflow", "workflow_id": workflow_id}
+    opened, missed, decided = (
+        is_("task_status", "open"), is_("deadline", "missed"),
+        {"and": [is_("task_kind", "approval"), is_("task_status", "done")]},
+    )
+    page = _Page({"type": "workflow_tasks", "workflow_id": workflow_id})
+    page.add(KPI, "kpi", title("runs"), source=runs)
+    page.add(KPI, "kpi", title("open_tasks"), only=opened)
+    page.add(KPI, "kpi", title("missed"), only=missed)
+    page.add(KPI, "kpi", title("approval_hours"), agg="avg", of="task_hours", only=decided)
+    page.add(HALF, "bar", title("approval_hours_by_step"), agg="avg", of="task_hours", by="step", largest=True, only=decided)
+    page.add(HALF, "stacked_bar", title("deadlines_by_step"), by="step", split="deadline")
+    page.add(FULL, "line", title("approval_hours_over_time"), agg="avg", of="task_hours", by="decided_at", bucket="week", only=decided)
+    page.add(HALF, "bar", title("open_by_step"), by="step", largest=True, only=opened)
+    if people:
+        page.add(HALF, "bar", title("open_by_person"), by="assignee", largest=True, only=opened)
+    page.add(HALF, "pie", title("runs_by_status"), by="run_status", source=runs)
+    return Dashboard(widgets=page.widgets, filters=[GlobalFilter(id=name, dimension=name) for name in ("unit", "branch")])

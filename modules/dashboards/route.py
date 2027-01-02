@@ -14,7 +14,8 @@ from modules.auth.route import current_employee
 from . import controller
 from .dto import (
     BrokenWidgets, OtherSourceRead,
-    DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, QueryResult, QueryRun, ReadyMade,
+    DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, MeasureCreate, MeasureRead, MeasureUpdate,
+    QueryResult, QueryRun, ReadyMade, ReadyMadeWorkflow, Records, RecordsRun, SharingRead, SharingUpdate,
     SavedQueryCreate, SavedQueryList, SavedQueryRead, SourceList, SourceRead,
 )
 
@@ -36,7 +37,8 @@ def list_dashboards(
     offset: int = Query(default=0, ge=0, le=1_000_000),
     db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
 ):
-    """The dashboards the caller made or has a form in, by name."""
+    """The dashboards the caller made, has shared with them, or that are open to
+    whoever sees their data and hold something the caller sees; by name."""
     return controller.list_dashboards(db, employee, q=q, limit=limit, offset=offset)
 
 
@@ -95,6 +97,57 @@ def run_query(
     return controller.run_query(db, payload, employee, i18n.request_locale(request))
 
 
+# POST, as /query; it reads only
+@router.post("/records", response_model=Records)
+@require_permission("dashboards:read")
+def run_records(
+    payload: RecordsRun, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """The responses or runs behind a chart or one mark of it, of those the
+    caller may open."""
+    enforce(f"dashboard-query:{employee.id}", QUERIES_PER_MINUTE, 60)
+    return controller.run_records(db, payload, employee, i18n.request_locale(request))
+
+
+@router.post("/measures", response_model=MeasureRead, status_code=status.HTTP_201_CREATED)
+@require_permission("dashboards:update")
+def create_measure(
+    payload: MeasureCreate, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """A calculated measure. Those of a source are read with its fields."""
+    return controller.create_measure(db, payload, employee)
+
+
+@router.patch("/measures/{measure_id}", response_model=MeasureRead)
+@require_permission("dashboards:update")
+def update_measure(
+    measure_id: SourceId, payload: MeasureUpdate, if_match: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.update_measure(db, measure_id, payload, employee, if_match=if_match)
+
+
+@router.delete("/measures/{measure_id}", status_code=status.HTTP_204_NO_CONTENT)
+@require_permission("dashboards:update")
+def delete_measure(
+    measure_id: SourceId, confirm: bool = Query(default=False),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """One that charts use needs `confirm`: they stop working."""
+    controller.delete_measure(db, measure_id, employee, confirm=confirm)
+
+
+@router.get("/ready-made/workflows/{workflow_id}", response_model=ReadyMadeWorkflow)
+@require_permission("dashboards:read")
+def get_ready_made_workflow(
+    workflow_id: SourceId, request: Request,
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    """A dashboard of a workflow's tasks and deadlines; nothing is saved."""
+    return controller.get_ready_made_workflow(db, workflow_id, employee, i18n.request_locale(request))
+
+
 @router.get("/ready-made/{form_id}", response_model=ReadyMade)
 @require_permission("dashboards:read")
 def get_ready_made(
@@ -149,6 +202,24 @@ def broken_widgets(
 ):
     """The dashboard's charts that can't be drawn from their sources any more."""
     return controller.broken_widgets(db, dashboard_id, employee)
+
+
+# the service asks that it is the caller's own, or that they are an admin
+@router.get("/{dashboard_id}/sharing", response_model=SharingRead)
+@require_permission("dashboards:update")
+def get_sharing(
+    dashboard_id: int, db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.get_sharing(db, dashboard_id, employee)
+
+
+@router.put("/{dashboard_id}/sharing", response_model=SharingRead)
+@require_permission("dashboards:update")
+def update_sharing(
+    dashboard_id: int, payload: SharingUpdate, if_match: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db), employee: EmployeePrincipal = Depends(current_employee),
+):
+    return controller.update_sharing(db, dashboard_id, payload, employee, if_match=if_match)
 
 
 @router.patch("/{dashboard_id}", response_model=DashboardRead)

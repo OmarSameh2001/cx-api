@@ -276,7 +276,12 @@ class World:
 
     @property
     def emitted(self):
-        return [e.event_type for e in self.rows(OutboxEvent)]
+        """What the steps themselves said: that one was finished (T4.7.6) is in `announced`."""
+        return [e.event_type for e in self.rows(OutboxEvent) if e.event_type != "workflow.step_finished"]
+
+    @property
+    def announced(self):
+        return [e for e in self.rows(OutboxEvent) if e.event_type == "workflow.step_finished"]
 
     # --- running ---
 

@@ -57,6 +57,9 @@ def test_a_workflow_runs_to_its_end_in_one_run(world):
     assert one.passes == {"e0": 1, "e1": 1, "e3": 1, "e4": 1} and one.finished_at is not None
     assert world.submission.review_status == "approved"
     assert world.emitted == ["submission.status_changed"]
+    # no step asked anybody: only its end changes what charts of runs say (T4.7.6)
+    [said] = world.announced
+    assert (said.organisation_id, said.aggregate_id, said.payload) == (ORG, one.id, {"workflow_id": one.workflow_id})
     # what its node says, and then the outcome (E3.6)
     assert [(m.recipient_id, m.template, m.organisation_id) for m in world.told] == [
         (2, "system.message", ORG), (2, "workflow.approved", ORG),

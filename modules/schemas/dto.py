@@ -64,16 +64,29 @@ Source = Annotated[
 
 class Measure(Part):
     name: Name
-    agg: Literal["count", "sum", "avg", "min", "max"]
+    agg: Literal["count", "sum", "avg", "min", "max", "calculated"]
     # what is aggregated; count alone needs none (it counts the rows)
     field: Optional[FieldRef] = None
     label: Label = ""
+    # for "calculated", and only then: the measure that says how (E4.7)
+    measure_id: Optional[RowId] = None
 
     @model_validator(mode="after")
     def _field(self):
-        if self.agg != "count" and self.field is None:
+        calculated = self.agg == "calculated"
+        if calculated != (self.measure_id is not None) or (calculated and self.field is not None):
+            raise PydanticCustomError("measure_id", "A calculated measure, and only that, names one in measure_id")
+        if self.agg not in ("count", "calculated") and self.field is None:
             raise PydanticCustomError("measure_field", "{agg} needs a field", {"agg": self.agg})
         return self
+
+    @model_serializer(mode="wrap")
+    def _only_calculated_ones_name_a_measure(self, handler) -> dict[str, Any]:
+        # so a chart from before is stored, and compared, as it was
+        out = handler(self)
+        if out.get("measure_id") is None:
+            out.pop("measure_id", None)
+        return out
 
 
 class Dimension(Part):
@@ -109,12 +122,97 @@ class Query(Document):
         return self
 
 
+# --- measure/1.x (T4.7.1) --------------------------------------------------------
+
+# what a formula may use: numbers in, a number out
+FORMULA_OPERATORS = frozenset({
+    "var", "+", "-", "*", "/", "%", "abs", "round", "min", "max", "sum", "avg", "if", "and", "or", "not", "==", "!=",
+    "<", "<=", ">", ">=", "empty",
+})
+# it is worked out for every row of an answer
+MAX_FORMULA_PARTS = 60
+
+
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "%", "abs", "round", "min", "max", "sum", "avg"})
+_OF_LISTS = frozenset({"min", "max", "sum", "avg"})
+
+
+def _gives_number(node: Any) -> bool:
+    """Whether a formula can come to a number, not to a text or a yes or no."""
+    if isinstance(node, dict):
+        [(op, raw)] = node.items()
+        args = raw if isinstance(raw, list) else [raw]
+        if op == "if":  # condition, then, condition, then, else
+            last = [len(args) - 1] if len(args) % 2 else []
+            ways = [args[i] for i in [*range(1, len(args), 2), *last]]
+            return any(way is not None for way in ways) and all(way is None or _gives_number(way) for way in ways)
+        return op == "var" or (op in _ARITHMETIC and all(
+            op in _OF_LISTS and all(map(_gives_number, a)) if isinstance(a, list) else _gives_number(a) for a in args
+        ))
+    return isinstance(node, (int, float)) and not isinstance(node, bool)
+
+
+class MeasureInput(Part):
+    """A number the formula works with: an aggregate, of some of the rows."""
+    name: Name
+    agg: Literal["count", "sum", "avg", "min", "max"]
+    field: Optional[FieldRef] = None
+    # only these rows, by the same rules as a query's filters
+    filters: Optional[Rule] = None
+
+    @model_validator(mode="after")
+    def _field(self):
+        if self.agg != "count" and self.field is None:
+            raise PydanticCustomError("measure_field", "{agg} needs a field", {"agg": self.agg})
+        return self
+
+
+class CalculatedMeasure(Document):
+    """A measure defined once and used by any chart of its source."""
+    schema_: Literal["measure/1.0"] = Field(default="measure/1.0", alias="schema")
+    source: Source
+    inputs: list[MeasureInput] = Field(min_length=1, max_length=10)
+    # a rule on the inputs: {"/": [{"var": "happy"}, {"var": "all"}]}
+    formula: Rule
+
+    @model_validator(mode="after")
+    def _formula(self):
+        names = [i.name for i in self.inputs]
+        _distinct(names, "input")
+        parts = 0
+
+        def walk(node: Any) -> None:
+            nonlocal parts
+            parts += 1
+            if isinstance(node, list):
+                for item in node:
+                    walk(item)
+            elif isinstance(node, dict):
+                [(op, raw)] = node.items()
+                if op not in FORMULA_OPERATORS:
+                    raise PydanticCustomError("formula", "A formula can't use {op}", {"op": op})
+                args = raw if isinstance(raw, list) else [raw]
+                if op == "var" and args[0] not in names:
+                    raise PydanticCustomError("formula", "The formula reads something that isn't one of its numbers")
+                for arg in args:
+                    walk(arg)
+
+        walk(self.formula)
+        if parts > MAX_FORMULA_PARTS:
+            raise PydanticCustomError("formula", "The formula has more than {n} parts", {"n": MAX_FORMULA_PARTS})
+        if not _gives_number(self.formula):
+            raise PydanticCustomError("formula", "The formula doesn't give a number")
+        return self
+
+
 # --- chart/1.x (T3.8.6, T3.8.8) -------------------------------------------------
 
 
 class Chart(Document):
     schema_: Literal["chart/1.0"] = Field(default="chart/1.0", alias="schema")
-    type: Literal["bar", "line", "pie", "table", "kpi"]
+    type: Literal[
+        "bar", "line", "pie", "table", "kpi", "stacked_bar", "nps", "heatmap", "funnel", "scatter", "map",
+    ]
     title: Label = ""
     query: Query
 

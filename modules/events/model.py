@@ -30,6 +30,9 @@ EVENT_TYPES = (
     "file.uploaded",
     # the deadline of a workflow's step passed (T3.6.4), once per step and turn
     "sla.breached",
+    # a workflow's step asked people something, was finished, or its run ended
+    # (T4.7.6). For what is worked out from runs: it starts nothing
+    "workflow.step_finished",
 )
 
 # pending: waiting for its handlers; done: every handler ran;

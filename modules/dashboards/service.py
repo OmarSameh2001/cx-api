@@ -11,10 +11,13 @@ Two separate questions:
 So two people can open the same dashboard and see different numbers, and a
 widget on a form the caller can't see is only a locked place. The
 organisation, units and permissions always come from the token.
+
+Who opens a dashboard (T4.7.5): its maker, admins, those it is shared with
+(sharing.py) and, when it is open to "data", whoever sees one of its sources.
+Sharing says nothing about data: what is shared with somebody who sees none of
+its sources is a page of locked places to them.
 """
 
-import hashlib
-import json
 import math
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -43,20 +46,25 @@ from modules.forms.service import lookup_labeller, published
 from modules.results import repository as results_repository
 from modules.results import service as results
 from modules.results.dto import ResultsFilters
-from modules.schemas.dto import Chart, Dashboard as DashboardDocument, Query
+from modules.schemas.dto import CalculatedMeasure, Chart, Dashboard as DashboardDocument, Query
 from modules.units import repository as units_repository
 
-from . import compiler, others, ready_made, repository, sources
+from . import cache, compiler, others, ready_made, repository, sources
 from . import rows as other_rows
+from .calculated import Plan, expand, put_together
 from .dto import (
     BrokenWidget, BrokenWidgets, LostField, OtherSource, OtherSourceRead,
-    DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, FilterValue, QueryResult, QueryRun, ReadyMade,
-    ResultColumn, SavedQueryCreate, SavedQueryList, SavedQueryRead, SourceField, SourceList, SourceRead, SourceRef,
+    DashboardCreate, DashboardRead, DashboardSummary, DashboardUpdate, FilterValue, MeasureRead, QueryResult, QueryRun,
+    ReadyMade, ReadyMadeWorkflow, ResultColumn, SavedQueryCreate, SavedQueryList, SavedQueryRead, SourceField,
+    SourceList, SourceRead, SourceRef, UnitPlace,
 )
-from .model import Dashboard, SavedQuery
+from .model import CalculatedMeasure as MeasureRow, Dashboard, SavedQuery
 
 # what Postgres answers when a statement runs into its timeout
 QUERY_CANCELED = "57014"
+# the sources whose changes are events, which clear the answers kept (handlers.py).
+# Rows of tables and datasets change without one
+CLEARED = ("form", "workflow", "workflow_tasks")
 
 Fields = dict[str, sources.SourceField]
 
@@ -88,6 +96,8 @@ class _Visible(NamedTuple):
     # an admin: also what is on a source that was deleted, which nobody else
     # could open, mend or delete once its maker has left
     everything: bool = False
+    # the dashboards shared with them, and whether they may edit each
+    shared: dict[int, bool] = {}
 
 
 def _visible(db: Session, employee: EmployeePrincipal, dashboards: Iterable[Dashboard]) -> _Visible:
@@ -98,6 +108,10 @@ def _visible(db: Session, employee: EmployeePrincipal, dashboards: Iterable[Dash
         _visible_forms(db, employee, [form_id for row in dashboards for form_id in row.form_ids]),
         frozenset(keys & others.visible_keys(db, employee)) if keys else frozenset(),
         employee.is_admin,
+        repository.shared_with(
+            db, [row.id for row in dashboards], employee.organisation_id, employee_id=employee.id,
+            role_id=employee.role_id, unit_id=employee.unit_id,
+        ),
     )
 
 
@@ -110,9 +124,13 @@ def _sees(visible: _Visible, source: dict[str, Any]) -> bool:
 
 
 def _opens(row: Dashboard, visible: _Visible, employee: EmployeePrincipal) -> bool:
-    """Whoever made it, and whoever sees one of its sources. One without any
-    is open to who sees every form."""
-    if visible.everything or row.created_by == employee.id or visible.keys & set(row.source_keys or ()):
+    """Whoever made it or has it shared with them, and if it is open to "data",
+    whoever sees one of its sources. One without any is open to who sees every form."""
+    if visible.everything or row.created_by == employee.id or row.id in visible.shared:
+        return True
+    if row.visibility != "data":
+        return False
+    if visible.keys & set(row.source_keys or ()):
         return True
     if visible.forms is None:
         return bool(row.form_ids) or not row.source_keys
@@ -143,7 +161,9 @@ def list_sources(db: Session, employee: EmployeePrincipal) -> SourceList:
 
 def get_source(db: Session, form_id: int, employee: EmployeePrincipal, *, locale: str) -> SourceRead:
     form, fields, _, _ = _source(db, employee, form_id, locale)
-    return SourceRead(form_id=form.id, name=form.name, fields=_told(fields))
+    return SourceRead(
+        form_id=form.id, name=form.name, fields=_told(fields), measures=_measures(db, employee, form_id=form.id),
+    )
 
 
 def _told(fields: Fields) -> list[SourceField]:
@@ -160,7 +180,54 @@ def get_other_source(
     db: Session, kind: str, source_id: int, employee: EmployeePrincipal, *, locale: str
 ) -> OtherSourceRead:
     opened = others.open_source(db, employee, others.source_of(kind, source_id), locale=locale)
-    return OtherSourceRead(source=opened.source.model_dump(), name=opened.name, fields=_told(opened.fields))
+    source = opened.source.model_dump()
+    return OtherSourceRead(
+        source=source, name=opened.name, fields=_told(opened.fields),
+        measures=_measures(db, employee, source_key=others.key_of(source)),
+    )
+
+
+# --- calculated measures (T4.7.1; changed in measures.py) ----------------------------
+
+
+def may_change_measure(row: MeasureRow, employee: EmployeePrincipal) -> bool:
+    """Whoever made it, and admins: it changes every chart that uses it."""
+    return _holds(employee, "update") and (employee.is_admin or row.created_by == employee.id)
+
+
+def read_measure(row: MeasureRow, employee: EmployeePrincipal) -> MeasureRead:
+    return MeasureRead(
+        id=row.id, name=row.name, definition=row.definition, can_edit=may_change_measure(row, employee),
+        etag=fingerprint({"name": row.name, "definition": row.definition}),
+    )
+
+
+def _measures(db: Session, employee: EmployeePrincipal, **of: Any) -> list[MeasureRead]:
+    """Of a source the caller can see."""
+    return [read_measure(row, employee) for row in repository.list_measures(db, employee.organisation_id, **of)]
+
+
+def source_columns(source: Any) -> dict[str, Any]:
+    """How a source is kept beside a query or a measure: its form, or its key."""
+    if source.type == "form":
+        return {"form_id": source.form_id}
+    return {"source_key": others.key_of(source.model_dump())}
+
+
+def _used(db: Session, query: Query, organisation_id: int) -> dict[int, MeasureRow]:
+    ids = [m.measure_id for m in query.measures if m.measure_id is not None]
+    return repository.measures_by_id(db, organisation_id, ids, **source_columns(query.source)) if ids else {}
+
+
+def plan_of(db: Session, query: Query, organisation_id: int, *, path: str = "query") -> Plan:
+    """The query with its calculated measures taken apart; a 422 when one
+    isn't there, or is of another source."""
+    found = _used(db, query, organisation_id)
+    return expand(query, {i: CalculatedMeasure.model_validate(row.definition) for i, row in found.items()}, path=path)
+
+
+def measure_names(db: Session, query: Query, organisation_id: int) -> dict[int, str]:
+    return {i: row.name for i, row in _used(db, query, organisation_id).items()}
 
 
 def _place(db: Session, form, fields: Fields, units: Optional[set[int]]) -> Optional[str]:
@@ -174,7 +241,7 @@ def _place(db: Session, form, fields: Fields, units: Optional[set[int]]) -> Opti
         dimensions=[{"field": "unit"}, {"field": "branch"}], filters={"not": [{"empty": [{"var": "unit"}]}]},
         limit=10_000,
     )
-    rows = _rows(db, compiler.compile_query(query, fields, _scope(form, units)))
+    rows = run_rows(db, compiler.compile_query(query, fields, _scope(form, units)))
     return "branch" if any(row["d1"] is not None for row in rows) else "unit" if rows else None
 
 
@@ -187,7 +254,7 @@ def _decided(db: Session, form, fields: Fields, units: Optional[set[int]]) -> bo
         source={"type": "form", "form_id": form.id},
         measures=[{"name": "decided", "agg": "count", "field": "decision_hours"}],
     )
-    rows = _rows(db, compiler.compile_query(query, fields, _scope(form, units)))
+    rows = run_rows(db, compiler.compile_query(query, fields, _scope(form, units)))
     return bool(rows) and (rows[0]["m0"] or 0) > 0
 
 
@@ -205,6 +272,15 @@ def get_ready_made(db: Session, form_id: int, employee: EmployeePrincipal, *, lo
     return ReadyMade(form_id=form.id, name=form.name, definition=definition.to_json())
 
 
+def get_ready_made_workflow(
+    db: Session, workflow_id: int, employee: EmployeePrincipal, *, locale: str
+) -> ReadyMadeWorkflow:
+    """Its approval times, missed deadlines and open tasks (T4.7.7)."""
+    opened = others.open_source(db, employee, others.source_of("workflow_tasks", workflow_id), locale=locale)
+    definition = ready_made.build_workflow(workflow_id, people="assignee" in opened.fields, locale=locale)
+    return ReadyMadeWorkflow(workflow_id=workflow_id, name=opened.name, definition=definition.to_json())
+
+
 # --- running a query ---------------------------------------------------------------
 
 
@@ -213,27 +289,6 @@ def _scope(form, units: Optional[set[int]], timezone: str = "UTC") -> compiler.S
         organisation_id=form.organisation_id, form_id=form.id, unit_ids=None if units is None else sorted(units),
         attempt_policy=results.policy_of(form), timezone=timezone,
     )
-
-
-def query_key(
-    *, organisation_id: int, unit_ids: Optional[Iterable[int]], form_id: int, form_version_id: Optional[int],
-    attempt_policy: str, anonymous: bool, timezone: str, query: Query, filters: Sequence[FilterValue] = (),
-) -> str:
-    """The same for the same rows (T3.8.5), for T4.7.6 to cache them by.
-    `unit_ids`: the units the rows are limited to in the end, None for no
-    limit; two callers with different units never share a key. `anonymous`:
-    whether the form is now, which decides the units shown."""
-    asked = [
-        {**f.model_dump(mode="json"), "values": sorted(map(json.dumps, f.values)) if f.values else None}
-        for f in filters
-    ]
-    state = {
-        "organisation": organisation_id, "units": "all" if unit_ids is None else sorted(unit_ids), "form": form_id,
-        "version": form_version_id, "attempts": attempt_policy, "anonymous": anonymous, "timezone": timezone,
-        "query": query.to_json(),
-        "filters": sorted(json.dumps(f, sort_keys=True) for f in asked),
-    }
-    return hashlib.sha256(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _between(wanted: FilterValue, timezone: str) -> list[Any]:
@@ -247,10 +302,40 @@ def _between(wanted: FilterValue, timezone: str) -> list[Any]:
     )
 
 
-def run_query(db: Session, payload: QueryRun, employee: EmployeePrincipal, *, locale: str) -> QueryResult:
-    query, organisation_id = payload.query, employee.organisation_id
+class Prepared(NamedTuple):
+    """A question somebody may ask, before it is compiled."""
+    plan: Plan
+    fields: Fields
+    # a form, or another source
+    form: Any
+    opened: Optional[others.Opened]
+    units: Optional[set[int]]
+    scope: str
+    timezone: str
+    filters: list[tuple[sources.SourceField, list[Any]]]
+    conditions: list[Any]
+    # the filters this source has the dimension of
+    applied: list[str]
+    # no unit is left: there are no rows, and nothing to ask
+    nothing: bool
+
+    def statement(self, at: Optional[dict[str, Any]] = None):
+        """The chart's rows; with `at`, the ids of the records behind that mark."""
+        if self.opened is not None:
+            return other_rows.compile_rows(self.plan, self.opened.rows, filters=self.filters, at=at)
+        return compiler.compile_query(
+            self.plan, self.fields, _scope(self.form, self.units, self.timezone), filters=self.filters,
+            conditions=self.conditions, at=at,
+        )
+
+
+def prepare(
+    db: Session, query: Query, wanted_filters: Sequence[FilterValue], employee: EmployeePrincipal, *, locale: str
+) -> Prepared:
+    """Raises unless the caller may see the source."""
+    organisation_id = employee.organisation_id
     timezone = calendars.for_organisation(db, organisation_id).timezone
-    opened = None
+    form = opened = None
     if query.source.type == "form":
         form, fields, units, scope = _source(db, employee, query.source.form_id, locale)
     else:
@@ -263,7 +348,7 @@ def run_query(db: Session, payload: QueryRun, employee: EmployeePrincipal, *, lo
     conditions: list[Any] = []
     filters: list[tuple[sources.SourceField, list[Any]]] = []
     within = units  # what a unit filter leaves of them
-    for i, wanted in enumerate(payload.filters):
+    for i, wanted in enumerate(wanted_filters):
         f = fields.get(wanted.dimension)
         if f is None or not f.dimension:
             continue  # this source doesn't have it
@@ -283,30 +368,29 @@ def run_query(db: Session, payload: QueryRun, employee: EmployeePrincipal, *, lo
             within = asked if within is None else within & asked
             values = sorted(asked)
         filters.append((f, values))
-
-    if opened is None:
-        statement = compiler.compile_query(
-            query, fields, _scope(form, units, timezone), filters=filters, conditions=conditions,
-        )
-    else:
-        statement = other_rows.compile_rows(query, opened.rows, filters=filters)
-    # no unit left: no rows, without asking
-    found = [] if within is not None and not within else _ask(db, query, statement, opened, employee)
-    return _result(
-        db, query, fields, found[:query.limit], organisation_id=organisation_id, locale=locale,
-        truncated=len(found) > query.limit, scope=scope, timezone=timezone, applied_filters=applied,
+    return Prepared(
+        plan_of(db, query, organisation_id), fields, form, opened, units, scope, timezone, filters, conditions,
+        applied, nothing=within is not None and not within,
     )
 
 
-def _ask(
-    db: Session, query: Query, statement, opened: Optional[others.Opened], employee: EmployeePrincipal
-) -> list[dict[str, Any]]:
-    """The statement's rows, from the database they are in."""
-    if opened is None:
-        return _rows(db, statement)
-    if opened.target is None:
-        found = _rows(db, statement)
-    else:
+def run_query(db: Session, payload: QueryRun, employee: EmployeePrincipal, *, locale: str) -> QueryResult:
+    asked = prepare(db, payload.query, payload.filters, employee, locale=locale)
+    statement = asked.statement()
+    found = [] if asked.nothing else _ask(db, asked, statement, employee)
+    rows, truncated = put_together(asked.plan, found)
+    return _result(
+        db, payload.query, asked.fields, rows, organisation_id=employee.organisation_id, locale=locale,
+        with_places=payload.places, names=measure_names(db, payload.query, employee.organisation_id),
+        truncated=truncated, scope=asked.scope, timezone=asked.timezone, applied_filters=asked.applied,
+    )
+
+
+def _ask(db: Session, asked: Prepared, statement, employee: EmployeePrincipal) -> list[dict[str, Any]]:
+    """The statement's rows, from the database they are in, or as they were
+    kept (cache.py): only answers that an event clears."""
+    opened = asked.opened
+    if opened is not None and opened.target is not None:
         db.rollback()  # gives our connection back while the other database works
         try:
             found = datasets.run(opened.target, statement, employee.organisation_id)
@@ -314,9 +398,22 @@ def _ask(
             if exc.code == "datasets.outside_changed":
                 datasets.note_changed(db, opened.source.dataset_id, employee)
             raise
-        if opened.lost & set(_wanted(query)):
+        if opened.lost & set(_wanted(asked.plan)):
             datasets.note_changed(db, opened.source.dataset_id, employee)  # it is back
-    return [{name: _plain_value(value) for name, value in row.items()} for row in found]
+        return _plain(found)
+    if asked.plan.source.type not in CLEARED or not cache.is_on():
+        return _plain(run_rows(db, statement))
+    place = cache.Place(
+        employee.organisation_id, statement, repository.anonymous_forms(db, employee.organisation_id),
+    )
+    if place.rows is None:
+        place.rows = _plain(run_rows(db, statement))
+        place.keep(place.rows)
+    return place.rows
+
+
+def _plain(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{name: _plain_value(value) for name, value in row.items()} for row in rows]
 
 
 def _plain_value(value: Any) -> Any:
@@ -325,10 +422,10 @@ def _plain_value(value: Any) -> Any:
         value = float(value)
     if isinstance(value, float) and not math.isfinite(value):
         return None
-    return value
+    return value.isoformat() if isinstance(value, date) else value
 
 
-def _rows(db: Session, statement) -> list[dict[str, Any]]:
+def run_rows(db: Session, statement) -> list[dict[str, Any]]:
     try:
         return repository.run_chart(db, statement, timeout_ms=DashboardsEnv.DASHBOARD_QUERY_TIMEOUT_MS)
     except DBAPIError as exc:
@@ -339,14 +436,12 @@ def _rows(db: Session, statement) -> list[dict[str, Any]]:
         raise
 
 
-def _json(value: Any) -> Any:
-    return value.isoformat() if isinstance(value, date) else value
-
-
 def _result(
     db: Session, query: Query, fields: Fields, rows: list[dict[str, Any]], *, organisation_id: int, locale: str,
-    **said: Any,
+    names: dict[int, str], with_places: bool, **said: Any,
 ) -> QueryResult:
+    """`names`: of the calculated measures it uses."""
+    places: dict[str, UnitPlace] = {}
     columns: list[ResultColumn] = []
     labels: dict[str, dict[str, str]] = {}
     keys: dict[str, str] = {}
@@ -364,10 +459,16 @@ def _result(
             options = [*(options or []), {"value": OTHER, "label": sources.other_label(locale)}]
         if f.type in ("unit", "branch", "employee"):
             people = f.type == "employee"
-            names = (employees_repository if people else units_repository).names_in_organisation(
+            called = (employees_repository if people else units_repository).names_in_organisation(
                 db, found, organisation_id
             )
-            labels[d.field] = {str(id_): name for id_, name in names.items()}
+            labels[d.field] = {str(id_): name for id_, name in called.items()}
+            if with_places and not people:
+                places |= {
+                    str(id_): UnitPlace(latitude=latitude, longitude=longitude)
+                    for id_, (latitude, longitude)
+                    in units_repository.places_in_organisation(db, found, organisation_id).items()
+                }
         columns.append(ResultColumn(
             key=d.field, kind="dimension", type=f.type, label=d.label or f.label, options=options,
             bucket=(d.bucket or "day") if f.type == "date" else None,
@@ -376,23 +477,45 @@ def _result(
         keys[f"m{i}"] = m.name
         columns.append(ResultColumn(
             key=m.name, kind="measure", type="number", bucket=None, options=None,
-            label=m.label or (fields[m.field].label if m.field else ""),
+            label=m.label or (fields[m.field].label if m.field else names.get(m.measure_id, "")),
         ))
     return QueryResult(
-        columns=columns, labels=labels, **said,
-        rows=[{key: _json(row[name]) for name, key in keys.items()} for row in rows],
+        columns=columns, labels=labels, places=places, **said,
+        rows=[{key: row[name] for name, key in keys.items()} for row in rows],
     )
 
 
 # --- checking a chart before it is saved -------------------------------------------
 
 
+# 0 to 10, and no answer
+NPS_ROWS = 12
+
+
 def _ensure_shape(chart: Chart, fields: Fields, path: str) -> None:
     """That a chart of this type can draw the query's rows."""
     dimensions, measures = chart.query.dimensions, chart.query.measures
     first = fields[dimensions[0].field] if dimensions else None
+    shape = (len(dimensions), len(measures))
+    # parts of a whole, or steps of a way, are amounts that add up
+    amounts = all(m.agg in ("count", "sum") for m in measures)
     if chart.type == "kpi":
         fits = not dimensions and len(measures) == 1
+    elif chart.type == "stacked_bar":
+        fits = shape == (2, 1) and amounts and not fields[dimensions[1].field].multiple
+    elif chart.type == "nps":
+        # worked out from how many gave each point, so none of them may be cut off
+        whole = chart.query.limit >= NPS_ROWS and measures[0].agg == "count" and measures[0].field is None
+        fits = shape == (1, 1) and whole and first.question_type == "nps"
+    elif chart.type == "heatmap":
+        fits = shape == (2, 1)
+    elif chart.type == "funnel":
+        # a step per value, or per measure
+        fits = (shape == (1, 1) and amounts and not first.multiple) or (not dimensions and 2 <= len(measures) <= 10)
+    elif chart.type == "scatter":
+        fits = shape == (1, 2)
+    elif chart.type == "map":
+        fits = shape == (1, 1) and first.type in ("unit", "branch")
     elif chart.type == "pie":
         fits = len(dimensions) == 1 and len(measures) == 1 and not first.multiple
     elif chart.type == "table":
@@ -420,7 +543,8 @@ def _checked(
                     opened[key] = others.open_source(db, employee, chart.query.source)
                 except AppError:
                     raise AppError(422, "dashboards.source_unavailable", path=f"{path}.query.source") from None
-            other_rows.compile_rows(chart.query, opened[key].rows, path=f"{path}.query")
+            plan = plan_of(db, chart.query, employee.organisation_id, path=f"{path}.query")
+            other_rows.compile_rows(plan, opened[key].rows, path=f"{path}.query")
             _ensure_shape(chart, opened[key].fields, path)
             continue
         form_id = chart.query.source.form_id
@@ -432,7 +556,8 @@ def _checked(
                 raise AppError(422, "dashboards.form_unavailable", path=f"{path}.query.source.form_id") from None
         form, fields = found[form_id]
         # compiling it checks it, so what is saved is what can run
-        compiler.compile_query(chart.query, fields, _scope(form, None), path=f"{path}.query")
+        plan = plan_of(db, chart.query, employee.organisation_id, path=f"{path}.query")
+        compiler.compile_query(plan, fields, _scope(form, None), path=f"{path}.query")
         _ensure_shape(chart, fields, path)
     form_ids = sorted(found)
     for form_id in form_ids:
@@ -476,7 +601,7 @@ def _hides(row: Dashboard, visible: _Visible) -> bool:
     return not all(_sees(visible, _source_of(w)) for w in row.definition["widgets"])
 
 
-def _get(
+def get_opened(
     db: Session, dashboard_id: int, employee: EmployeePrincipal, *, lock: bool = False
 ) -> tuple[Dashboard, _Visible]:
     """The dashboard, and which of its sources the caller can see.
@@ -527,13 +652,19 @@ def _etag(row: Dashboard, shown: dict[str, Any]) -> str:
     return fingerprint({"name": row.name, "description": row.description, "definition": shown})
 
 
-def _allowed(row: Dashboard, visible: _Visible, employee: EmployeePrincipal) -> dict[str, bool]:
+def allowed(row: Dashboard, visible: _Visible, employee: EmployeePrincipal) -> dict[str, bool]:
     """Nobody changes or deletes what is hidden from them, except that whoever
-    made the dashboard may delete it: its forms may be gone."""
-    whole = not _hides(row, visible)
+    made the dashboard may delete it: its forms may be gone. One that is shared
+    is its maker's to delete and to share on; those it is shared with edit it
+    only if that was said. The dashboards permissions are needed all the same."""
+    whole, mine = not _hides(row, visible), visible.everything or row.created_by == employee.id
+    open_to_data = row.visibility == "data"
     return {
-        "can_edit": whole and _holds(employee, "update"),
-        "can_delete": (whole or row.created_by == employee.id) and _holds(employee, "delete"),
+        "can_edit": whole and (mine or open_to_data or visible.shared.get(row.id, False))
+        and _holds(employee, "update"),
+        "can_delete": ((whole and (mine or open_to_data)) or row.created_by == employee.id)
+        and _holds(employee, "delete"),
+        "can_share": mine and _holds(employee, "update"),
     }
 
 
@@ -541,7 +672,7 @@ def _read(db: Session, row: Dashboard, visible: _Visible, employee: EmployeePrin
     shown = _shown(db, row, visible, employee)
     return DashboardRead(
         id=row.id, name=row.name, description=row.description, definition=shown, etag=_etag(row, shown),
-        updated_at=row.updated_at, **_allowed(row, visible, employee),
+        updated_at=row.updated_at, visibility=row.visibility, **allowed(row, visible, employee),
     )
 
 
@@ -550,14 +681,16 @@ def list_dashboards(
 ) -> Page[DashboardSummary]:
     rows, total = repository.list_dashboards(
         db, employee.organisation_id, employee_id=employee.id, everything=_sees_every_form(employee), q=q,
-        keys=others.visible_keys(db, employee), is_admin=employee.is_admin, limit=limit, offset=offset,
+        keys=others.visible_keys(db, employee), is_admin=employee.is_admin, role_id=employee.role_id,
+        unit_id=employee.unit_id, limit=limit, offset=offset,
     )
     visible = _visible(db, employee, rows)
     items = [
         DashboardSummary(
             id=row.id, name=row.name, description=row.description, updated_at=row.updated_at,
             widget_count=sum(_sees(visible, _source_of(w)) for w in row.definition["widgets"]),
-            created_by_me=row.created_by == employee.id, **_allowed(row, visible, employee),
+            created_by_me=row.created_by == employee.id, visibility=row.visibility,
+            shared_with_me=row.id in visible.shared, **allowed(row, visible, employee),
         )
         for row in rows
     ]
@@ -565,14 +698,21 @@ def list_dashboards(
 
 
 def get_dashboard(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> DashboardRead:
-    row, visible = _get(db, dashboard_id, employee)
+    row, visible = get_opened(db, dashboard_id, employee)
     return _read(db, row, visible, employee)
+
+
+def _openable(db: Session, rows: list[Dashboard], employee: EmployeePrincipal) -> list[Dashboard]:
+    """Without those that are private to somebody else, whose names say something too."""
+    visible = _visible(db, employee, rows)
+    return [row for row in rows if _opens(row, visible, employee)]
 
 
 def broken_by_form(db: Session, form_id: int, employee: EmployeePrincipal) -> list[tuple[int, str]]:
     """The (id, name) of the dashboards with a chart that can't be drawn from
     the form as it is published now: a question it reads is gone, or is of
-    another type. None unless the caller may open dashboards and see the form."""
+    another type. None unless the caller may open dashboards and see the form,
+    and only those they may open."""
     if not _holds(employee, "read"):
         return []
     try:
@@ -583,14 +723,15 @@ def broken_by_form(db: Session, form_id: int, employee: EmployeePrincipal) -> li
     def fails(widget: dict[str, Any]) -> bool:
         chart = Chart.model_validate(widget["chart"])
         try:
-            compiler.compile_query(chart.query, fields, _scope(form, None))
+            compiler.compile_query(plan_of(db, chart.query, employee.organisation_id), fields, _scope(form, None))
             _ensure_shape(chart, fields, "chart")
         except AppError:
             return True
         return False
 
     return [
-        (row.id, row.name) for row in repository.dashboards_on_form(db, employee.organisation_id, form_id)
+        (row.id, row.name)
+        for row in _openable(db, repository.dashboards_on_form(db, employee.organisation_id, form_id), employee)
         if any(_source_of(w) == {"type": "form", "form_id": form_id} and fails(w) for w in row.definition["widgets"])
     ]
 
@@ -611,13 +752,14 @@ def _asked(rule: Any) -> Iterable[str]:
                 yield from _asked(args)
 
 
-def _wanted(query: Query) -> list[str]:
-    wanted = [d.field for d in query.dimensions] + [m.field for m in query.measures if m.field]
-    return list(dict.fromkeys([*wanted, *_asked(query.filters)]))
+def _wanted(plan: Plan) -> list[str]:
+    wanted = [d.field for d in plan.dimensions] + [m.field for m in plan.measures if m.field]
+    conditions = [plan.filters, *(m.filters for m in plan.measures)]
+    return list(dict.fromkeys([*wanted, *(name for rule in conditions for name in _asked(rule))]))
 
 
 def _lost(
-    db: Session, query: Query, fields: Fields, organisation_id: int, found_gone: frozenset[str] = frozenset()
+    db: Session, query: Plan, fields: Fields, organisation_id: int, found_gone: frozenset[str] = frozenset()
 ) -> list[LostField]:
     gone = [name for name in _wanted(query) if name not in fields or name in found_gone]
     if not gone or query.source.type == "form":
@@ -656,25 +798,28 @@ def _broken(
                 name, fields, found_gone = opened.name, opened.fields, opened.lost
             else:
                 name, fields, found_gone = opened[0].name, opened[1], frozenset()
-            broken = bool(found_gone & set(_wanted(chart.query))) or (bool(fields) and found_gone == set(fields))
+            broken, missing = bool(fields) and found_gone == set(fields), []
             try:
+                plan = plan_of(db, chart.query, employee.organisation_id)
+                missing = _lost(db, plan, fields, employee.organisation_id, found_gone)
+                broken = broken or bool(found_gone & set(_wanted(plan)))
                 if isinstance(opened, others.Opened):
-                    other_rows.compile_rows(chart.query, opened.rows)
+                    other_rows.compile_rows(plan, opened.rows)
                 else:
-                    compiler.compile_query(chart.query, fields, _scope(opened[0], None))
+                    compiler.compile_query(plan, fields, _scope(opened[0], None))
                 _ensure_shape(chart, fields, "chart")
             except AppError:
                 broken = True
             if broken:
                 out.append(BrokenWidget(
                     dashboard_id=row.id, dashboard=row.name, widget_id=widget["id"], title=chart.title,
-                    source_name=name, missing=_lost(db, chart.query, fields, employee.organisation_id, found_gone),
+                    source_name=name, missing=missing,
                 ))
     return BrokenWidgets(items=out)
 
 
 def broken_widgets(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> BrokenWidgets:
-    row, _ = _get(db, dashboard_id, employee)
+    row, _ = get_opened(db, dashboard_id, employee)
     return _broken(db, [row], employee)
 
 
@@ -682,7 +827,8 @@ def broken_by_source(db: Session, kind: str, source_id: int, employee: EmployeeP
     source = others.source_of(kind, source_id)
     others.open_source(db, employee, source)  # a 404 unless the caller sees it
     key = others.key_of(source.model_dump())
-    return _broken(db, repository.dashboards_on_source(db, employee.organisation_id, key), employee, key=key)
+    rows = _openable(db, repository.dashboards_on_source(db, employee.organisation_id, key), employee)
+    return _broken(db, rows, employee, key=key)
 
 
 def _log_data(row: Dashboard) -> dict[str, Any]:
@@ -704,6 +850,7 @@ def create_dashboard(db: Session, payload: DashboardCreate, employee: EmployeePr
     row = repository.add(db, Dashboard(
         organisation_id=employee.organisation_id, name=payload.name, description=payload.description or None,
         definition=payload.definition.to_json(), form_ids=form_ids, source_keys=source_keys, created_by=employee.id,
+        visibility=payload.visibility,
     ))
     audit.record_created(db, row, data=_log_data(row))
     return _commit(db, row, employee)
@@ -712,8 +859,8 @@ def create_dashboard(db: Session, payload: DashboardCreate, employee: EmployeePr
 def update_dashboard(
     db: Session, dashboard_id: int, payload: DashboardUpdate, employee: EmployeePrincipal, *, if_match: Optional[str]
 ) -> DashboardRead:
-    row, visible = _get(db, dashboard_id, employee, lock=True)
-    if not _allowed(row, visible, employee)["can_edit"]:
+    row, visible = get_opened(db, dashboard_id, employee, lock=True)
+    if not allowed(row, visible, employee)["can_edit"]:
         raise AppError(403, "dashboards.hidden_widgets")
     wanted = wanted_by(if_match)
     if wanted is None:
@@ -737,8 +884,8 @@ def update_dashboard(
 
 
 def delete_dashboard(db: Session, dashboard_id: int, employee: EmployeePrincipal) -> None:
-    row, visible = _get(db, dashboard_id, employee, lock=True)
-    if not _allowed(row, visible, employee)["can_delete"]:
+    row, visible = get_opened(db, dashboard_id, employee, lock=True)
+    if not allowed(row, visible, employee)["can_delete"]:
         raise AppError(403, "dashboards.hidden_widgets")
     audit.record_deleted(db, row, data=_log_data(row))
     repository.delete(db, row)
@@ -782,7 +929,8 @@ def create_query(db: Session, payload: SavedQueryCreate, employee: EmployeePrinc
     return saved
 
 
-def _sees_query(db: Session, row: SavedQuery, employee: EmployeePrincipal) -> bool:
+def sees_source(db: Session, row: SavedQuery | MeasureRow, employee: EmployeePrincipal) -> bool:
+    """Of what is kept on one source."""
     if row.form_id is None:
         return row.source_key in others.visible_keys(db, employee)
     forms = _visible_forms(db, employee, [row.form_id])
@@ -792,7 +940,7 @@ def _sees_query(db: Session, row: SavedQuery, employee: EmployeePrincipal) -> bo
 def delete_query(db: Session, query_id: int, employee: EmployeePrincipal) -> None:
     row = repository.get_query(db, query_id, employee.organisation_id)
     mine = row is not None and row.created_by == employee.id
-    if row is None or not (mine or _sees_query(db, row, employee)):
+    if row is None or not (mine or sees_source(db, row, employee)):
         raise AppError(404, "dashboards.query_not_found")
     if not _may_delete(row, employee):
         raise AppError(403, "dashboards.query_delete_denied")

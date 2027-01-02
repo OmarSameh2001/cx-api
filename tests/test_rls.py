@@ -36,7 +36,8 @@ BEFORE, SUBMISSIONS, POLICIES, API_ROLES = "6f7a8b9c0d1e", "7a8b9c0d1e2f", "8b9c
 # tables made after POLICIES: each one's own migration protects it
 LATER = {"data_tables", "data_table_rows", "workflows", "workflow_versions", "workflow_instances", "workflow_tasks",
          "business_calendars", "data_sources", "dashboards", "saved_queries", "task_delegations",
-         "data_table_versions", "workflow_table_rows", "workflow_sources", "datasets", "dataset_rows"}
+         "data_table_versions", "workflow_table_rows", "workflow_sources", "datasets", "dataset_rows",
+         "dashboard_shares", "calculated_measures"}
 
 
 def render(direction: str, start: str, end: str) -> str:

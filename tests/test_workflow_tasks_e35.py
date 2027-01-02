@@ -368,7 +368,9 @@ def test_a_role_shares_one_task_until_someone_takes_it(office):
     assert inbox(office, 6) == inbox(office, 7) == [task.id]
     assert inbox(office, 8) == inbox(office, 3) == []  # the role in another unit, another role
     refused(call(office, 8, "POST", f"/{task.id}/claim"), 404, "not_found")
+    said = len(office.announced)
     read = call(office, 6, "POST", f"/{task.id}/claim").json()
+    assert len(office.announced) == said + 1  # a chart of whose tasks are open (T4.7.6)
     assert read["assignee"]["id"] == 6 and not read["can_claim"] and read["can_decide"]
     assert call(office, 6, "POST", f"/{task.id}/claim").status_code == 200
     assert len(office.log("workflow.task_claimed")) == 1

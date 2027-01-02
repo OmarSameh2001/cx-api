@@ -26,7 +26,7 @@ from modules.workflow_tasks.model import WorkflowTask
 from . import messages, repository
 from .engine import undo
 from .model import WorkflowInstance
-from .steps import record, step_at
+from .steps import announce, record, step_at
 
 RETURNED, SKIPPED, FAILED = "returned", "skipped", "failed"
 
@@ -91,6 +91,7 @@ def _handle(db: Session, instance_id: int, organisation_id: int) -> str:
             to_employee=task.assignee_id, delegation_id=delegation_id,
         )
     _tell(db, instance, over)
+    announce(db, instance)
     db.commit()
     return RETURNED
 

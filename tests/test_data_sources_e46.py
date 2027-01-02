@@ -411,6 +411,7 @@ def test_a_small_file_that_holds_far_too_much(monkeypatch):
 def test_a_dashboard_whose_source_was_deleted_is_still_an_admin_s(monkeypatch, who, opens):
     monkeypatch.setattr(others, "visible_keys", lambda db, employee: set())
     monkeypatch.setattr(dashboards, "_visible_forms", lambda db, employee, ids: None)
+    monkeypatch.setattr(dashboards.repository, "shared_with", lambda db, ids, organisation_id, **who: {})
     row = Dashboard(form_ids=[], source_keys=["dataset:5"], created_by=None, definition={"filters": [], "widgets": [
         {"id": "w", "x": 0, "y": 0, "w": 6, "h": 4, "chart": {"query": {"source": {"type": "dataset", "dataset_id": 5}}}}]})
     visible = dashboards._visible(None, who, [row])

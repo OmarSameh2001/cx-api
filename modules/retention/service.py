@@ -38,6 +38,7 @@ from config import RetentionEnv
 from modules.audit import service as audit
 from modules.auth.dto import EmployeePrincipal
 from modules.customers.model import Customer
+from modules.dashboards import cache as dashboard_answers
 from modules.forms.dto import split_choices
 from modules.forms.service import as_answered
 from modules.organisations.model import Organisation
@@ -272,6 +273,7 @@ def apply_for_organisation(db: Session, organisation_id: int, *, now: Optional[d
             break
         _process(db, organisation_id, ids, action, result)
         db.commit()
+        dashboard_answers.clear(organisation_id)  # none that counts them is kept
     if any(result.model_dump().values()):
         audit.record(
             db, "retention.applied", entity_type="organisation", entity_id=organisation_id,
@@ -387,4 +389,5 @@ def erase_customer(
         data={"mode": action, **result.model_dump()},
     )
     db.commit()
+    dashboard_answers.clear(org.id)
     return CustomerEraseResult(mode=action, **result.model_dump())

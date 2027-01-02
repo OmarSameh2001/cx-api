@@ -54,7 +54,7 @@ def _page(db: Session, stmt: Any, *, kept: Optional[Any], limit: int, offset: in
 
 def list_runs(
     db: Session, organisation_id: int, *, status: Optional[str], workflow_id: Optional[int], kept: Optional[Any],
-    limit: int, offset: int,
+    limit: int, offset: int, only_ids: Optional[list[int]] = None,
 ) -> tuple[list[Row], int]:
     """A page of them, last changed first, and how many there are in all. One
     that another run started isn't among them where that could say who sent the
@@ -64,6 +64,8 @@ def list_runs(
         stmt = stmt.where(WorkflowInstance.status == status)
     if workflow_id is not None:
         stmt = stmt.where(WorkflowInstance.workflow_id == workflow_id)
+    if only_ids is not None:
+        stmt = stmt.where(WorkflowInstance.id.in_(only_ids))
     return _page(db, stmt, kept=kept, limit=limit, offset=offset)
 
 

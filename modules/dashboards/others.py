@@ -163,7 +163,7 @@ def _workflow(
             "run_hours": case((hidden, None), else_=_hours(run.started_at, run.finished_at)),
         }
         where.append(may_be_listed())
-        rows = Rows({f.name: f for f in fields}, columns, joined, where)
+        rows = Rows({f.name: f for f in fields}, columns, joined, where, record=run.id)
     else:
         task = WorkflowTask
         late = or_(task.overdue_at.is_not(None), task.decided_at > task.due_at)
@@ -190,7 +190,7 @@ def _workflow(
         }
         joined = joined.join(task, and_(task.instance_id == run.id, task.organisation_id == organisation_id))
         where.append(or_(Submission.id.is_(None), ~hides_sender()))
-        rows = Rows({f.name: f for f in fields}, columns, joined, where)
+        rows = Rows({f.name: f for f in fields}, columns, joined, where, record=run.id)
     return Opened(source, workflow.name, rows, units, scope)
 
 

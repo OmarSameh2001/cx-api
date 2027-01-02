@@ -23,7 +23,7 @@ OPEN_PREFIXES = ("/auth/", "/passwords/")
 # POSTs that only read (a request body too big for a query string), so an
 # expired organisation can still look at and export its data.
 READ_ONLY_POSTS = frozenset({
-    "/results/export", "/results/overview", "/results/query", "/results/summary", "/dashboards/query",
+    "/results/export", "/results/overview", "/results/query", "/results/summary", "/dashboards/query", "/dashboards/records",
 })
 # Dry runs and logic checks of a form change nothing.
 READ_ONLY_POST_SUFFIXES = ("/dry-run",)

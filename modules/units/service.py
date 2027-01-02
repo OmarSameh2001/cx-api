@@ -74,6 +74,8 @@ def create_unit(db: Session, *, payload: UnitCreate, organisation_id: int) -> Un
         parent_unit_id=payload.parent_unit_id,
         external_id=payload.external_id,
         head_employee_id=payload.head_employee_id,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
     )
     audit.record_created(db, unit)
     db.commit()

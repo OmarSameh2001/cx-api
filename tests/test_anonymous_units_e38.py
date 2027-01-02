@@ -57,7 +57,7 @@ def engine():
         run("CREATE TABLE submission_values (id INTEGER PRIMARY KEY, submission_id, organisation_id, form_id, unit_id, "
             "question_key, value_number)")
         run("CREATE TABLE employees (id, organisation_id, unit_id, first_name, last_name)")
-        run("CREATE TABLE units (id, organisation_id, name, type, parent_unit_id, external_id, contact_info, is_active, "
+        run("CREATE TABLE units (id, organisation_id, name, type, parent_unit_id, external_id, contact_info, is_active, latitude, longitude, "
             "head_employee_id)")
         run("INSERT INTO forms VALUES (7, 10, 'questionnaire', '{}', 1), (8, 10, 'questionnaire', '{\"anonymous\": true}', 1)")
         run("INSERT INTO employees VALUES (5, 10, 31, 'A', 'B'), (6, 10, 32, 'C', 'D'), (9, 10, 31, 'E', 'F')")

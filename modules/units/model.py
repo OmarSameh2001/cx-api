@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import Boolean, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Float, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
@@ -14,6 +14,10 @@ class Unit(Base):
     __tablename__ = "units"
     __table_args__ = (
         UniqueConstraint("organisation_id", "external_id", name="uq_units_organisation_id_external_id"),
+        CheckConstraint("(latitude IS NULL) = (longitude IS NULL)", name="ck_units_whole_place"),
+        CheckConstraint(
+            "latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180", name="ck_units_place_on_earth",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -23,6 +27,9 @@ class Unit(Base):
     type: Mapped[Optional[str]] = mapped_column(String(64))
     contact_info: Mapped[Optional[str]] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # where it is, for the map of branches (T4.7.3): both, or neither
+    latitude: Mapped[Optional[float]] = mapped_column(Float)
+    longitude: Mapped[Optional[float]] = mapped_column(Float)
 
     organisation_id: Mapped[int] = mapped_column(
         ForeignKey("organisations.id"), nullable=False, index=True

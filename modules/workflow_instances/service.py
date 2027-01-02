@@ -32,7 +32,7 @@ from modules.workflow_tasks import repository as tasks_repository
 from modules.workflows import approvals, context, engine
 from modules.workflows import repository as workflows_repository
 from modules.workflows.model import WorkflowInstance, WorkflowVersion
-from modules.workflows.steps import record, wake
+from modules.workflows.steps import announce, record, wake
 
 from . import repository
 from .dto import (
@@ -121,11 +121,12 @@ def _with_versions(rows: list[Row], versions: dict[int, WorkflowVersion]) -> lis
 
 def list_instances(
     db: Session, employee: EmployeePrincipal, locale: str, *, status: Optional[str], workflow_id: Optional[int],
-    limit: int, offset: int,
+    limit: int, offset: int, only_ids: Optional[list[int]] = None,
 ) -> Page[InstanceSummary]:
+    """`only_ids`: of these at most, by the same rules (what is behind a chart)."""
     rows, total = repository.list_runs(
         db, employee.organisation_id, status=status, workflow_id=workflow_id,
-        kept=submissions_service.kept_from_subject(employee), limit=limit, offset=offset,
+        kept=submissions_service.kept_from_subject(employee), limit=limit, offset=offset, only_ids=only_ids,
     )
     versions = workflows_repository.versions(db, (r.WorkflowInstance.version_id for r in rows))
     tables = _read_tables(db, _with_versions(rows, versions), employee)
@@ -327,6 +328,7 @@ def cancel(db: Session, instance_id: int, employee: EmployeePrincipal, locale: s
         record(
             db, one, "workflow.instance_cancelled", source="api", actor_id=employee.id, node=one.current_node_id,
         )
+        announce(db, one)
     db.flush()
     if instance.parent_id is not None:
         parent = workflows_repository.lock_instance(db, instance.parent_id, instance.organisation_id)
@@ -366,4 +368,5 @@ def retry(db: Session, instance_id: int, employee: EmployeePrincipal, locale: st
         db, instance, "workflow.instance_retried", source="api", actor_id=employee.id, node=instance.current_node_id,
         error=before,
     )
+    announce(db, instance)
     return _saved(db, instance, submission, employee, locale)

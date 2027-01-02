@@ -1,6 +1,7 @@
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 # What a unit can be. A branch is a unit of type "branch" (T2.5.2): the place
 # customers rate and results are counted under.
@@ -18,7 +19,22 @@ def _known_type(v: Optional[str]) -> Optional[str]:
     return v
 
 
-class UnitCreate(BaseModel):
+class _Place(BaseModel):
+    """Where the unit is, for the map of branches (T4.7.3). Both or neither:
+    sent together, or not at all."""
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _whole(self):
+        if (self.latitude is None) != (self.longitude is None) or (
+            ("latitude" in self.model_fields_set) != ("longitude" in self.model_fields_set)
+        ):
+            raise PydanticCustomError("whole_place", "latitude and longitude go together")
+        return self
+
+
+class UnitCreate(_Place):
     name: str = Field(min_length=1, max_length=255)
     type: Optional[str] = Field(default=None, max_length=64)
     contact_info: Optional[str] = None
@@ -32,7 +48,7 @@ class UnitCreate(BaseModel):
     _type = field_validator("type")(classmethod(lambda cls, v: _known_type(v)))
 
 
-class UnitUpdate(BaseModel):
+class UnitUpdate(_Place):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     type: Optional[str] = Field(default=None, max_length=64)
     contact_info: Optional[str] = None
@@ -54,6 +70,8 @@ class UnitSummary(BaseModel):
     parent_unit_id: Optional[int]
     head_employee_id: Optional[int] = None
     head_name: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 
 class UnitRead(BaseModel):
@@ -68,3 +86,5 @@ class UnitRead(BaseModel):
     parent_unit_id: Optional[int]
     head_employee_id: Optional[int] = None
     head_name: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None

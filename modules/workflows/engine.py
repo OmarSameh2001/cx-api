@@ -43,9 +43,11 @@ from . import actions, approvals, conditions, messages, repository, sub_workflow
 from . import tables as _tables  # noqa: F401  (registers its actions)
 from .document import WorkflowDocument
 from .model import WorkflowInstance
-from .steps import End, Go, Restart, Result, Step, StepFailed, Wait, record, take
+from .steps import End, Go, Restart, Result, Step, StepFailed, Wait, announce, record, take
 
 # what became of an instance's step, besides the statuses
+# a step of these is finished by people, and starts by asking them
+ASKS_PEOPLE = ("approval", "task", "form")
 RETRYING, SKIPPED, BROKEN = "retrying", "skipped", "broken"
 # the conditions an instance remembers having passed, the last ones
 MAX_ROUTE = 20
@@ -161,6 +163,7 @@ def stop(
         node_type=node_type, error=code, kind=kind, attempts=instance.attempts,
         **(data or {}),
     )
+    announce(db, instance)
     if code != "response_anonymised":  # retention's doing, and there is nothing to put right
         _alert(db, instance)
 
@@ -199,6 +202,8 @@ def _run_node(db: Session, instance: WorkflowInstance) -> None:
         db, instance, "workflow.step", step=instance.step_number, node=node.id, node_type=node.type, port=port,
         outcome=outcome, **result.data,
     )
+    if node.type in ASKS_PEOPLE or instance.status != "running":
+        announce(db, instance)
     if instance.status == "completed":
         record(db, instance, "workflow.instance_finished", outcome=outcome, steps=instance.step_number)
         if instance.parent_id is not None:

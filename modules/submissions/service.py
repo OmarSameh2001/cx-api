@@ -1418,7 +1418,9 @@ def list_submissions(
     offset: int,
     filters: Optional[ResultsFilters] = None,
     review_in: Optional[list[str]] = None,
+    only_ids: Optional[Sequence[int]] = None,
 ) -> tuple[list[Submission], int]:
+    """`only_ids`: of these at most, by the same rules (what is behind a chart)."""
     customer_id: Optional[int] = None
     user_id: Optional[int] = None
     organisation_id: Optional[int] = None
@@ -1453,6 +1455,8 @@ def list_submissions(
         conditions = results_repository.submission_conditions(
             **{**results_service.submission_args(filters, units), "statuses": None},
         )
+    if only_ids is not None:
+        conditions = [*conditions, Submission.id.in_(only_ids)]
     if review_in and reviewing:
         # reviews are for reviewers: a respondent's own list isn't filtered by them
         conditions = [*conditions, *repository.review_conditions(review_in, _now())]

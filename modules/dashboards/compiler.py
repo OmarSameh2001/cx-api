@@ -15,7 +15,7 @@ request gives. Checking a query is compiling it, so what is saved can run.
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Union
 
 from sqlalchemy import (
     Date, DateTime, Float, Integer, Text, and_, case, cast, exists, false, func, literal_column, not_, or_, select, true,
@@ -34,6 +34,7 @@ from modules.submissions.answer_rules import MAX_NUMBER
 from modules.submissions.model import Submission
 from modules.units.model import Unit
 
+from .calculated import Plan
 from .sources import SourceField
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -228,15 +229,20 @@ class _Compiler:
         return value
 
     def measure(self, m, path: str):
-        """The column a measure is worked out from; None to count the rows."""
+        """The column a measure is worked out from; None to count the rows.
+        An input of a calculated measure may be of some of the rows only."""
+        only = getattr(m, "filters", None)
+        kept = None if only is None else self.condition(only, f"{path}.filters")
         if m.field is None:
-            return None
+            return None if kept is None else case((kept, 1))
         f = self.field(m.field, path)
         if m.agg == "count":
-            return case((self._answered(f), 1))
-        if not f.measure:
+            value = case((self._answered(f), 1))
+        elif not f.measure:
             raise AppError(422, "dashboards.not_a_measure", path=path)
-        return self._value(f)
+        else:
+            value = self._value(f)
+        return value if kept is None else case((kept, value))
 
     # --- filters ----------------------------------------------------------------
 
@@ -365,16 +371,33 @@ def _aggregate(agg: str, column):
     return {"count": func.count, "sum": func.sum, "avg": func.avg, "min": func.min, "max": func.max}[agg](column)
 
 
+def is_at(column: Any, value: Any) -> Any:
+    """A dimension's column has the value of one mark of the chart."""
+    return column.is_(None) if value is None else column == value
+
+
+def behind(x: Any, inputs: dict[str, Any], at: dict[str, Any]) -> list[Any]:
+    """The rows of `x` that one mark of a chart counts: at these values of its
+    dimensions (`at`, by column), with something for one of its measures."""
+    where = [is_at(x.c[name], value) for name, value in at.items()]
+    if all(column is not None for column in inputs.values()):
+        where.append(or_(*(x.c[name].is_not(None) for name in inputs)))
+    return where
+
+
 def compile_query(
-    query: Query, fields: dict[str, SourceField], scope: Scope, *,
+    query: Union[Query, Plan], fields: dict[str, SourceField], scope: Scope, *,
     filters: Sequence[tuple[SourceField, list[Any]]] = (), conditions: Sequence[Any] = (), path: str = "query",
+    at: Optional[dict[str, Any]] = None,
 ) -> Select:
     """The statement for `query`, whose rows have a column d0, d1... per
     dimension and m0, m1... per measure, and one row past the limit.
     `filters`: the global filters that apply, each a field and the values
     (from `literals`) it must be one of;
     `conditions`: more conditions on Submission. 422 for a query the source
-    can't answer."""
+    can't answer.
+    With `at` (a value per column d0...), the ids of the responses behind that
+    mark instead, the latest first."""
     c = _Compiler(fields, scope, _responses(scope, conditions))
     keys = [d.field for d in query.dimensions] + [m.name for m in query.measures]
     if len(set(keys)) != len(keys):
@@ -389,7 +412,7 @@ def compile_query(
     if query.filters is not None:
         where.append(c.condition(query.filters, f"{path}.filters"))
     # with "average" a person's score is the mean of their attempts' (T2.11.15)
-    by_person = [
+    by_person = [] if at is not None else [
         f"m{i}" for i, m in enumerate(query.measures)
         if scope.attempt_policy == "average" and m.agg == "avg" and m.field == "score"
     ]
@@ -397,14 +420,22 @@ def compile_query(
         c.r.id.label("id"), c.r.person.label("person"),
         *(column.label(name) for name, column in {**dims, **inputs}.items() if column is not None),
     ).select_from(c.joins.clause).where(*where).subquery("x")
+    if at is not None:
+        return (
+            select(x.c.id).distinct().select_from(aliased(Submission, x)).options(*_every_table(scope))
+            .where(*behind(x, inputs, at)).order_by(x.c.id.desc()).limit(query.limit + 1)
+        )
     if by_person:
-        attempts = func.count(x.c[by_person[0]]).over(partition_by=[x.c.person, *(x.c[d] for d in dims)])
-        x = select(x, attempts.label("attempts")).subquery("y")
+        # each over its own rows: an input of a calculated measure may have fewer
+        x = select(x, *(
+            func.count(x.c[name]).over(partition_by=[x.c.person, *(x.c[d] for d in dims)]).label(f"attempts_{name}")
+            for name in by_person
+        )).subquery("y")
 
     def measured(name: str, agg: str):
         column = x.c[name] if inputs[name] is not None else None
         if name in by_person:
-            share = 1 / cast(func.nullif(x.c.attempts, 0), Float)
+            share = 1 / cast(func.nullif(x.c[f"attempts_{name}"], 0), Float)
             scored = column.is_not(None)
             return func.sum(column * share).filter(scored) / func.sum(share).filter(scored)
         return _aggregate(agg, column)

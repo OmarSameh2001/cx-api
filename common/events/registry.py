@@ -25,7 +25,7 @@ Handler = Callable[[Session, object], None]
 # modules whose import registers handlers
 HANDLER_MODULES: list[str] = [
     "modules.files.handlers", "modules.submissions.handlers", "modules.connectors.handlers",
-    "modules.workflows.handlers",
+    "modules.workflows.handlers", "modules.dashboards.handlers",
 ]
 
 _handlers: dict[str, dict[str, Handler]] = {}

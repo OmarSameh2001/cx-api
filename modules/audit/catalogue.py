@@ -150,7 +150,11 @@ ACTIONS: dict[str, Action] = {
     # dashboards (E3.8); logged with their name and number of widgets only
     "dashboard.created": Action(S.INFO, "Dashboard created"),
     "dashboard.updated": Action(S.INFO, "Dashboard changed"),
+    "dashboard.shared": Action(S.NOTICE, "Who a dashboard is shared with changed"),
     "dashboard.deleted": Action(S.NOTICE, "Dashboard deleted"),
+    "calculated_measure.created": Action(S.INFO, "Calculated measure created"),
+    "calculated_measure.updated": Action(S.INFO, "Calculated measure changed"),
+    "calculated_measure.deleted": Action(S.NOTICE, "Calculated measure deleted"),
     # data from outside (E4.6): never where it comes from, nor its rows
     "dataset.created": Action(S.NOTICE, "Dataset created"),
     "dataset.updated": Action(S.NOTICE, "Dataset changed"),
@@ -263,7 +267,10 @@ TRACKED: dict[str, Tracked] = {
     ),
     "Unit": Tracked(
         "unit",
-        fields=("name", "type", "parent_unit_id", "head_employee_id", "is_active", "external_id", "contact_info"),
+        fields=(
+            "name", "type", "parent_unit_id", "head_employee_id", "is_active", "external_id", "contact_info",
+            "latitude", "longitude",
+        ),
         # a branch's contact details may be a person's phone or email
         hidden=frozenset({"contact_info"}),
         escalate={"parent_unit_id": S.NOTICE},
@@ -315,6 +322,8 @@ TRACKED: dict[str, Tracked] = {
     "Dataset": Tracked(
         "dataset", fields=("name", "kind", "role_ids"), sets=frozenset({"role_ids"}), title_attr="name",
     ),
+    # a calculated measure (T4.7.1): never what it asks
+    "CalculatedMeasure": Tracked("calculated_measure", fields=("name",), title_attr="name"),
     "SavedQuery": Tracked("saved_query", fields=("name",), title_attr="name"),
     "Form": Tracked(
         "form",

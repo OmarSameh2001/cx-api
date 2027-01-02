@@ -39,6 +39,32 @@ def descendants_in_organisation(db: Session, root_ids: list[int], organisation_i
     return {row[0] for row in db.execute(select(tree.c.id)).all()}
 
 
+def unit_and_above(unit_id: int, organisation_id: int):
+    """The unit, the one it is under and so on up, as a query of their ids."""
+    base = (
+        select(Unit.id, Unit.parent_unit_id)
+        .where(Unit.id == unit_id, Unit.organisation_id == organisation_id)
+        .cte(name="units_above", recursive=True)
+    )
+    above = base.union(
+        select(Unit.id, Unit.parent_unit_id)
+        .join(base, Unit.id == base.c.parent_unit_id)
+        .where(Unit.organisation_id == organisation_id)
+    )
+    return select(above.c.id)
+
+
+def places_in_organisation(db: Session, unit_ids: Iterable[int], organisation_id: int) -> dict[int, tuple[float, float]]:
+    """Where those of these units are that have a place: (latitude, longitude)."""
+    wanted = list(unit_ids)
+    if not wanted:
+        return {}
+    stmt = select(Unit.id, Unit.latitude, Unit.longitude).where(
+        Unit.id.in_(wanted), Unit.organisation_id == organisation_id, Unit.latitude.is_not(None),
+    )
+    return {row.id: (row.latitude, row.longitude) for row in db.execute(stmt).all()}
+
+
 def get_unit(db: Session, unit_id: int) -> Optional[Unit]:
     return db.get(Unit, unit_id)
 
@@ -100,7 +126,7 @@ def list_units(
         stmt = stmt.where(Unit.type == type)
     stmt = (
         stmt
-        .order_by(Unit.name)
+        .order_by(Unit.name, Unit.id)
         .limit(limit)
         .offset(offset)
     )
@@ -148,6 +174,8 @@ def create_unit(
     parent_unit_id: Optional[int] = None,
     external_id: Optional[str] = None,
     head_employee_id: Optional[int] = None,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
 ) -> Unit:
     unit = Unit(
         name=name,
@@ -158,6 +186,8 @@ def create_unit(
         parent_unit_id=parent_unit_id,
         external_id=external_id,
         head_employee_id=head_employee_id,
+        latitude=latitude,
+        longitude=longitude,
     )
     db.add(unit)
     db.flush()
